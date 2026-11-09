@@ -14,4 +14,5 @@ pub mod scan;
 pub mod state;
 pub mod sync;
 pub mod tree;
+pub mod web;
 pub mod watch;

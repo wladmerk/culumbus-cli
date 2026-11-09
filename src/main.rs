@@ -25,6 +25,7 @@ QUICK START
   gdsync exclude \"1.Project/Archive\"             leave a subfolder out of a link
   gdsync ignore add \"*.log\"                       never sync files matching a pattern
   gdsync service install                          start the daemon at login (or run `gdsync daemon`)
+  gdsync ui                                       open the web interface
   gdsync status                                   check on it (also: gdsync log, gdsync pause / resume)
 
 HOW IT WORKS
@@ -198,6 +199,19 @@ enum Cmd {
         after_long_help = "Example:\n  gdsync include \"4.Archive/2015\""
     )]
     Include { drive_path: String },
+    /// Open the web interface in the browser
+    #[command(
+        long_about = "Print the address of the web interface (with the access token) and open it in the default browser. \
+                      The interface is served by the daemon on 127.0.0.1 (settings ui-port and ui-listen); the token in \
+                      ~/.config/gdsync/ui-token protects it. To reach it from other devices, publish it through Tailscale: \
+                      `tailscale serve --bg <port>`, then allow the name: `gdsync config set ui-hosts <name>`.",
+        after_long_help = "Examples:\n  gdsync ui\n  gdsync ui --print     only print the address"
+    )]
+    Ui {
+        /// Do not open the browser, only print the address
+        #[arg(long)]
+        print: bool,
+    },
     /// Show what was synced recently (the activity log)
     #[command(
         long_about = "Show the most recent events: what was downloaded, uploaded, trashed, renamed, which conflicts were \
@@ -295,6 +309,10 @@ SETTINGS
   root            a path                    local root for `gdsync add` without --to
   ignore-defaults on (default) | off        the built-in ignore list (lock and temp files);
                                             your own rules: `gdsync ignore`
+  ui-port         8484 (default); 0 = off   port of the web interface (restart the daemon to apply)
+  ui-listen       127.0.0.1 (default)       address of the web interface; keep it local
+  ui-hosts        host names, comma separated
+                                            extra names the interface answers to, e.g. the Tailscale name
 
 Examples:
   gdsync config get
@@ -583,6 +601,9 @@ fn run(cli: Cli) -> Result<u8, String> {
         Cmd::Whoami => {
             let access = config::access_token()?;
             let (email, name) = about(&access)?;
+            if let Ok(conn) = db() {
+                let _ = config::ensure_account(&conn, &email); // интерфейс показывает почту из базы
+            }
             out(json, || format!("{name} <{email}>"), || json!({"email": email, "name": name}));
             Ok(0)
         }
@@ -697,6 +718,22 @@ fn run(cli: Cli) -> Result<u8, String> {
             do_sync(&mut conn, Some(link.drive_path), false, false, json)
         }
         Cmd::Pause | Cmd::Resume => unreachable!("handled below"),
+        Cmd::Ui { print } => {
+            let conn = db()?;
+            let port = config::get(&conn, "ui-port")?;
+            if port == "0" {
+                return Err("the web interface is off: gdsync config set ui-port 8484, then restart the daemon".into());
+            }
+            let url = format!("http://127.0.0.1:{port}/?token={}", gdsync::web::ensure_token()?);
+            if !daemon::is_running() {
+                eprintln!("note: the daemon is not running, start it first (`gdsync daemon` or `gdsync service install`)");
+            }
+            out(json, || url.clone(), || json!({"url": url}));
+            if !print && !json {
+                let _ = std::process::Command::new("xdg-open").arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            }
+            Ok(0)
+        }
         Cmd::Log { limit, link, kind, problems } => {
             let conn = db()?;
             let link = link.map(|l| config::normalize_drive_path(&l)).transpose()?;

@@ -12,6 +12,7 @@ use crate::{
     state,
     sync::{self, CycleOpts, Live, Report},
     watch::Watch,
+    web,
 };
 use serde_json::{json, Value};
 use std::{
@@ -52,7 +53,7 @@ pub fn is_running() -> bool {
     config::socket_path().ok().map_or(false, |p| UnixStream::connect(p).is_ok())
 }
 
-enum Msg {
+pub(crate) enum Msg {
     /// Событие inotify в папке связи или просьба проверить «сейчас» (после `resume`).
     DiskEvent,
     Sync(CycleOpts, Sender<Value>),
@@ -61,7 +62,7 @@ enum Msg {
 }
 
 /// Что видно снаружи; обновляет главный поток, читают потоки соединений.
-struct Status {
+pub(crate) struct Status {
     started: Instant,
     passes: u64,
     state: &'static str,
@@ -75,13 +76,28 @@ struct Status {
     next_poll_epoch: u64,
 }
 
-type Shared = Arc<Mutex<Status>>;
+pub(crate) type Shared = Arc<Mutex<Status>>;
 
-fn lock(s: &Shared) -> MutexGuard<'_, Status> {
+pub(crate) fn new_shared() -> Shared {
+    Arc::new(Mutex::new(Status {
+        started: Instant::now(),
+        passes: 0,
+        state: "starting",
+        last: None,
+        failures: 0,
+        watching: 0,
+        watch_failed: vec![],
+        poll_interval: 30,
+        links: 0,
+        next_poll_epoch: now(),
+    }))
+}
+
+pub(crate) fn lock(s: &Shared) -> MutexGuard<'_, Status> {
     s.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn status_json(st: &Status, live: &Live) -> Value {
+pub(crate) fn status_json(st: &Status, live: &Live) -> Value {
     json!({
         "ok": true,
         "running": true,
@@ -109,7 +125,7 @@ fn persist_paused(paused: bool) {
 }
 
 /// Команды, на которые поток соединения отвечает сам, не дожидаясь главного потока.
-fn direct(cmd: &str, shared: &Shared, live: &Live, tx: &Sender<Msg>) -> Option<Value> {
+pub(crate) fn direct(cmd: &str, shared: &Shared, live: &Live, tx: &Sender<Msg>) -> Option<Value> {
     match cmd {
         "status" => Some(status_json(&lock(shared), live)),
         "pause" => {
@@ -224,6 +240,20 @@ fn run_cycle(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live, c: &
     (v, retry)
 }
 
+fn start_ui(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>, port: u16) -> Result<std::net::SocketAddr, String> {
+    let listen: std::net::IpAddr = config::get(conn, "ui-listen")?.parse().map_err(|_| "bad ui-listen".to_string())?;
+    let ctx = Arc::new(web::Ctx {
+        shared: shared.clone(),
+        live: live.clone(),
+        tx: tx.clone(),
+        token: web::ensure_token()?,
+        db: config::db_path()?,
+        dir: config::dir()?,
+        hosts: web::allowed_hosts(&config::get(conn, "ui-hosts")?),
+    });
+    web::start(ctx, listen, port)
+}
+
 /// Занять сокет: если по нему уже отвечают, демон работает; устаревший файл убирается.
 fn bind() -> Result<UnixListener, String> {
     let path = config::socket_path()?;
@@ -272,18 +302,7 @@ pub fn run() -> Result<(), String> {
     let sock = config::socket_path()?;
     let mut conn = state::open_db(&config::db_path()?.to_string_lossy())?;
     let live = Arc::new(Live::new(config::is_paused(&conn)));
-    let shared: Shared = Arc::new(Mutex::new(Status {
-        started: Instant::now(),
-        passes: 0,
-        state: "starting",
-        last: None,
-        failures: 0,
-        watching: 0,
-        watch_failed: vec![],
-        poll_interval: 30,
-        links: 0,
-        next_poll_epoch: now(),
-    }));
+    let shared: Shared = new_shared();
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = mpsc::channel();
     {
         let (tx2, shared2, live2) = (tx.clone(), shared.clone(), live.clone());
@@ -293,6 +312,14 @@ pub fn run() -> Result<(), String> {
                 std::thread::spawn(move || serve(s, t, sh, lv));
             }
         });
+    }
+    // веб-интерфейс (порт 0 в настройке `ui-port`: выключен); сбой запуска демону не мешает
+    match config::get(&conn, "ui-port").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(8484) {
+        0 => {}
+        port => match start_ui(&conn, &shared, &live, &tx, port) {
+            Ok(a) => log(&format!("web interface: http://{a}/ (open it with `gdsync ui`)")),
+            Err(e) => log(&format!("web interface is off: {e}")),
+        },
     }
     let txw = tx.clone();
     let filter = Arc::new(RwLock::new(Filter::default()));
@@ -448,6 +475,11 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::env::set_var("GDSYNC_DIR", &d);
         std::env::set_var("GDSYNC_SOCK", d.join("t.sock"));
+        {
+            // веб-интерфейс в этом тесте не нужен (и не должен занимать настоящий порт)
+            let c = state::open_db(&config::db_path().unwrap().to_string_lossy()).unwrap();
+            config::set(&c, "ui-port", "0").unwrap();
+        }
         let h = std::thread::spawn(run);
         let t0 = Instant::now();
         while !is_running() {
