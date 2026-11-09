@@ -438,15 +438,147 @@ function pageFolders() {
       rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: F.err ? '' : 'Загрузка…' }))))));
   return [main, foldersSide()];
 }
-function redrawFolders() {
-  if (route() !== 'folders') return;
-  const m = document.querySelector('.main'), s = document.querySelector('.side');
-  if (!m || !s) return;
-  const [nm, ns] = pageFolders();
-  m.replaceWith(nm); s.replaceWith(ns);
+/* перерисовать только содержимое страницы (каркас и меню остаются); для экранов, которые сами хранят состояние */
+function redrawPage(page) {
+  if (route() !== page) return;
+  const m = document.querySelector('.main');
+  if (!m) return;
+  const [nm, ns] = PAGES[page]();
+  m.replaceWith(nm);
+  const sd = document.querySelector('.side');
+  if (ns) { if (sd) sd.replaceWith(ns); else nm.after(ns); } else if (sd) sd.remove();
+}
+const redrawFolders = () => redrawPage('folders');
+
+/* ---------- экран «Журнал» ---------- */
+const J = { filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '' };
+const JF = [['all', 'Все', {}], ['load', 'Загрузки', { kind: 'download,upload' }], ['del', 'Удаления', { kind: 'trash_cloud,trash_local' }], ['conf', 'Конфликты', { kind: 'conflict,conflict_copy' }], ['err', 'Ошибки', { problems: '1' }]];
+async function loadJournal(more) {
+  if (J.loading) return;
+  J.loading = true;
+  try {
+    const q = new URLSearchParams({ limit: '50', ...JF.find((x) => x[0] === J.filter)[2] });
+    if (more && J.next) q.set('before', J.next);
+    const r = await api('GET', '/api/log?' + q);
+    J.events = more ? J.events.concat(r.events) : r.events; J.next = r.next;
+    const c = await api('GET', '/api/conflicts'); J.copies = c.copies; J.cdir = c.dir;
+    J.loaded = true;
+  } catch (e) { toast(e.message, true); }
+  J.loading = false;
+  redrawPage('journal');
+}
+async function setSetting(key, value, msg) {
+  try { await api('POST', '/api/settings', { key, value }); toast(msg || 'Сохранено'); await poll(true); return true; } catch (e) { toast(e.message, true); return false; }
+}
+function pageJournal() {
+  if (!J.loaded && !J.loading) loadJournal(false);
+  const cols = 'grid-template-columns: 130px 1.1fr 2.6fr 120px';
+  const rows = J.events.map((e, i) => h('div', { class: 'tr' + (i === J.events.length - 1 && !J.next ? ' last' : ''), style: cols },
+    h('div', { class: 'muted', text: when(e.ts) }), h('div', { class: 'b', text: e.link || '—' }), h('div', { text: eventText(e) }), levelCell(e.level)));
+  const main = h('main', { class: 'main' },
+    h('div', { class: 'head' }, h('div', null, h('h1', { text: 'Журнал' }), h('div', { class: 'sub', text: 'Что программа сделала с файлами. Удаления идут только в корзину, ничего не стирается насовсем.' }))),
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Фильтр событий' }, JF.map(([id, label]) => h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.filter === id), onclick: () => { J.filter = id; J.loaded = false; J.next = null; loadJournal(false); }, text: label }))),
+    h('div', { class: 'card', style: 'padding:8px 8px 8px' }, h('div', { class: 'table' }, h('div', { class: 'in', style: 'min-width:640px' },
+      h('div', { class: 'tr h', style: cols }, h('div', { text: 'Когда' }), h('div', { text: 'Папка' }), h('div', { text: 'Событие' }), h('div', { text: 'Статус' })),
+      rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: J.loading ? 'Загрузка…' : 'Событий нет.' }))))),
+    J.next ? h('div', null, h('button', { class: 'btn', type: 'button', disabled: J.loading, onclick: () => loadJournal(true), text: J.loading ? 'Загрузка…' : 'Показать ещё' })) : null);
+  const win = S.st ? S.st.settings.conflict : 'cloud';
+  const opt = (v, label, off) => h('label', { class: 'opt', style: off ? 'opacity:.6;cursor:default' : '' },
+    h('input', { type: 'radio', name: 'win', checked: win === v, disabled: !!off, onchange: () => setSetting('conflict', v, 'Политика конфликтов сохранена').then(() => redrawPage('journal')) }),
+    h('span', null, h('b', { text: label }), off ? h('small', { text: 'скоро' }) : null));
+  const copies = J.copies.length
+    ? J.copies.slice(0, 8).map((c) => h('div', { class: 'copy' }, h('div', { class: 'tile warn', style: 'width:40px;height:40px;border-radius:12px' }, icon('file', 18)),
+        h('div', { class: 'm' }, h('div', { class: 'a', text: c.path }), h('div', { class: 'b', text: `${c.side === 'local' ? 'версия с этого компьютера' : 'версия из облака'} · ${bytes(c.size)} · ${when(c.ts)}` }))))
+    : [h('div', { class: 'muted', style: 'font-size:14px', text: 'Копий пока нет: конфликтов не было.' })];
+  const side = h('aside', { class: 'side' }, h('h2', { text: 'Конфликты' }),
+    h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Если файл изменён с двух сторон' }),
+      h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, opt('cloud', 'Побеждает облако'), opt('local', 'Побеждает этот компьютер'), opt('ask', 'Спрашивать каждый раз', true)),
+      h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Проигравшая версия всегда сохраняется в отдельную папку, прежде чем её заменят.' })),
+    h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Сохранённые копии' }), copies,
+      J.cdir ? h('div', { class: 'muted mono', text: J.cdir }) : null));
+  return [main, side];
 }
 
-const PAGES = { status: pageStatus, folders: pageFolders, journal: () => pageSoon('Журнал'), settings: () => pageSoon('Настройки') };
+/* ---------- экран «Настройки» ---------- */
+const ST = { cfg: null, ign: null, check: '', checkRes: null, allDefaults: false, loaded: false };
+async function loadSettings() {
+  try {
+    ST.cfg = (await api('GET', '/api/settings')).settings;
+    ST.ign = await api('GET', '/api/ignore');
+    ST.loaded = true;
+  } catch (e) { toast(e.message, true); }
+  redrawPage('settings');
+}
+async function saveSetting(key, value, msg) { if (await setSetting(key, value, msg)) await loadSettings(); else redrawPage('settings'); }
+function selectField(label, key, opts, hint) {
+  const cur = ST.cfg[key].value, list = opts.some(([v]) => v === cur) ? opts : [...opts, [cur, cur + ' с']];
+  const id = 'f-' + key;
+  const sel = h('select', { class: 'select', id, onchange: (e) => saveSetting(key, e.target.value) }, list.map(([v, t]) => h('option', { value: v, selected: v === cur, text: t })));
+  return h('div', { class: 'field' }, h('label', { class: 'lab', for: id, text: label }), sel, hint ? h('div', { class: 'hint', text: hint }) : null);
+}
+async function ignoreAdd(input) {
+  const p = input.value.trim(); if (!p) return;
+  try { await api('POST', '/api/ignore', { pattern: p }); toast('Правило добавлено'); input.value = ''; await loadSettings(); } catch (e) { toast(e.message, true); }
+}
+async function ignoreRemove(p) { try { await api('POST', '/api/ignore/remove', { pattern: p }); toast('Правило удалено'); await loadSettings(); } catch (e) { toast(e.message, true); } }
+async function ignoreCheck(path) {
+  ST.check = path;
+  try { ST.checkRes = path.trim() ? await api('GET', '/api/ignore/check?path=' + encodeURIComponent(path.trim())) : null; } catch (e) { ST.checkRes = null; toast(e.message, true); }
+  redrawPage('settings');
+}
+function pageSettings() {
+  if (!ST.loaded) {
+    loadSettings();
+    return [h('main', { class: 'main' }, h('div', { class: 'head' }, h('div', null, h('h1', { text: 'Настройки' }), h('div', { class: 'sub', text: 'Загрузка…' })))), h('aside', { class: 'side' })];
+  }
+  const st = S.st, linksN = st ? st.totals.links : 0, ign = ST.ign;
+  const fmt = ST.cfg['docs-format'].value;
+  const choice = (v, title, sub) => h('label', { class: 'choice' + (fmt === v ? ' on' : ''), style: linksN ? 'opacity:.7;cursor:default' : '' },
+    h('div', { style: 'display:flex;gap:10px;align-items:flex-start' }, h('input', { type: 'radio', name: 'fmt', checked: fmt === v, disabled: linksN > 0, onchange: () => saveSetting('docs-format', v) }),
+      h('span', null, h('b', { text: title }), h('br'), h('span', { class: 'muted', style: 'font-size:12px', text: sub }))));
+  const defs = ST.allDefaults ? ign.defaults : ign.defaults.slice(0, 9);
+  const ruleIn = h('input', { class: 'input', type: 'text', id: 'rule-in', placeholder: '*.log', 'aria-label': 'Новое правило', onkeydown: (e) => { if (e.key === 'Enter') ignoreAdd(e.target); } });
+  const chkIn = h('input', { class: 'input', type: 'text', id: 'chk-in', value: ST.check, placeholder: 'docs/.~lock.report.docx#', 'aria-label': 'Путь для проверки', onkeydown: (e) => { if (e.key === 'Enter') ignoreCheck(e.target.value); } });
+  const res = ST.checkRes && (ST.checkRes.ignored
+    ? h('div', { class: 'note warn', role: 'status' }, h('b', { text: `Игнорируется правилом ${ST.checkRes.rule}` }))
+    : h('div', { class: 'note info', role: 'status' }, h('b', { text: 'Не игнорируется' })));
+  const main = h('main', { class: 'main' },
+    h('div', { class: 'head' }, h('div', null, h('h1', { text: 'Настройки' }), h('div', { class: 'sub', text: 'Как часто проверять Drive, в каком формате хранить Google-документы и что не синхронизировать.' }))),
+    h('section', { class: 'card sec' }, h('h2', { text: 'Синхронизация' }),
+      h('div', { class: 'two' },
+        selectField('Проверять Drive каждые', 'poll-interval', [['12', '12 секунд'], ['30', '30 секунд'], ['60', '1 минуту'], ['300', '5 минут']], 'Изменения на диске замечаются сразу.'),
+        selectField('Ждать после правки документа в облаке', 'quiet-period', [['10', '10 секунд'], ['30', '30 секунд'], ['60', '1 минуту']], 'Google ещё досохраняет документ после закрытия.')),
+      h('div', { class: 'field' }, h('div', { class: 'lab', text: 'Google-документы на диске' }),
+        h('div', { class: 'two' }, choice('office', 'Microsoft Office', '.docx, .xlsx, .pptx'), choice('opendocument', 'OpenDocument', '.odt, .ods, .odp')),
+        h('div', { class: 'hint', text: linksN ? 'Сменить формат можно только пока нет подключённых папок.' : 'Ярлыки вместо файлов не создаются.' }))),
+    h('section', { class: 'card sec' },
+      h('div', { class: 'section-head' }, h('h2', { text: 'Игнорируемые файлы' }),
+        h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: ign.defaults_on, onchange: (e) => saveSetting('ignore-defaults', e.target.checked ? 'on' : 'off') }), h('b', { text: 'Встроенный список' }))),
+      h('div', { class: 'muted', style: 'line-height:1.5', text: 'Эти файлы не загружаются и не скачиваются, и ничего с ними не удаляется. Удобно для временных файлов редакторов.' }),
+      h('div', { class: 'chips', style: 'opacity:' + (ign.defaults_on ? 1 : .5) }, defs.map((d) => h('span', { class: 'pat', text: d })),
+        ign.defaults.length > 9 ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { ST.allDefaults = !ST.allDefaults; redrawPage('settings'); }, text: ST.allDefaults ? 'свернуть' : `и ещё ${ign.defaults.length - 9}` }) : null),
+      h('div', { class: 'hr' }, h('label', { class: 'lab muted', style: 'font-weight:800;font-size:13px', for: 'rule-in', text: 'Ваши правила (шаблон как в gitignore)' }),
+        h('div', { class: 'pathrow' }, ruleIn, h('button', { class: 'btn primary', type: 'button', onclick: () => ignoreAdd(ruleIn), text: 'Добавить' })),
+        ign.rules.map((r) => h('div', { class: 'rule' }, h('b', { text: r }), h('button', { class: 'linkbtn', style: 'color:var(--err)', type: 'button', 'aria-label': `Удалить правило ${r}`, onclick: () => ignoreRemove(r), text: 'Удалить' }))),
+        h('div', { class: 'muted', style: 'font-size:12px', text: 'Примеры: *.log на любой глубине, /build только в корне папки, cache/ только папки, !keep.log вернуть файл.' })),
+      h('div', { class: 'hr' }, h('label', { class: 'lab muted', style: 'font-weight:800;font-size:13px', for: 'chk-in', text: 'Проверить путь' }),
+        h('div', { class: 'pathrow' }, chkIn, h('button', { class: 'btn', type: 'button', onclick: () => ignoreCheck(chkIn.value), text: 'Проверить' })), res)));
+  const acc = st && st.account;
+  const email = acc && acc.email && acc.email.includes('@') ? acc.email : '';
+  const side = h('aside', { class: 'side' }, h('h2', { text: 'Доступ' }),
+    h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Учётная запись Google' }),
+      h('div', { class: 'copy' }, h('div', { class: 'avatar', text: email ? email.slice(0, 2).toUpperCase() : 'G' }), h('div', { class: 'm' }, h('div', { class: 'a', text: acc && acc.signed_in ? 'Вход выполнен' : 'Вход не выполнен' }), h('div', { class: 'b', text: email || '' }))),
+      h('div', { class: 'muted', style: 'font-size:13px', text: 'Полный доступ к Google Drive. Вход действует, пока вы не выйдете. Сейчас вход выполняется командой «gdsync login»; в интерфейсе он появится в следующем обновлении.' })),
+    h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Доступ к этому интерфейсу' }),
+      h('div', { class: 'ok-t' }, h('span', { class: 'dot' }), `${ST.cfg['ui-listen'].value}:${ST.cfg['ui-port'].value}`),
+      h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Интерфейс слушает только этот компьютер. Чтобы открыть его с других ваших устройств, опубликуйте его через Tailscale (tailscale serve) и добавьте имя в настройку ui-hosts. В интернет он не выставляется.' }),
+      h('div', { class: 'kv' }, h('span', { text: 'Токен доступа' }), h('span', { class: 'mono', text: '~/.config/gdsync/ui-token' }))),
+    h('div', { class: 'note info' }, h('b', { text: 'Облака' }), h('div', { text: 'Позже сюда добавятся WebDAV, Dropbox и OneDrive.' })));
+  return [main, side];
+}
+
+const PAGES = { status: pageStatus, folders: pageFolders, journal: pageJournal, settings: pageSettings };
+const SELF = new Set(['folders', 'settings']); // экраны, которые сами хранят состояние и не перерисовываются по опросу
 
 /* ---------- отрисовка и опрос ---------- */
 function render(force) {
@@ -459,7 +591,7 @@ function render(force) {
     return;
   }
   if (!S.st) { app.replaceChildren(h('div', { class: 'wrap' }, h('div', { class: 'empty', text: S.offline ? 'Нет связи с демоном. Запущен ли он? (gdsync status)' : 'Загрузка…' }))); return; }
-  if (page === 'folders' && S.drawn === 'folders' && !force) return; // экран «Папки» перерисовывает сам себя: ввод не должен теряться
+  if (SELF.has(page) && S.drawn === page && !force) return; // эти экраны перерисовывают себя сами: ввод не должен теряться
   const key = page + '|' + getTheme() + '|' + JSON.stringify({ ...S.st, uptime_s: 0, next_poll_in_s: 0 }) + JSON.stringify(S.log.slice(0, 8)) + S.offline;
   if (!force && key === S.lastKey) { tickCountdown(); return; }
   S.lastKey = key;
@@ -483,6 +615,7 @@ async function poll(now) {
     S.nextAt = Date.now() / 1000 + (S.st.next_poll_in_s || 0);
     S.offline = false; S.auth = false;
     const busy = S.st.progress.active;
+    if (route() === 'journal' && S.st.passes !== S.passes && J.loaded && !J.loading && JF.find((x) => x[0] === J.filter)[0] && !J.next) loadJournal(false);
     if (S.st.passes !== S.passes || busy || Date.now() - S.logAt > 10000) {
       S.log = (await api('GET', '/api/log?limit=8')).events;
       S.passes = S.st.passes; S.logAt = Date.now();

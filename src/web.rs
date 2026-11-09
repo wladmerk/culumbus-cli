@@ -42,6 +42,8 @@ pub(crate) struct Ctx {
     pub hosts: Vec<String>,
     /// Построенное дерево Drive (пересобирается, когда меняется кеш листинга).
     pub tree: Mutex<Option<Arc<TreeData>>>,
+    /// Каталог данных (копии проигравшей стороны конфликтов лежат в `conflicts/`).
+    pub data: PathBuf,
 }
 
 // ---- токен ----
@@ -592,12 +594,91 @@ fn api_include(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true, "included": rel, "queued": queued}))
 }
 
+// ---- игнор-правила и копии конфликтов ----
+
+fn api_ignore(ctx: &Ctx) -> Result<Value, (u16, String)> {
+    let conn = db(ctx)?;
+    Ok(json!({"ok": true, "defaults": crate::rules::DEFAULTS, "defaults_on": config::get(&conn, "ignore-defaults").map_err(|e| (500, e))? == "on",
+              "rules": config::ignore_rules(&conn).map_err(|e| (500, e))?}))
+}
+
+fn api_ignore_check(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let conn = db(ctx)?;
+    let raw = req.query.get("path").cloned().unwrap_or_default();
+    let is_dir = raw.ends_with('/');
+    let rel = raw.trim_matches('/');
+    let hit = config::rules(&conn).map_err(|e| (500, e))?.which(rel, is_dir);
+    Ok(json!({"ok": true, "path": rel, "ignored": hit.is_some(), "rule": hit}))
+}
+
+/// Сохранённые копии проигравшей стороны: новые проходы первыми, не больше `limit` файлов.
+fn conflict_copies(root: &std::path::Path, limit: usize) -> Vec<Value> {
+    fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, u64)>, limit: usize) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut es: Vec<_> = rd.flatten().collect();
+        es.sort_by_key(|e| e.file_name());
+        for e in es {
+            if out.len() >= limit {
+                return;
+            }
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(&p, base, out, limit),
+                Ok(t) if t.is_file() => {
+                    let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().into_owned();
+                    out.push((rel, e.metadata().map(|m| m.len()).unwrap_or(0)));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut stamps: Vec<_> = std::fs::read_dir(root).map(|r| r.flatten().collect()).unwrap_or_default();
+    stamps.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+    let mut out = vec![];
+    for s in stamps {
+        let name = s.file_name().to_string_lossy().into_owned();
+        let ts: i64 = name.strip_prefix("conflict-").and_then(|t| t.parse().ok()).unwrap_or(0);
+        for side in ["local", "cloud"] {
+            let base = s.path().join(side);
+            let mut files = vec![];
+            walk(&base, &base, &mut files, limit.saturating_sub(out.len()));
+            for (rel, size) in files {
+                out.push(json!({"ts": ts, "side": side, "path": rel, "size": size, "dir": base.to_string_lossy()}));
+            }
+        }
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+fn api_conflicts(ctx: &Ctx) -> Result<Value, (u16, String)> {
+    let root = ctx.data.join("conflicts");
+    Ok(json!({"ok": true, "dir": root.to_string_lossy(), "copies": conflict_copies(&root, 30)}))
+}
+
 fn route(ctx: &Ctx, req: &Req) -> Resp {
     let r: Result<Value, (u16, String)> = match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/status") => api_status(ctx),
         ("GET", "/api/log") => api_log(ctx, req),
         ("GET", "/api/settings") => api_settings(ctx),
         ("GET", "/api/tree") => api_tree(ctx, req),
+        ("GET", "/api/ignore") => api_ignore(ctx),
+        ("GET", "/api/ignore/check") => api_ignore_check(ctx, req),
+        ("GET", "/api/conflicts") => api_conflicts(ctx),
+        ("POST", "/api/ignore") => (|| {
+            let p = body_json(req)?["pattern"].as_str().unwrap_or("").to_string();
+            let added = config::add_ignore(&db(ctx)?, &p).map_err(|e| (400, e))?;
+            Ok(json!({"ok": true, "added": added}))
+        })(),
+        ("POST", "/api/ignore/remove") => (|| {
+            let p = body_json(req)?["pattern"].as_str().unwrap_or("").to_string();
+            if !config::remove_ignore(&db(ctx)?, &p).map_err(|e| (500, e))? {
+                return Err((404, format!("no rule `{}`", p.trim())));
+            }
+            Ok(json!({"ok": true, "removed": p.trim()}))
+        })(),
         ("POST", "/api/links") => api_link_add(ctx, req),
         ("POST", "/api/links/remove") => api_link_remove(ctx, req),
         ("POST", "/api/exclude") => api_exclude(ctx, req),
@@ -734,6 +815,7 @@ mod tests {
             dir: dir.to_path_buf(),
             hosts: allowed_hosts("my-server.tail1234.ts.net"),
             tree: Default::default(),
+            data: dir.join("data"),
         }), rx)
     }
 
@@ -910,6 +992,51 @@ mod tests {
         let (st, v) = call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#);
         assert_eq!((st, v["removed"].as_str()), (200, Some("c folder")));
         assert_eq!(call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#).0, 404);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ignore_and_conflict_api() {
+        let d = std::env::temp_dir().join(format!("gdsync-web5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (c, _rx) = ctx(&d);
+        let (st, v) = call(&c, "GET", "/api/ignore", "");
+        assert_eq!((st, v["defaults_on"].as_bool(), v["rules"].as_array().map(|a| a.len())), (200, Some(true), Some(0)));
+        assert!(v["defaults"].as_array().unwrap().iter().any(|x| x == ".~lock.*#"));
+        assert_eq!(call(&c, "POST", "/api/ignore", r#"{"pattern":"*.log"}"#).0, 200);
+        assert_eq!(call(&c, "POST", "/api/ignore", r#"{"pattern":"*.log"}"#).0, 400, "дубль");
+        assert_eq!(call(&c, "POST", "/api/ignore", r#"{"pattern":"{bad"}"#).0, 400, "неверный шаблон");
+        let (_, v) = call(&c, "GET", "/api/ignore/check?path=docs%2Frun.log", "");
+        assert_eq!((v["ignored"].as_bool(), v["rule"].as_str()), (Some(true), Some("*.log")));
+        let (_, v) = call(&c, "GET", "/api/ignore/check?path=docs/.~lock.a.docx%23", "");
+        assert_eq!(v["rule"], ".~lock.*#");
+        let (_, v) = call(&c, "GET", "/api/ignore/check?path=docs/a.docx", "");
+        assert_eq!(v["ignored"], false);
+        assert_eq!(call(&c, "POST", "/api/ignore/remove", r#"{"pattern":"*.log"}"#).0, 200);
+        assert_eq!(call(&c, "POST", "/api/ignore/remove", r#"{"pattern":"*.log"}"#).0, 404);
+        // журнал: фильтр по нескольким видам
+        let mut conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        events::add_many(&mut conn, &[
+            events::Ev::new(1, "A", "download", "a", "", "ok"),
+            events::Ev::new(2, "A", "upload", "b", "", "ok"),
+            events::Ev::new(3, "A", "error", "c", "boom", "error"),
+        ]).unwrap();
+        let (_, v) = call(&c, "GET", "/api/log?kind=download,upload&limit=10", "");
+        assert_eq!(v["events"].as_array().unwrap().len(), 2);
+        let (_, v) = call(&c, "GET", "/api/log?problems=1", "");
+        assert_eq!(v["events"][0]["kind"], "error");
+        // копии конфликтов: новые первыми, обе стороны
+        let base = c.data.join("conflicts");
+        for (stamp, side, name) in [(100, "local", "x/old.txt"), (200, "cloud", "new.txt")] {
+            let p = base.join(format!("conflict-{stamp}")).join(side).join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "12345").unwrap();
+        }
+        let (_, v) = call(&c, "GET", "/api/conflicts", "");
+        let copies = v["copies"].as_array().unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_eq!((copies[0]["ts"].as_i64(), copies[0]["side"].as_str(), copies[0]["path"].as_str(), copies[0]["size"].as_i64()), (Some(200), Some("cloud"), Some("new.txt"), Some(5)));
+        assert_eq!(copies[1]["path"], "x/old.txt");
         let _ = std::fs::remove_dir_all(&d);
     }
 

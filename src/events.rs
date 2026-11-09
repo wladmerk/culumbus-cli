@@ -99,6 +99,7 @@ pub fn log_problem(conn: &mut Connection, link: &str, detail: &str) {
 #[derive(Default, Clone)]
 pub struct Filter {
     pub link: Option<String>,
+    /// Один вид или несколько через запятую: "download,upload".
     pub kind: Option<String>,
     /// Только предупреждения и ошибки.
     pub problems: bool,
@@ -111,7 +112,7 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<(i64, Ev)
     let mut st = conn
         .prepare(
             "SELECT id,ts,link,kind,path,detail,level FROM events
-             WHERE (?1 IS NULL OR link=?1) AND (?2 IS NULL OR kind=?2) AND (?3=0 OR level<>'ok')
+             WHERE (?1 IS NULL OR link=?1) AND (?2 IS NULL OR instr(',' || ?2 || ',', ',' || kind || ',') > 0) AND (?3=0 OR level<>'ok')
                AND (?4 IS NULL OR id<?4)
              ORDER BY id DESC LIMIT ?5",
         )
@@ -173,6 +174,8 @@ mod tests {
         assert_eq!(all[0].1.kind, "guard", "новые первыми");
         assert_eq!(list(&c, &Filter { link: Some("A".into()), ..Default::default() }, 10).unwrap().len(), 2);
         assert_eq!(list(&c, &Filter { kind: Some("upload".into()), ..Default::default() }, 10).unwrap().len(), 1);
+        assert_eq!(list(&c, &Filter { kind: Some("download,upload".into()), ..Default::default() }, 10).unwrap().len(), 2, "список видов");
+        assert_eq!(list(&c, &Filter { kind: Some("load".into()), ..Default::default() }, 10).unwrap().len(), 0, "не подстрока");
         assert_eq!(list(&c, &Filter { problems: true, ..Default::default() }, 10).unwrap().len(), 2);
         // постранично
         let page1 = list(&c, &Filter::default(), 2).unwrap();

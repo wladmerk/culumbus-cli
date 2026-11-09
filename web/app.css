@@ -121,8 +121,8 @@ h1, h2, h3 { margin: 0; }
 /* таблица (сетка) */
 .table { overflow-x: auto; }
 .table .in { min-width: 560px; }
-.tr { display: grid; gap: 16px; padding: 15px 4px; border-bottom: 1px solid var(--line); align-items: center; font-size: 14px; }
-.tr.h { padding: 0 4px 10px; font-size: 11px; font-weight: 800; letter-spacing: .1em; color: var(--muted); text-transform: uppercase; }
+.tr { display: grid; gap: 16px; padding: 15px 12px; border-bottom: 1px solid var(--line); align-items: center; font-size: 14px; }
+.tr.h { padding: 0 12px 10px; font-size: 11px; font-weight: 800; letter-spacing: .1em; color: var(--muted); text-transform: uppercase; }
 .tr.last { border-bottom: 0; }
 .tr .b { font-weight: 700; overflow-wrap: anywhere; }
 
@@ -154,6 +154,29 @@ h1, h2, h3 { margin: 0; }
 .op { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }
 .op b { overflow-wrap: anywhere; }
 .pathrow { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* журнал и настройки */
+.chips { display: flex; flex-wrap: wrap; gap: 10px; }
+.pill { height: 38px; padding: 0 18px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); font-weight: 800; font-size: 13px; }
+.pill[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.select { height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); padding: 0 14px; font-weight: 700; }
+.field { display: flex; flex-direction: column; gap: 8px; }
+.two > .field { flex: 1 1 220px; }
+.field .lab { font-size: 13px; font-weight: 800; color: var(--muted); }
+.field .hint { font-size: 12px; color: var(--muted); }
+.two { display: flex; flex-wrap: wrap; gap: 24px; }
+.choice { flex: 1 1 220px; border: 2px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+.choice.on { border-color: var(--accent); background: var(--soft); }
+.rule { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--soft); border-radius: 12px; padding: 10px 14px; }
+.rule b { overflow-wrap: anywhere; }
+.pat { display: inline-block; background: var(--chip); color: var(--chip-text); font-weight: 700; font-size: 13px; padding: 6px 12px; border-radius: 10px; }
+.sec { padding: 24px 26px; }
+.sec h2 { font-size: 20px; font-weight: 800; }
+.hr { border-top: 1px solid var(--line); padding-top: 18px; display: flex; flex-direction: column; gap: 10px; }
+.copy { display: flex; align-items: center; gap: 12px; }
+.copy .m { flex: 1; min-width: 0; } .copy .a { font-weight: 800; font-size: 14px; overflow-wrap: anywhere; } .copy .b { font-size: 12px; color: var(--muted); }
+.tile.warn { background: var(--warn-bg); color: var(--warn); }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
 
 /* лента */
 .feed { display: flex; flex-direction: column; gap: 14px; }

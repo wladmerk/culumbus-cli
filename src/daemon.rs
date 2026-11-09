@@ -251,6 +251,7 @@ fn start_ui(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: 
         dir: config::dir()?,
         hosts: web::allowed_hosts(&config::get(conn, "ui-hosts")?),
         tree: Default::default(),
+        data: config::data_dir()?,
     });
     web::start(ctx, listen, port)
 }
