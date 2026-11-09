@@ -812,6 +812,7 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
     live.phase("listing", "");
     let access = config::access_token()?;
     let root = tree::root_id(&access)?;
+    let _ = config::put_raw(conn, "drive_root", &root); // дерево в веб-интерфейсе строится по кешу без сети
     let force_full = std::env::var_os("GDSYNC_FULL").is_some();
     let (items, _how) = cache::refresh(conn, &access, 1, force_full)?;
     let mut out = vec![];

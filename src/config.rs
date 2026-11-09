@@ -317,8 +317,18 @@ pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<
 pub fn remove_link(conn: &Connection, drive_path: &str) -> Result<Option<Link>, String> {
     let drive_path = normalize_drive_path(drive_path)?;
     let Some(l) = links(conn)?.into_iter().find(|l| l.drive_path == drive_path) else { return Ok(None) };
-    conn.execute("DELETE FROM nodes WHERE link_id=?1", [l.id]).map_err(e)?;
-    conn.execute("DELETE FROM links WHERE id=?1", [l.id]).map_err(e)?;
+    // узлы связаны родитель-ребёнок (RESTRICT): в одной транзакции с отложенной проверкой порядок удаления не важен
+    conn.execute_batch("BEGIN; PRAGMA defer_foreign_keys=ON;").map_err(e)?;
+    let r = conn
+        .execute("DELETE FROM nodes WHERE link_id=?1", [l.id])
+        .and_then(|_| conn.execute("DELETE FROM links WHERE id=?1", [l.id]));
+    match r {
+        Ok(_) => conn.execute_batch("COMMIT;").map_err(e)?,
+        Err(x) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e(x));
+        }
+    }
     Ok(Some(l))
 }
 
@@ -422,6 +432,21 @@ mod tests {
         remove_link(&c, "4.Archive").unwrap();
         let n: i64 = c.query_row("SELECT count(*) FROM exclusions", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn remove_link_with_nested_nodes() {
+        // у настоящей связи узлы вложены друг в друга (папка, файлы внутри): родителя нельзя удалять раньше детей
+        let c = mem();
+        let (l, _) = add_link(&c, "Tree", "/tmp/tree").unwrap();
+        c.execute("INSERT INTO nodes(id,account_id,parent_id,link_id) VALUES(1,1,NULL,?1)", [l.id]).unwrap();
+        for i in 2..=6 {
+            c.execute("INSERT INTO nodes(id,account_id,parent_id,link_id) VALUES(?1,1,?2,?3)", rusqlite::params![i, i - 1, l.id]).unwrap();
+        }
+        assert!(remove_link(&c, "Tree").unwrap().is_some());
+        let n: i64 = c.query_row("SELECT count(*) FROM nodes", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        assert!(links(&c).unwrap().is_empty());
     }
 
     #[test]

@@ -8,10 +8,11 @@
 //! - заголовок Host должен быть из списка (localhost, 127.0.0.1, ::1 и `ui-hosts`): защита от DNS rebinding;
 //! - запросы, меняющие состояние, требуют заголовок `X-GDSync: 1`, а Origin (если есть) должен совпадать с Host.
 use crate::{
-    config,
+    cache, config,
     daemon::{self, Msg, Shared},
     events, state,
     sync::{CycleOpts, Live},
+    tree,
 };
 use serde_json::{json, Value};
 use std::{
@@ -19,7 +20,7 @@ use std::{
     io::{Read, Write},
     net::{IpAddr, SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
-    sync::{mpsc, mpsc::Sender, Arc},
+    sync::{mpsc, mpsc::Sender, Arc, Mutex},
     time::Duration,
 };
 
@@ -39,6 +40,8 @@ pub(crate) struct Ctx {
     pub dir: PathBuf,
     /// Имена, на которые отвечает интерфейс (без порта): localhost, 127.0.0.1, ::1 и `ui-hosts`.
     pub hosts: Vec<String>,
+    /// Построенное дерево Drive (пересобирается, когда меняется кеш листинга).
+    pub tree: Mutex<Option<Arc<TreeData>>>,
 }
 
 // ---- токен ----
@@ -340,11 +343,265 @@ fn api_settings(ctx: &Ctx) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true, "settings": m}))
 }
 
+// ---- дерево Drive и связи ----
+
+pub(crate) struct TNode {
+    name: String,
+    path: String,
+    folder: bool,
+    /// Для папки: размер и число файлов внутри (рекурсивно).
+    size: i64,
+    files: i64,
+}
+
+pub(crate) struct TreeData {
+    stamp: String,
+    nodes: Vec<TNode>,
+    /// Путь родителя ("" для верхнего уровня) -> номера детей по имени.
+    kids: HashMap<String, Vec<usize>>,
+    index: HashMap<String, usize>,
+}
+
+/// Дерево из кеша листинга (без сети). Кеш пересобирается только при изменении кеша или формата документов.
+fn load_tree(ctx: &Ctx, conn: &rusqlite::Connection) -> Result<Arc<TreeData>, (u16, String)> {
+    let _ = cache::ensure(conn);
+    let c: (i64, i64, i64) = conn
+        .query_row("SELECT count(*), coalesce(max(modified_ms),0), coalesce(sum(version),0) FROM drive_cache", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap_or((0, 0, 0));
+    let mode = config::get(conn, "docs-format").map_err(|e| (500, e))?;
+    let stamp = format!("{c:?}|{mode}");
+    if let Some(t) = ctx.tree.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if t.stamp == stamp {
+            return Ok(t.clone());
+        }
+    }
+    let root = config::get_raw(conn, "drive_root")
+        .map_err(|e| (500, e))?
+        .ok_or((503, "the Drive list is not loaded yet: wait for the first pass".to_string()))?;
+    let items = cache::load(conn).map_err(|e| (500, e))?;
+    let tr = tree::build(&items, &root, &mode);
+    let mut nodes: Vec<TNode> = tr
+        .list
+        .iter()
+        .map(|(it, p)| TNode {
+            name: p.rsplit('/').next().unwrap_or(p).to_string(),
+            path: p.clone(),
+            folder: it.is_folder(),
+            size: if it.is_folder() { 0 } else { it.size.unwrap_or(0) },
+            files: if it.is_folder() { 0 } else { 1 },
+        })
+        .collect();
+    let index: HashMap<String, usize> = nodes.iter().enumerate().map(|(i, n)| (n.path.clone(), i)).collect();
+    let adds: Vec<(usize, i64, i64)> = nodes.iter().enumerate().filter(|(_, n)| !n.folder).map(|(i, n)| (i, n.size, n.files)).collect();
+    for (i, sz, fc) in adds {
+        let mut cur = nodes[i].path.clone();
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            if let Some(&j) = index.get(parent) {
+                nodes[j].size += sz;
+                nodes[j].files += fc;
+            }
+            cur = parent.to_string();
+        }
+    }
+    let mut kids: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        kids.entry(n.path.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string())).or_default().push(i);
+    }
+    for v in kids.values_mut() {
+        v.sort_by_key(|&i| nodes[i].name.to_lowercase());
+    }
+    let t = Arc::new(TreeData { stamp, nodes, kids, index });
+    *ctx.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(t.clone());
+    Ok(t)
+}
+
+struct LinkInfo {
+    root: String,
+    local: String,
+    /// Исключения как полные пути Drive.
+    excl: Vec<String>,
+}
+
+fn link_infos(conn: &rusqlite::Connection) -> Result<Vec<LinkInfo>, (u16, String)> {
+    let mut out = vec![];
+    for l in config::links(conn).map_err(|e| (500, e))? {
+        let excl = config::exclusions(conn, l.id).map_err(|e| (500, e))?.into_iter().map(|r| format!("{}/{r}", l.drive_path)).collect();
+        out.push(LinkInfo { root: l.drive_path, local: l.local_dir, excl });
+    }
+    Ok(out)
+}
+
+fn under(p: &str, dir: &str) -> bool {
+    p.len() > dir.len() && p.starts_with(dir) && p.as_bytes()[dir.len()] == b'/'
+}
+
+/// Состояние папки относительно связей: synced | partial | excluded | none, плюс подробности для интерфейса.
+fn node_state(path: &str, links: &[LinkInfo]) -> Value {
+    if let Some(l) = links.iter().find(|l| l.root == path || under(path, &l.root)) {
+        let local = format!("{}{}", l.local, &path[l.root.len()..]);
+        if config::is_excluded(path, &l.excl) {
+            return json!({"state": "excluded", "link": l.root, "local": local, "exclusion_root": l.excl.iter().any(|e| e == path)});
+        }
+        let n = l.excl.iter().filter(|e| under(e, path)).count();
+        return json!({"state": if n > 0 { "partial" } else { "synced" }, "link": l.root, "link_root": l.root == path, "local": local, "excluded_count": n});
+    }
+    if links.iter().any(|l| under(&l.root, path)) {
+        return json!({"state": "partial", "contains_links": true});
+    }
+    json!({"state": "none"})
+}
+
+fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let conn = db(ctx)?;
+    let t = load_tree(ctx, &conn)?;
+    let path = req.query.get("path").map(|p| p.trim_matches('/').to_string()).unwrap_or_default();
+    if !path.is_empty() && !t.index.get(&path).map_or(false, |&i| t.nodes[i].folder) {
+        return Err((404, format!("no folder `{path}` on Drive")));
+    }
+    let links = link_infos(&conn)?;
+    let files = req.query.get("files").map_or(false, |v| v == "1");
+    let rows: Vec<Value> = t
+        .kids
+        .get(&path)
+        .map(|v| v.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .map(|&i| &t.nodes[i])
+        .filter(|n| n.folder || files)
+        .map(|n| {
+            let mut v = node_state(&n.path, &links);
+            let has_children = t.kids.get(&n.path).map_or(false, |k| k.iter().any(|&j| t.nodes[j].folder));
+            v["name"] = json!(n.name);
+            v["path"] = json!(n.path);
+            v["folder"] = json!(n.folder);
+            v["size"] = json!(n.size);
+            v["files"] = json!(n.files);
+            v["has_children"] = json!(has_children);
+            v
+        })
+        .collect();
+    let free = links.first().and_then(|l| disk_free(&l.local)).or_else(|| config::get(&conn, "root").ok().and_then(|r| disk_free(&r)));
+    Ok(json!({"ok": true, "path": path, "children": rows, "disk_free": free, "root": config::get(&conn, "root").unwrap_or_default()}))
+}
+
+/// Поставить проход в очередь (если не пауза); ответа не ждём, ход виден в `progress`.
+fn queue_sync(ctx: &Ctx, only: Option<String>, allow_deletes: bool) -> Result<bool, (u16, String)> {
+    if ctx.live.is_paused() {
+        return Ok(false);
+    }
+    let (rtx, rrx) = mpsc::channel();
+    ctx.tx
+        .send(Msg::Sync(CycleOpts { only, dry_run: false, allow_deletes }, rtx))
+        .map_err(|_| (500, "daemon is stopping".to_string()))?;
+    std::thread::spawn(move || {
+        let _ = rrx.recv_timeout(Duration::from_secs(3600));
+    });
+    Ok(true)
+}
+
+fn req_path(b: &Value, key: &str) -> Result<String, (u16, String)> {
+    config::normalize_drive_path(b[key].as_str().unwrap_or("")).map_err(|e| (400, e))
+}
+
+fn api_link_add(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let dp = req_path(&b, "drive_path")?;
+    let mut conn = db(ctx)?;
+    let t = load_tree(ctx, &conn)?;
+    if !t.index.get(&dp).map_or(false, |&i| t.nodes[i].folder) {
+        return Err((400, format!("no folder `{dp}` on Drive")));
+    }
+    let local = match b["local_dir"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => d.to_string(),
+        None => {
+            let root = config::get(&conn, "root").map_err(|e| (500, e))?;
+            if root.is_empty() {
+                return Err((400, "no local folder: set the root folder first, or choose a folder for this one".into()));
+            }
+            format!("{}/{dp}", root.trim_end_matches('/'))
+        }
+    };
+    let mut rels: Vec<String> = vec![];
+    for x in b["exclude"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        let n = config::normalize_drive_path(x.as_str().unwrap_or("")).map_err(|e| (400, e))?;
+        let rel = n.strip_prefix(&format!("{dp}/")).unwrap_or(&n).to_string();
+        if !t.index.contains_key(&format!("{dp}/{rel}")) {
+            return Err((400, format!("no `{rel}` inside `{dp}` on Drive")));
+        }
+        if !rels.contains(&rel) {
+            rels.push(rel);
+        }
+    }
+    // проверка пересечений и пути до создания папки: ошибка не должна оставлять лишнюю папку
+    for l in config::links(&conn).map_err(|e| (500, e))? {
+        if config::overlaps(&l.drive_path, &dp) {
+            return Err((400, format!("`{dp}` overlaps the link `{}`", l.drive_path)));
+        }
+        if config::overlaps(&l.local_dir, &local) {
+            return Err((400, format!("`{local}` overlaps the local folder of the link `{}`", l.drive_path)));
+        }
+    }
+    std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
+    let (link, _) = config::add_link(&conn, &dp, &local).map_err(|e| (400, e))?;
+    for rel in &rels {
+        config::add_exclusion(&conn, &link, rel).map_err(|e| (400, e))?;
+    }
+    let _ = &mut conn;
+    let queued = queue_sync(ctx, Some(dp.clone()), false)?;
+    Ok(json!({"ok": true, "link": {"drive_path": link.drive_path, "local_dir": link.local_dir}, "queued": queued}))
+}
+
+fn api_link_remove(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let dp = req_path(&body_json(req)?, "drive_path")?;
+    let conn = db(ctx)?;
+    match config::remove_link(&conn, &dp).map_err(|e| (500, e))? {
+        Some(l) => Ok(json!({"ok": true, "removed": l.drive_path, "local_dir": l.local_dir})),
+        None => Err((404, format!("no link for `{dp}`"))),
+    }
+}
+
+fn api_exclude(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let dp = req_path(&body_json(req)?, "drive_path")?;
+    let mut conn = db(ctx)?;
+    let (link, rel) = config::locate(&conn, &dp).map_err(|e| (400, e))?;
+    let t = load_tree(ctx, &conn).ok();
+    let known = t.map_or(false, |t| t.index.contains_key(&dp)) || std::path::Path::new(&link.local_dir).join(&rel).exists();
+    if !known {
+        return Err((400, format!("no `{rel}` inside `{}`", link.drive_path)));
+    }
+    config::add_exclusion(&conn, &link, &rel).map_err(|e| (400, e))?;
+    let n = state::forget_under(&mut conn, link.id, &rel).map_err(|e| (500, e))?;
+    Ok(json!({"ok": true, "excluded": rel, "forgotten": n}))
+}
+
+fn api_include(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let dp = req_path(&body_json(req)?, "drive_path")?;
+    let conn = db(ctx)?;
+    let (link, rel) = config::locate(&conn, &dp).map_err(|e| (400, e))?;
+    if !config::remove_exclusion(&conn, &link, &rel).map_err(|e| (500, e))? {
+        let ex = config::exclusions(&conn, link.id).map_err(|e| (500, e))?;
+        return Err((
+            400,
+            match ex.iter().find(|e| config::is_excluded(&rel, std::slice::from_ref(e))) {
+                Some(e) => format!("`{dp}` is inside the excluded `{}/{e}`: include that one instead", link.drive_path),
+                None => format!("`{dp}` is not excluded"),
+            },
+        ));
+    }
+    let queued = queue_sync(ctx, Some(link.drive_path.clone()), false)?;
+    Ok(json!({"ok": true, "included": rel, "queued": queued}))
+}
+
 fn route(ctx: &Ctx, req: &Req) -> Resp {
     let r: Result<Value, (u16, String)> = match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/status") => api_status(ctx),
         ("GET", "/api/log") => api_log(ctx, req),
         ("GET", "/api/settings") => api_settings(ctx),
+        ("GET", "/api/tree") => api_tree(ctx, req),
+        ("POST", "/api/links") => api_link_add(ctx, req),
+        ("POST", "/api/links/remove") => api_link_remove(ctx, req),
+        ("POST", "/api/exclude") => api_exclude(ctx, req),
+        ("POST", "/api/include") => api_include(ctx, req),
         ("POST", "/api/settings") => (|| {
             let b = body_json(req)?;
             let (k, v) = (b["key"].as_str().unwrap_or(""), b["value"].as_str().unwrap_or(""));
@@ -361,17 +618,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
                 return Err((409, "synchronization is paused".to_string()));
             }
             let b = body_json(req)?;
-            let c = CycleOpts {
-                only: b["path"].as_str().map(String::from),
-                dry_run: false,
-                allow_deletes: b["allow_deletes"].as_bool().unwrap_or(false),
-            };
-            let (rtx, rrx) = mpsc::channel();
-            ctx.tx.send(Msg::Sync(c, rtx)).map_err(|_| (500, "daemon is stopping".to_string()))?;
-            // ответа прохода не ждём: ход виден в `progress` состояния
-            std::thread::spawn(move || {
-                let _ = rrx.recv_timeout(Duration::from_secs(3600));
-            });
+            queue_sync(ctx, b["path"].as_str().map(String::from), b["allow_deletes"].as_bool().unwrap_or(false))?;
             Ok(json!({"ok": true, "queued": true}))
         })(),
         _ => return err(404, "no such endpoint"),
@@ -390,8 +637,13 @@ pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
     // статика без секретов: отдаётся и без токена (страница сама загрузится только с токеном)
     if req.method == "GET" {
         match req.path.as_str() {
-            "/app.css" => return (Resp::text(200, "text/css; charset=utf-8", CSS), false),
-            "/app.js" => return (Resp::text(200, "text/javascript; charset=utf-8", JS), false),
+            // без кеша: после обновления программы браузер сразу берёт новые страницу и скрипты
+            "/app.css" | "/app.js" => {
+                let (ct, body) = if req.path == "/app.css" { ("text/css; charset=utf-8", CSS) } else { ("text/javascript; charset=utf-8", JS) };
+                let mut r = Resp::text(200, ct, body);
+                r.headers.push(("Cache-Control".into(), "no-cache".into()));
+                return (r, false);
+            }
             _ => {}
         }
         // вход по ссылке с токеном: ставим cookie и убираем токен из адреса
@@ -417,7 +669,9 @@ pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
     }
     if req.method == "GET" && (req.path == "/" || req.path == "/index.html") {
         return if ok {
-            (Resp::text(200, "text/html; charset=utf-8", INDEX), true)
+            let mut r = Resp::text(200, "text/html; charset=utf-8", INDEX);
+            r.headers.push(("Cache-Control".into(), "no-cache".into()));
+            (r, true)
         } else {
             (
                 Resp::text(
@@ -468,10 +722,10 @@ pub(crate) fn start(ctx: Arc<Ctx>, listen: IpAddr, port: u16) -> Result<SocketAd
 mod tests {
     use super::*;
 
-    fn ctx(dir: &std::path::Path) -> Arc<Ctx> {
-        let (tx, _rx) = mpsc::channel();
+    fn ctx(dir: &std::path::Path) -> (Arc<Ctx>, mpsc::Receiver<Msg>) {
+        let (tx, rx) = mpsc::channel();
         std::fs::create_dir_all(dir).unwrap();
-        Arc::new(Ctx {
+        (Arc::new(Ctx {
             shared: daemon::new_shared(),
             live: Arc::new(Live::default()),
             tx,
@@ -479,7 +733,8 @@ mod tests {
             db: dir.join("state.db"),
             dir: dir.to_path_buf(),
             hosts: allowed_hosts("my-server.tail1234.ts.net"),
-        })
+            tree: Default::default(),
+        }), rx)
     }
 
     fn req(method: &str, path: &str, headers: &[(&str, &str)]) -> Req {
@@ -506,7 +761,7 @@ mod tests {
     #[test]
     fn access_rules() {
         let d = std::env::temp_dir().join(format!("gdsync-web-{}", std::process::id()));
-        let c = ctx(&d);
+        let (c, _rx) = ctx(&d);
         let tok = c.token.clone();
         // чужое имя хоста (DNS rebinding): отказ
         let (r, _) = handle(&c, &req("GET", "/", &[("host", "evil.example.com")]));
@@ -547,7 +802,7 @@ mod tests {
     #[test]
     fn status_and_settings_api() {
         let d = std::env::temp_dir().join(format!("gdsync-web2-{}", std::process::id()));
-        let c = ctx(&d);
+        let (c, _rx) = ctx(&d);
         let ck = format!("gdsync={}", c.token);
         let hdr = [("cookie", ck.as_str()), ("x-gdsync", "1")];
         let (r, _) = handle(&c, &req("GET", "/api/status", &hdr));
@@ -569,10 +824,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Тестовый Drive: R/{A/{a1, B/{b1}}, C/{c1}}; связь на A.
+    fn fixture(c: &Ctx) {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        cache::ensure(&conn).unwrap();
+        let rows = [
+            ("A", "A", crate::drive::FOLDER, "R", None::<i64>),
+            ("a1", "a1.txt", "text/plain", "A", Some(100)),
+            ("B", "B", crate::drive::FOLDER, "A", None),
+            ("b1", "b1.txt", "text/plain", "B", Some(50)),
+            ("C", "c folder", crate::drive::FOLDER, "R", None),
+            ("c1", "c1.txt", "text/plain", "C", Some(7)),
+        ];
+        for (id, name, mime, parent, size) in rows {
+            conn.execute(
+                "INSERT INTO drive_cache(id,name,mime,parent,modified_ms,version,md5,size) VALUES(?1,?2,?3,?4,1,1,NULL,?5)",
+                rusqlite::params![id, name, mime, parent, size],
+            )
+            .unwrap();
+        }
+        config::put_raw(&conn, "drive_root", "R").unwrap();
+        config::add_link(&conn, "A", "/tmp/gdsync-fixture/A").unwrap();
+    }
+
+    fn call(c: &Ctx, method: &str, path: &str, body: &str) -> (u16, Value) {
+        let ck = format!("gdsync={}", c.token);
+        let mut r = req(method, path, &[("cookie", &ck), ("x-gdsync", "1")]);
+        r.body = body.as_bytes().to_vec();
+        let (resp, _) = handle(c, &r);
+        (resp.status, serde_json::from_slice(&resp.body).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn tree_and_link_api() {
+        let d = std::env::temp_dir().join(format!("gdsync-web4-{}", std::process::id()));
+        let (c, rx) = ctx(&d);
+        // пока список Drive не загружен: понятная ошибка
+        assert_eq!(call(&c, "GET", "/api/tree", "").0, 503);
+        fixture(&c);
+        let (st, v) = call(&c, "GET", "/api/tree", "");
+        assert_eq!(st, 200);
+        let kids = v["children"].as_array().unwrap();
+        assert_eq!(kids.iter().map(|k| k["name"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "c folder"], "только папки, по имени");
+        let a = &kids[0];
+        assert_eq!((a["state"].as_str(), a["link_root"].as_bool(), a["files"].as_i64(), a["size"].as_i64()), (Some("synced"), Some(true), Some(2), Some(150)));
+        assert_eq!(a["local"], "/tmp/gdsync-fixture/A");
+        assert_eq!((kids[1]["state"].as_str(), kids[1]["size"].as_i64()), (Some("none"), Some(7)));
+        // подпапка внутри связи наследует состояние, локальный путь строится от связи
+        let (_, v) = call(&c, "GET", "/api/tree?path=A", "");
+        let b = &v["children"][0];
+        assert_eq!((b["name"].as_str(), b["state"].as_str(), b["local"].as_str()), (Some("B"), Some("synced"), Some("/tmp/gdsync-fixture/A/B")));
+        assert_eq!(call(&c, "GET", "/api/tree?path=nope", "").0, 404);
+        // исключение: подпапка исключена, связь частичная, файлы со статусом исключено
+        let (st, v) = call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/B"}"#);
+        assert_eq!((st, v["excluded"].as_str()), (200, Some("B")));
+        let (_, v) = call(&c, "GET", "/api/tree", "");
+        assert_eq!((v["children"][0]["state"].as_str(), v["children"][0]["excluded_count"].as_i64()), (Some("partial"), Some(1)));
+        let (_, v) = call(&c, "GET", "/api/tree?path=A", "");
+        assert_eq!((v["children"][0]["state"].as_str(), v["children"][0]["exclusion_root"].as_bool()), (Some("excluded"), Some(true)));
+        assert_eq!(call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/B"}"#).0, 400, "повторно нельзя");
+        assert_eq!(call(&c, "POST", "/api/exclude", r#"{"drive_path":"C"}"#).0, 400, "вне связей нельзя");
+        assert_eq!(call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/nope"}"#).0, 400, "несуществующий путь");
+        // include: снимает исключение и ставит проход в очередь
+        let (st, v) = call(&c, "POST", "/api/include", r#"{"drive_path":"A/B"}"#);
+        assert_eq!((st, v["queued"].as_bool()), (200, Some(true)));
+        match rx.try_recv() {
+            Ok(Msg::Sync(o, _)) => assert_eq!(o.only.as_deref(), Some("A")),
+            _ => panic!("ожидался Sync"),
+        }
+        assert_eq!(call(&c, "POST", "/api/include", r#"{"drive_path":"A/B"}"#).0, 400, "уже не исключена");
+        // добавление связи: корень не задан, а папку не выбрали
+        let (st, v) = call(&c, "POST", "/api/links", r#"{"drive_path":"c folder"}"#);
+        assert_eq!(st, 400);
+        assert!(v["error"].as_str().unwrap().contains("root"), "{v}");
+        // свой путь, пересечения отвергаются, несуществующая папка Drive тоже
+        let own = d.join("own-c");
+        let body = format!(r#"{{"drive_path":"c folder","local_dir":"{}"}}"#, own.display());
+        let (st, v) = call(&c, "POST", "/api/links", &body);
+        assert_eq!((st, v["queued"].as_bool()), (200, Some(true)), "{v}");
+        assert!(own.is_dir(), "локальная папка создана");
+        assert_eq!(call(&c, "POST", "/api/links", &body).0, 400, "повтор: пересечение");
+        assert_eq!(call(&c, "POST", "/api/links", r#"{"drive_path":"nope","local_dir":"/tmp/x"}"#).0, 400);
+        assert_eq!(call(&c, "POST", "/api/links", r#"{"drive_path":"A/B","local_dir":"/tmp/gdsync-x/B"}"#).0, 400, "внутри связи A");
+        // убрать связь
+        let (st, v) = call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#);
+        assert_eq!((st, v["removed"].as_str()), (200, Some("c folder")));
+        assert_eq!(call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#).0, 404);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn real_socket_roundtrip() {
         let d = std::env::temp_dir().join(format!("gdsync-web3-{}", std::process::id()));
-        let c = ctx(&d);
+        let (c, _rx) = ctx(&d);
         let addr = start(c.clone(), "127.0.0.1".parse().unwrap(), 0).unwrap();
         let ask = |path: &str, extra: &str| -> String {
             let mut s = TcpStream::connect(addr).unwrap();
