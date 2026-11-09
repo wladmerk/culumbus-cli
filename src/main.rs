@@ -15,10 +15,51 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+const TOP_HELP: &str = "\
+QUICK START
+  gdsync login --client-file client_secret.json   sign in (once; see `gdsync login --help`)
+  gdsync tree --depth 2                           look at your Drive
+  gdsync root set ~/GoogleDrive                   where synced folders will live
+  gdsync add \"1.Project\"                          Drive 1.Project  <->  ~/GoogleDrive/1.Project
+  gdsync add sync-test --to ~/GDriveTest          or choose the local folder yourself
+  gdsync service install                          start the daemon at login (or run `gdsync daemon`)
+  gdsync status                                   check on it
+
+HOW IT WORKS
+  A link is one Drive folder plus one local folder, kept identical in both directions.
+  The daemon watches the local folders (inotify) and polls Drive every `poll-interval` seconds.
+  Google Docs, Sheets and Slides appear on disk as .docx/.xlsx/.pptx (setting `docs-format`);
+  editing the file uploads it back into the same Google document.
+  Renames and moves are recognised and replayed on the other side; deletions only go to the
+  trash (OS trash on disk, Drive trash in the cloud), nothing is destroyed.
+  If the same file changed on both sides, the setting `conflict` decides who wins (cloud by
+  default); the losing copy is first saved in ~/.local/share/gdsync/conflicts/.
+  A pass that would delete more than 100 items, or more than 20% of a link (when more than 5),
+  is stopped until you run `gdsync sync --allow-deletes`.
+
+FILES
+  ~/.config/gdsync/client.json   OAuth client (from Google Cloud Console)
+  ~/.config/gdsync/token.json    saved sign-in (mode 0600)
+  ~/.config/gdsync/state.db      links, settings and what was synced
+  ~/.local/share/gdsync/conflicts/   copies of the losing side of conflicts
+  $XDG_RUNTIME_DIR/gdsync.sock   how the CLI talks to the daemon
+
+EXIT CODES
+  0 ok   1 error   2 the pass finished with problems or the delete guard stopped a link
+
+Details for a command: `gdsync help <command>`.";
+
 #[derive(Parser)]
-#[command(name = "gdsync", version, about = "Two-way sync of Google Drive folders (daemon + CLI)")]
+#[command(
+    name = "gdsync",
+    version,
+    about = "Two-way sync of Google Drive folders (daemon + CLI)",
+    long_about = "Two-way sync of Google Drive folders with local folders, as a background daemon \
+                  and a command line client.",
+    after_long_help = TOP_HELP
+)]
 struct Cli {
-    /// Machine-readable output
+    /// Machine-readable output (JSON) for commands that print results
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -28,28 +69,66 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Run the daemon in the foreground (for `systemd --user`)
+    #[command(
+        long_about = "Run the sync loop in the foreground: poll Drive every `poll-interval` seconds, watch the \
+                      local folders of all links (inotify) and run a pass after each change.\n\
+                      Only one daemon can run at a time. Normally it is started by the systemd user service \
+                      (`gdsync service install`). Logs go to stderr (under systemd: journalctl --user -u gdsync).",
+        after_long_help = "Examples:\n  gdsync daemon            run in this terminal, stop with Ctrl+C\n  gdsync stop              stop it from another terminal"
+    )]
     Daemon,
     /// Stop the running daemon
+    #[command(
+        long_about = "Ask the running daemon to exit. A pass that is already running finishes first.\n\
+                      If the daemon runs as a systemd service it is not restarted by this (the exit is clean); \
+                      use `systemctl --user stop gdsync` to also keep it stopped."
+    )]
     Stop,
     /// Install or remove the systemd user service
+    #[command(
+        long_about = "install: write ~/.config/systemd/user/gdsync.service for THIS binary, enable it and (re)start it. \
+                      Run it again after replacing the binary.\n\
+                      uninstall: stop, disable and remove the service.\n\
+                      The service runs while you are logged in; to keep it running without a session: \
+                      loginctl enable-linger $USER.",
+        after_long_help = "Examples:\n  gdsync service install\n  journalctl --user -u gdsync -f      follow the log\n  gdsync service uninstall"
+    )]
     Service {
         #[command(subcommand)]
         action: ServiceCmd,
     },
     /// Sign in to Google (opens a browser)
+    #[command(
+        long_about = "Open the browser for the Google sign-in (OAuth, full Drive access) and save the refresh token \
+                      in ~/.config/gdsync/token.json (mode 0600).\n\
+                      You need an OAuth client of type \"Desktop app\" from Google Cloud Console (APIs & Services -> \
+                      Credentials). Pass its JSON file once with --client-file; it is copied to \
+                      ~/.config/gdsync/client.json. If Google returns no refresh token, remove the app in your Google \
+                      account permissions and sign in again.",
+        after_long_help = "Examples:\n  gdsync login --client-file ~/Downloads/client_secret_123.json\n  gdsync login                       later, with the client already saved"
+    )]
     Login {
         /// Desktop OAuth client file from Google Cloud Console (copied to the config dir)
         #[arg(long)]
         client_file: Option<PathBuf>,
     },
     /// Forget the saved sign-in (links and files stay)
+    #[command(long_about = "Remove ~/.config/gdsync/token.json. Links, settings and local files are kept; \
+                            the daemon will report `needs_reauth` until you run `gdsync login` again.")]
     Logout,
     /// Show the signed-in account
     Whoami,
     /// Show the Drive folder tree; synced folders are marked with ●
+    #[command(
+        long_about = "Print the folder tree of your Drive (My Drive). Folders that belong to a link are marked with ●, \
+                      the root of a link also shows its local folder.\n\
+                      The first run reads the whole Drive (can take a minute or two); later runs only fetch changes.",
+        after_long_help = "Examples:\n  gdsync tree                              top-level folders\n  gdsync tree --depth 3                    three levels\n  gdsync tree \"1.Project\" --files           one folder, with files"
+    )]
     Tree {
         /// Start folder on Drive
         path: Option<String>,
+        /// How many levels to show
         #[arg(long, default_value_t = 2)]
         depth: usize,
         /// Show files too
@@ -57,11 +136,24 @@ enum Cmd {
         files: bool,
     },
     /// Local root folder for `add` without --to
+    #[command(
+        long_about = "Set or show the local root folder. `gdsync add <drive path>` without --to keeps the folder under \
+                      this root with the same path as on Drive. Any name works (no e-mail in the path).",
+        after_long_help = "Examples:\n  gdsync root set ~/GoogleDrive\n  gdsync root show"
+    )]
     Root {
         #[command(subcommand)]
         action: RootCmd,
     },
     /// Start syncing a Drive folder (does the first sync)
+    #[command(
+        long_about = "Create a link between a Drive folder and a local folder and run the first sync.\n\
+                      Without --to the local folder is <root>/<drive path> (see `gdsync root set`); with --to you choose it.\n\
+                      Links must not overlap: neither the Drive folders nor the local folders may contain one another.\n\
+                      First sync: an empty local folder is filled from Drive. A file that exists on both sides is a \
+                      conflict and is settled by the setting `conflict` (the losing copy is saved first).",
+        after_long_help = "Examples:\n  gdsync add \"1.Project\"                      into <root>/1.Project\n  gdsync add \"1.Project/Docs\" --to ~/Docs      into a folder you choose\n  gdsync tree                                 find the Drive path"
+    )]
     Add {
         /// Folder path on Drive, e.g. "1.Project/Docs"
         drive_path: String,
@@ -70,10 +162,26 @@ enum Cmd {
         to: Option<PathBuf>,
     },
     /// Stop syncing a Drive folder (local files and Drive stay as they are)
+    #[command(
+        long_about = "Remove the link and what gdsync remembers about it. Files on disk and in Drive are not touched.\n\
+                      If you add the same folders again later, files present on both sides are treated as a conflict.",
+        after_long_help = "Example:\n  gdsync remove \"1.Project\""
+    )]
     Remove { drive_path: String },
     /// List links
+    #[command(long_about = "List all links: Drive folder, local folder, number of synced items and the time of the last pass.")]
     List,
     /// Run a sync pass now (through the daemon if it is running)
+    #[command(
+        long_about = "Run a pass for all links (or one) right now. If the daemon is running the pass goes through it \
+                      (passes are queued, never concurrent); otherwise it runs in this process.\n\
+                      --dry-run only prints the plan and changes nothing.\n\
+                      The delete guard stops a link that would delete more than 100 items, or more than 20% of it (when \
+                      more than 5); check the plan, then use --allow-deletes. If the local folder of a link is missing \
+                      (for example an unmounted disk) the link is skipped with an error instead of deleting everything.\n\
+                      Exit code: 0 ok, 2 problems or the guard stopped a link, 1 error.",
+        after_long_help = "Examples:\n  gdsync sync --dry-run            what would happen\n  gdsync sync                      do it now\n  gdsync sync \"1.Project\"           only this link\n  gdsync sync --allow-deletes      go on after the guard stopped a link"
+    )]
     Sync {
         /// Only this link (Drive path)
         path: Option<String>,
@@ -85,8 +193,33 @@ enum Cmd {
         allow_deletes: bool,
     },
     /// Daemon state, last pass and problems
+    #[command(
+        long_about = "Show whether you are signed in, whether the daemon runs (and how many folders it watches), the number \
+                      of links, the main settings and the result of the last pass per link, including errors and \
+                      skipped items. Works without the daemon, from the last saved result.\n\
+                      Daemon states: idle, error (retrying with growing pauses), needs_reauth (run `gdsync login`)."
+    )]
     Status,
     /// Settings: conflict, poll-interval, quiet-period, docs-format, root
+    #[command(
+        long_about = "Show or change settings. `config get` without a key lists all of them.",
+        after_long_help = "\
+SETTINGS
+  conflict        cloud (default) | local   who wins when the same file changed on both sides;
+                                            the losing copy is saved first
+  poll-interval   5..3600, default 30       seconds between Drive polls (changes on disk are seen at once)
+  quiet-period    0..600, default 30        seconds a Google Doc must be quiet in the cloud before we
+                                            act on it (it may still be saving)
+  docs-format     office (default) | opendocument
+                                            Google Docs on disk as docx/xlsx/pptx or odt/ods/odp;
+                                            can only be changed while there are no links
+  root            a path                    local root for `gdsync add` without --to
+
+Examples:
+  gdsync config get
+  gdsync config set conflict local
+  gdsync config set poll-interval 12"
+    )]
     Config {
         #[command(subcommand)]
         action: ConfigCmd,
@@ -95,13 +228,17 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ServiceCmd {
+    /// Install, enable and (re)start the service
     Install,
+    /// Stop, disable and remove the service
     Uninstall,
 }
 
 #[derive(Subcommand)]
 enum RootCmd {
+    /// Set the root (created if missing)
     Set { dir: PathBuf },
+    /// Show the root
     Show,
 }
 
@@ -109,6 +246,7 @@ enum RootCmd {
 enum ConfigCmd {
     /// Show one setting, or all
     Get { key: Option<String> },
+    /// Change a setting
     Set { key: String, value: String },
 }
 
@@ -573,4 +711,31 @@ fn service(action: ServiceCmd) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn help_covers_everything() {
+        let cmd = Cli::command();
+        let top = cmd.clone().render_long_help().to_string();
+        assert!(top.contains("QUICK START") && top.contains("EXIT CODES"));
+        // у каждой команды есть описание, у каждой настройки есть строка в справке `config`
+        for sc in cmd.get_subcommands().filter(|c| c.get_name() != "help") {
+            assert!(sc.get_about().is_some(), "no description for `{}`", sc.get_name());
+            assert!(top.contains(sc.get_name()), "`{}` missing from the top help", sc.get_name());
+        }
+        let cfg = cmd.find_subcommand("config").unwrap().clone().render_long_help().to_string();
+        for (key, _, _) in config::KEYS {
+            assert!(cfg.contains(key), "setting `{key}` is not described in `gdsync config --help`");
+        }
+    }
 }
