@@ -156,8 +156,9 @@ enum Cmd {
                       First sync: an empty local folder is filled from Drive. A file that exists on both sides with the same \
                       content (md5) is accepted as is; one that differs is a conflict, settled by the setting `conflict` \
                       (the losing copy is saved first). To sync only part of a folder, add the subfolders as separate links \
-                      or use `gdsync exclude`.",
-        after_long_help = "Examples:\n  gdsync add \"1.Project\"                      into <root>/1.Project\n  gdsync add \"1.Project/Docs\" --to ~/Docs      into a folder you choose\n  gdsync tree                                 find the Drive path"
+                      or use `gdsync exclude`.\n\
+                      --exclude leaves subfolders out already for the first sync (so big ones are never downloaded).",
+        after_long_help = "Examples:\n  gdsync add \"1.Project\"                      into <root>/1.Project\n  gdsync add \"1.Project/Docs\" --to ~/Docs      into a folder you choose\n  gdsync add \"4.Archive\" --exclude Programm --exclude \"Изучение языков\"\n  gdsync tree                                 find the Drive path"
     )]
     Add {
         /// Folder path on Drive, e.g. "1.Project/Docs"
@@ -165,6 +166,9 @@ enum Cmd {
         /// Local folder (default: <root>/<drive path>)
         #[arg(long)]
         to: Option<PathBuf>,
+        /// Leave this subfolder out from the start (repeatable); path inside the link, e.g. "Docs/old"
+        #[arg(long = "exclude", value_name = "SUBPATH")]
+        exclude: Vec<String>,
     },
     /// Stop syncing a Drive folder (local files and Drive stay as they are)
     #[command(
@@ -502,7 +506,7 @@ fn run(cli: Cli) -> Result<u8, String> {
             }
             Ok(0)
         }
-        Cmd::Add { drive_path, to } => {
+        Cmd::Add { drive_path, to, exclude } => {
             let mut conn = db()?;
             need_login(&conn)?;
             let dp = config::normalize_drive_path(&drive_path)?;
@@ -517,10 +521,26 @@ fn run(cli: Cli) -> Result<u8, String> {
                 }
             };
             check_drive_path(&mut conn, &dp, true)?;
+            // исключения проверяем до создания связи (опечатка не должна оставить половину сделанного)
+            let mut rels: Vec<String> = vec![];
+            for x in &exclude {
+                let n = config::normalize_drive_path(x)?;
+                let rel = n.strip_prefix(&format!("{dp}/")).unwrap_or(&n).to_string();
+                check_drive_path(&mut conn, &format!("{dp}/{rel}"), false)?;
+                if !rels.contains(&rel) {
+                    rels.push(rel);
+                }
+            }
             std::fs::create_dir_all(&local).map_err(|e| format!("{}: {e}", local.display()))?;
             let (link, adopted) = config::add_link(&conn, &dp, &local.to_string_lossy())?;
+            for rel in &rels {
+                config::add_exclusion(&conn, &link, rel)?;
+            }
             if !json {
                 println!("link: {} <-> {}", link.drive_path, link.local_dir);
+                if !rels.is_empty() {
+                    println!("  excluding: {}", rels.join(", "));
+                }
                 if adopted > 0 {
                     println!("  kept {adopted} earlier synced entries as the starting point");
                 }
