@@ -1,0 +1,257 @@
+//! Вход OAuth для Desktop-клиента: PKCE (S256) + loopback 127.0.0.1.
+//! ponytail: refresh token хранит вызывающий (пример: файл 0600); позже Secret Service.
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+pub const SCOPE: &str = "https://www.googleapis.com/auth/drive";
+
+pub struct Client {
+    pub id: String,
+    pub secret: String,
+    pub auth_uri: String,
+    pub token_uri: String,
+}
+
+pub struct Tokens {
+    pub access: String,
+    pub refresh: Option<String>,
+}
+
+/// Читает client_secret_*.json от Google. Принимает только Desktop-клиент ("installed").
+pub fn load_client(json: &str) -> Result<Client, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let i = v
+        .get("installed")
+        .ok_or("not a Desktop client (no \"installed\" key)")?;
+    let g = |k: &str| {
+        i.get(k)
+            .and_then(|x| x.as_str())
+            .map(String::from)
+            .ok_or(format!("missing {k}"))
+    };
+    Ok(Client {
+        id: g("client_id")?,
+        secret: g("client_secret")?,
+        auth_uri: g("auth_uri")?,
+        token_uri: g("token_uri")?,
+    })
+}
+
+fn random_b64() -> Result<String, String> {
+    let mut b = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .map_err(|e| e.to_string())?;
+    Ok(B64.encode(b))
+}
+
+pub fn challenge(verifier: &str) -> String {
+    B64.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+fn dec(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut o, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let h = if b[i] == b'%' && i + 2 < b.len() + 0 + 1 && i + 2 <= b.len() - 1 {
+            std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        } else {
+            None
+        };
+        match (h, b[i]) {
+            (Some(x), _) => {
+                o.push(x);
+                i += 3;
+            }
+            (None, b'+') => {
+                o.push(b' ');
+                i += 1;
+            }
+            (None, c) => {
+                o.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&o).into_owned()
+}
+
+pub fn auth_url(c: &Client, redirect: &str, challenge: &str, state: &str) -> String {
+    // access_type=offline + prompt=consent: иначе Google может не выдать refresh token повторно.
+    format!(
+        "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&state={}&access_type=offline&prompt=consent",
+        c.auth_uri,
+        enc(&c.id),
+        enc(redirect),
+        enc(SCOPE),
+        challenge,
+        state
+    )
+}
+
+/// Разбор первой строки HTTP-запроса loopback: возвращает code. "no code" = посторонний запрос (favicon).
+pub fn parse_callback(req: &str, state: &str) -> Result<String, String> {
+    let line = req.lines().next().unwrap_or("");
+    let target = line.split_whitespace().nth(1).ok_or("bad request")?;
+    let q = target.split_once('?').map(|x| x.1).unwrap_or("");
+    let (mut code, mut st, mut err) = (None, None, None);
+    for kv in q.split('&') {
+        if let Some((k, v)) = kv.split_once('=') {
+            match k {
+                "code" => code = Some(dec(v)),
+                "state" => st = Some(dec(v)),
+                "error" => err = Some(dec(v)),
+                _ => {}
+            }
+        }
+    }
+    if let Some(e) = err {
+        return Err(e);
+    }
+    if code.is_none() {
+        return Err("no code".into());
+    }
+    if st.as_deref() != Some(state) {
+        return Err("state mismatch".into());
+    }
+    code.ok_or_else(|| "no code".into())
+}
+
+fn wait_code(l: &TcpListener, state: &str) -> Result<String, String> {
+    loop {
+        let (mut s, _) = l.accept().map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 4096];
+        let n = s.read(&mut buf).map_err(|e| e.to_string())?;
+        let r = parse_callback(&String::from_utf8_lossy(&buf[..n]), state);
+        let _ = s.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nOK, you can close this tab.",
+        );
+        match r {
+            Err(e) if e == "no code" => continue,
+            r => return r,
+        }
+    }
+}
+
+fn token_call(c: &Client, form: &[(&str, &str)]) -> Result<serde_json::Value, String> {
+    match ureq::post(&c.token_uri).send_form(form) {
+        Ok(r) => r.into_json().map_err(|e| e.to_string()),
+        Err(ureq::Error::Status(code, r)) => {
+            Err(format!("{code}: {}", r.into_string().unwrap_or_default()))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn tokens(j: &serde_json::Value) -> Result<Tokens, String> {
+    let access = j["access_token"]
+        .as_str()
+        .ok_or("no access_token in response")?
+        .to_string();
+    Ok(Tokens {
+        access,
+        refresh: j["refresh_token"].as_str().map(String::from),
+    })
+}
+
+/// Полный вход: слушатель на случайном порту, браузер, обмен code на токены.
+pub fn login(c: &Client) -> Result<Tokens, String> {
+    let l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = l.local_addr().map_err(|e| e.to_string())?.port();
+    let redirect = format!("http://127.0.0.1:{port}");
+    let verifier = random_b64()?;
+    let state = random_b64()?;
+    let url = auth_url(c, &redirect, &challenge(&verifier), &state);
+    println!("Open in browser if it did not open:\n{url}");
+    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+    let code = wait_code(&l, &state)?;
+    let j = token_call(
+        c,
+        &[
+            ("code", code.as_str()),
+            ("client_id", c.id.as_str()),
+            ("client_secret", c.secret.as_str()),
+            ("redirect_uri", redirect.as_str()),
+            ("grant_type", "authorization_code"),
+            ("code_verifier", verifier.as_str()),
+        ],
+    )?;
+    tokens(&j)
+}
+
+/// Новый access token по refresh token. Ошибка с "invalid_grant" = нужен повторный вход.
+pub fn refresh(c: &Client, refresh_token: &str) -> Result<String, String> {
+    let j = token_call(
+        c,
+        &[
+            ("client_id", c.id.as_str()),
+            ("client_secret", c.secret.as_str()),
+            ("refresh_token", refresh_token),
+            ("grant_type", "refresh_token"),
+        ],
+    )?;
+    Ok(tokens(&j)?.access)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_rfc7636_vector() {
+        assert_eq!(
+            challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn encode_decode() {
+        assert_eq!(dec("4%2F0A+b%D0%B6"), "4/0A bж");
+        assert_eq!(dec("100%"), "100%");
+        assert_eq!(dec("%4"), "%4");
+        assert_eq!(dec(&enc("a b/ж&=")), "a b/ж&=");
+    }
+
+    #[test]
+    fn callback() {
+        let ok = "GET /?code=4%2F0Ab&state=S&scope=x HTTP/1.1\r\nHost: x\r\n\r\n";
+        assert_eq!(parse_callback(ok, "S").unwrap(), "4/0Ab");
+        assert_eq!(parse_callback(ok, "T").unwrap_err(), "state mismatch");
+        assert_eq!(
+            parse_callback("GET /?error=access_denied&state=S HTTP/1.1", "S").unwrap_err(),
+            "access_denied"
+        );
+        assert_eq!(
+            parse_callback("GET /favicon.ico HTTP/1.1", "S").unwrap_err(),
+            "no code"
+        );
+    }
+
+    #[test]
+    fn client_file() {
+        let j = r#"{"installed":{"client_id":"id","client_secret":"s","auth_uri":"https://a","token_uri":"https://t"}}"#;
+        let c = load_client(j).unwrap();
+        assert_eq!((c.id.as_str(), c.token_uri.as_str()), ("id", "https://t"));
+        assert!(load_client(r#"{"web":{}}"#).is_err());
+        let u = auth_url(&c, "http://127.0.0.1:1", "CH", "ST");
+        assert!(u.contains("code_challenge=CH&code_challenge_method=S256&state=ST"));
+        assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A1"));
+    }
+}

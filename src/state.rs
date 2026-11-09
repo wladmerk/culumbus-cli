@@ -1,0 +1,547 @@
+//! Снимки «последнее синхронизированное» в SQLite и план относительно них (путь = ключ).
+//! ponytail: идентификатор облака - cl_id; rename/move как отдельное событие не распознаём (виден как Trash+Upload/Download).
+use crate::{
+    db::{self, Cl},
+    drive::{self, Item},
+    engine::{decide, Action},
+    scan::Local,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{BTreeSet, HashMap};
+
+pub struct Base {
+    pub node: i64,
+    pub cl_id: String,
+    pub fs: (i64, i64),
+    pub cl: Cl,
+    /// inode на момент синхронизации (старые записи без него: None).
+    pub ino: Option<u64>,
+    pub dir: bool,
+}
+
+fn e(x: rusqlite::Error) -> String {
+    x.to_string()
+}
+
+/// Подпись локального элемента: для папок (0,0), mtime папки меняется от чужих файлов.
+pub fn fs_sig(l: &Local) -> (i64, i64) {
+    if l.dir {
+        (0, 0)
+    } else {
+        (l.mtime_ns, l.size)
+    }
+}
+
+pub fn cl_of(i: &Item) -> Cl {
+    Cl { gdoc: i.is_gdoc(), modified_ms: i.modified_ms, md5: i.md5.clone(), rev_ms: i.head_rev_ms }
+}
+
+/// Версия схемы: 1 = первая; 2 = fs_items.ino и cl_items.rev_ms (переименования и ревизии документов);
+/// 3 = таблица links и nodes.link_id (несколько связей).
+const SCHEMA_VERSION: i64 = 3;
+
+pub fn open_db(path: &str) -> Result<Connection, String> {
+    let c = Connection::open(path).map_err(e)?;
+    let _: String = c.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(e)?;
+    let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(e)?;
+    if v == 0 {
+        c.execute_batch(db::SCHEMA).map_err(e)?;
+    } else {
+        c.execute_batch("PRAGMA foreign_keys=ON;").map_err(e)?;
+        if v == 1 {
+            c.execute_batch("ALTER TABLE fs_items ADD COLUMN ino INTEGER; ALTER TABLE cl_items ADD COLUMN rev_ms INTEGER;")
+                .map_err(e)?;
+        }
+        if v < 3 {
+            c.execute_batch(
+                "CREATE TABLE links(id INTEGER PRIMARY KEY, drive_path TEXT NOT NULL UNIQUE, local_dir TEXT NOT NULL UNIQUE,
+                   added_at INTEGER NOT NULL);
+                 ALTER TABLE nodes ADD COLUMN link_id INTEGER REFERENCES links(id) ON DELETE CASCADE;",
+            )
+            .map_err(e)?;
+        }
+    }
+    if v < SCHEMA_VERSION {
+        c.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};")).map_err(e)?;
+    }
+    Ok(c)
+}
+
+/// Записывает «синхронизировано» для строк (путь, облако, диск). Родители раньше детей.
+pub fn record(conn: &mut Connection, acc: i64, rows: &[(String, &Item, &Local)]) -> Result<(), String> {
+    record_in(conn, acc, None, rows)
+}
+
+/// То же для связи `link` (None: узлы вне связей, как у старых примеров).
+pub fn record_in(
+    conn: &mut Connection,
+    acc: i64,
+    link: Option<i64>,
+    rows: &[(String, &Item, &Local)],
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(e)?;
+    let mut ids: HashMap<String, i64> = HashMap::new();
+    for (rel, it, l) in rows {
+        let parent = rel.rsplit_once('/').and_then(|(p, _)| ids.get(p).copied());
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let existing: Option<i64> = tx
+            .query_row("SELECT node_id FROM cl_items WHERE cl_id=?1", params![it.id], |r| r.get(0))
+            .optional()
+            .map_err(e)?;
+        let node = match existing {
+            Some(n) => {
+                tx.execute("UPDATE nodes SET parent_id=?1 WHERE id=?2", params![parent, n]).map_err(e)?;
+                n
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO nodes(account_id,parent_id,sync,link_id) VALUES(?1,?2,1,?3)",
+                    params![acc, parent, link],
+                )
+                .map_err(e)?;
+                tx.last_insert_rowid()
+            }
+        };
+        let (m, s) = fs_sig(l);
+        tx.execute(
+            "INSERT INTO fs_items(node_id,name,kind,mtime_ns,size,md5,ino) VALUES(?1,?2,?3,?4,?5,NULL,?6)
+             ON CONFLICT(node_id) DO UPDATE SET name=?2,kind=?3,mtime_ns=?4,size=?5,ino=?6",
+            params![node, name, if l.dir { "dir" } else { "file" }, m, s, l.ino as i64],
+        )
+        .map_err(e)?;
+        let ck = if it.is_folder() {
+            "folder"
+        } else if it.is_gdoc() {
+            "gdoc"
+        } else if it.mime == drive::SHORTCUT {
+            "shortcut"
+        } else {
+            "file"
+        };
+        tx.execute(
+            "INSERT INTO cl_items(node_id,cl_id,name,kind,mime,modified_ms,version,md5,size,rev_ms)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(node_id) DO UPDATE SET cl_id=?2,name=?3,kind=?4,mime=?5,modified_ms=?6,version=?7,md5=?8,size=?9,rev_ms=?10",
+            params![node, it.id, it.name, ck, it.mime, it.modified_ms, it.version, it.md5, it.size, it.head_rev_ms],
+        )
+        .map_err(e)?;
+        ids.insert(rel.clone(), node);
+    }
+    tx.commit().map_err(e)
+}
+
+pub fn load_base(conn: &Connection) -> Result<HashMap<String, Base>, String> {
+    load_base_in(conn, None)
+}
+
+/// База одной связи (None: все узлы).
+pub fn load_base_in(conn: &Connection, link: Option<i64>) -> Result<HashMap<String, Base>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT n.id,n.parent_id,f.name,f.mtime_ns,f.size,c.cl_id,c.kind,c.modified_ms,c.md5,f.ino,f.kind,c.rev_ms
+             FROM nodes n JOIN fs_items f ON f.node_id=n.id JOIN cl_items c ON c.node_id=n.id
+             WHERE (?1 IS NULL OR n.link_id=?1)",
+        )
+        .map_err(e)?;
+    type Row = (i64, Option<i64>, String, i64, i64, String, String, i64, Option<String>, Option<i64>, String, Option<i64>);
+    let rows: Vec<Row> = st
+        .query_map([link], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+            ))
+        })
+        .map_err(e)?
+        .collect::<Result<_, _>>()
+        .map_err(e)?;
+    let up: HashMap<i64, (Option<i64>, &str)> = rows.iter().map(|r| (r.0, (r.1, r.2.as_str()))).collect();
+    let mut out = HashMap::new();
+    for r in &rows {
+        let (mut parts, mut cur, mut depth) = (vec![r.2.as_str()], r.1, 0);
+        while let Some(p) = cur {
+            let Some((pp, n)) = up.get(&p) else { break };
+            parts.push(n);
+            cur = *pp;
+            depth += 1;
+            if depth > 4096 {
+                return Err("parent loop in db".into());
+            }
+        }
+        parts.reverse();
+        out.insert(
+            parts.join("/"),
+            Base {
+                node: r.0,
+                cl_id: r.5.clone(),
+                fs: (r.3, r.4),
+                cl: Cl { gdoc: r.6 == "gdoc", modified_ms: r.7, md5: r.8.clone(), rev_ms: r.11 },
+                ino: r.9.map(|i| i as u64),
+                dir: r.10 == "dir",
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// План по всем путям: база x диск x облако. Только решение, ничего не применяет.
+pub fn plan(
+    base: &HashMap<String, Base>,
+    cloud: &HashMap<String, &Item>,
+    local: &HashMap<String, Local>,
+) -> Vec<(String, Action)> {
+    let keys: BTreeSet<&String> = base.keys().chain(cloud.keys()).chain(local.keys()).collect();
+    keys.into_iter()
+        .map(|p| {
+            let (b, c, l) = (base.get(p), cloud.get(p), local.get(p));
+            if b.is_none() && l.map_or(false, |l| l.dir) && c.map_or(false, |c| c.is_folder()) {
+                return (p.clone(), Action::Nothing);
+            }
+            let cl = c.map(|i| cl_of(i));
+            let ls = db::local_side(b.map(|b| b.fs), l.map(fs_sig));
+            let cs = db::cloud_side(b.map(|b| &b.cl), cl.as_ref());
+            (p.clone(), decide(b.is_some(), true, ls, cs))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MoveSide {
+    /// Переименовано/перемещено на диске: повторить в облаке.
+    Local,
+    /// Переименовано/перемещено в облаке: повторить на диске.
+    Cloud,
+}
+
+/// Переименование или перемещение одного узла (пути относительно папки связи). Содержимое тут не копируется.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Move {
+    pub side: MoveSide,
+    pub from: String,
+    pub to: String,
+    pub node: i64,
+}
+
+fn depth(p: &str) -> usize {
+    p.matches('/').count()
+}
+
+/// `p` лежит внутри папки `dir` (не равен ей).
+fn under(p: &str, dir: &str) -> bool {
+    p.len() > dir.len() && p.starts_with(dir) && p.as_bytes()[dir.len()] == b'/'
+}
+
+/// Переносит ключ `from` и всё под ним на `to`.
+pub fn rekey<T>(map: &mut HashMap<String, T>, from: &str, to: &str) {
+    let keys: Vec<String> = map.keys().filter(|k| k.as_str() == from || under(k, from)).cloned().collect();
+    let moved: Vec<(String, T)> =
+        keys.iter().filter_map(|k| map.remove(k).map(|v| (format!("{to}{}", &k[from.len()..]), v))).collect();
+    map.extend(moved);
+}
+
+/// Находит переименования и перемещения. Узел опознаётся не по пути: в облаке по `cl_id`, на диске по inode.
+/// Осторожно: облачное переносим на диск, только если файл на диске на месте и не менялся; локальное в облако,
+/// только если файл в облаке остался на старом месте. Всё сомнительное (оба переехали, inode неоднозначен, mtime не тот)
+/// не возвращается, план увидит это как удаление и создание.
+/// Дети перенесённой папки отдельно не возвращаются: они едут вместе с ней.
+pub fn detect_moves(
+    base: &HashMap<String, Base>,
+    cloud: &HashMap<String, &Item>,
+    local: &HashMap<String, Local>,
+) -> Vec<Move> {
+    let by_id: HashMap<&str, &str> = cloud.iter().map(|(p, i)| (i.id.as_str(), p.as_str())).collect();
+    let mut fresh: HashMap<u64, Vec<&str>> = HashMap::new();
+    for (p, l) in local {
+        if !base.contains_key(p) {
+            fresh.entry(l.ino).or_default().push(p.as_str());
+        }
+    }
+    let mut out: Vec<Move> = vec![];
+    for (p, b) in base {
+        match by_id.get(b.cl_id.as_str()).copied() {
+            Some(q) if q != p.as_str() => {
+                let free = !base.contains_key(q) && !local.contains_key(q);
+                let intact = local.get(p).map_or(false, |l| l.dir == b.dir && (b.dir || state_sig(l) == b.fs));
+                if free && intact {
+                    out.push(Move { side: MoveSide::Cloud, from: p.clone(), to: q.into(), node: b.node });
+                }
+            }
+            Some(_) if !local.contains_key(p) => {
+                let Some(ino) = b.ino else { continue };
+                let cands: Vec<&str> = fresh
+                    .get(&ino)
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[])
+                    .iter()
+                    .copied()
+                    .filter(|q| {
+                        let l = &local[*q];
+                        l.dir == b.dir && (b.dir || state_sig(l) == b.fs) && !cloud.contains_key(*q)
+                    })
+                    .collect();
+                if let [q] = cands[..] {
+                    // номера inode переиспользуются: для папки требуем, чтобы дети остались теми же
+                    let kids_ok = !b.dir || {
+                        let kids: Vec<(&String, &Base)> = base.iter().filter(|(k, _)| under(k, p)).collect();
+                        kids.is_empty()
+                            || kids.iter().any(|(k, kb)| {
+                                kb.ino.is_some()
+                                    && local.get(&format!("{q}{}", &k[p.len()..])).map(|l| l.ino as u64) == kb.ino
+                            })
+                    };
+                    if kids_ok {
+                        out.push(Move { side: MoveSide::Local, from: p.clone(), to: q.into(), node: b.node });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let all = out.clone();
+    out.retain(|m| {
+        !all.iter().any(|a| {
+            a.side == m.side && under(&m.from, &a.from) && m.to == format!("{}{}", a.to, &m.from[a.from.len()..])
+        })
+    });
+    out.sort_by(|a, b| (depth(&a.from), &a.from).cmp(&(depth(&b.from), &b.from)));
+    out
+}
+
+fn state_sig(l: &Local) -> (i64, i64) {
+    (l.mtime_ns, l.size)
+}
+
+/// Записи, сделанные до схемы 2, без inode: заполняем для тех, что на диске совпадают с базой.
+pub fn backfill_inodes(
+    conn: &Connection,
+    base: &mut HashMap<String, Base>,
+    local: &HashMap<String, Local>,
+) -> Result<usize, String> {
+    let mut n = 0;
+    for (p, b) in base.iter_mut() {
+        if b.ino.is_some() {
+            continue;
+        }
+        if let Some(l) = local.get(p) {
+            if l.dir == b.dir && (b.dir || state_sig(l) == b.fs) {
+                conn.execute("UPDATE fs_items SET ino=?1 WHERE node_id=?2 AND ino IS NULL", params![l.ino as i64, b.node])
+                    .map_err(e)?;
+                b.ino = Some(l.ino);
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// Записывает перенос в базу: родитель, имена и inode. Подписи (mtime, size, время и md5 облака) не трогаем,
+/// чтобы правка, сделанная одновременно с переименованием, осталась видна плану.
+pub fn apply_move(
+    conn: &Connection,
+    node: i64,
+    parent: Option<i64>,
+    fs_name: &str,
+    cl_name: &str,
+    ino: Option<u64>,
+    cl_sig: Option<&Item>,
+) -> Result<(), String> {
+    conn.execute("UPDATE nodes SET parent_id=?1 WHERE id=?2", params![parent, node]).map_err(e)?;
+    conn.execute(
+        "UPDATE fs_items SET name=?1, ino=COALESCE(?2, ino) WHERE node_id=?3",
+        params![fs_name, ino.map(|i| i as i64), node],
+    )
+    .map_err(e)?;
+    conn.execute("UPDATE cl_items SET name=?1 WHERE node_id=?2", params![cl_name, node]).map_err(e)?;
+    // `cl_sig`: облачное время и ревизия после нашего же переименования (Drive сдвигает modifiedTime документа сам).
+    // Передавать только когда содержимое до переименования было синхронизировано.
+    if let Some(it) = cl_sig {
+        conn.execute(
+            "UPDATE cl_items SET modified_ms=?1, version=?2, rev_ms=COALESCE(?3, rev_ms) WHERE node_id=?4",
+            params![it.modified_ms, it.version, it.head_rev_ms, node],
+        )
+        .map_err(e)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn it(id: &str, name: &str, mime: &str, md5: Option<&str>, version: Option<i64>) -> Item {
+        Item {
+            id: id.into(),
+            name: name.into(),
+            mime: mime.into(),
+            parent: None,
+            modified_ms: version.unwrap_or(0) * 10_000,
+            md5: md5.map(String::from),
+            size: None,
+            version,
+            trashed: false,
+            head_rev_ms: None,
+        }
+    }
+
+    fn acts(base: &HashMap<String, Base>, cloud: &[(&str, &Item)], local: &[(&str, &Local)]) -> Vec<(String, Action)> {
+        let c = cloud.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        let l = local.iter().map(|(k, v)| (k.to_string(), (*v).clone())).collect();
+        plan(base, &c, &l).into_iter().filter(|(_, a)| *a != Action::Nothing).collect()
+    }
+
+
+    fn bs(node: i64, cl_id: &str, fs: (i64, i64), ino: Option<u64>, dir: bool) -> Base {
+        Base {
+            node,
+            cl_id: cl_id.into(),
+            fs,
+            cl: Cl { gdoc: false, modified_ms: 0, md5: None, rev_ms: None },
+            ino,
+            dir,
+        }
+    }
+    fn cloud_it(id: &str) -> Item {
+        it(id, "n", "text/plain", None, None)
+    }
+    fn lo(mtime_ns: i64, size: i64, dir: bool, ino: u64) -> Local {
+        Local { mtime_ns, size, dir, ino }
+    }
+
+    #[test]
+    fn moves() {
+        let base: HashMap<String, Base> = [
+            ("d".to_string(), bs(1, "D", (0, 0), Some(10), true)),
+            ("d/a.txt".to_string(), bs(2, "A", (5, 3), Some(11), false)),
+            ("b.txt".to_string(), bs(3, "B", (6, 4), Some(12), false)),
+        ]
+        .into();
+        let (ca, cb, cd) = (cloud_it("A"), cloud_it("B"), cloud_it("D"));
+        let cloud_same: HashMap<String, &Item> =
+            [("d".to_string(), &cd), ("d/a.txt".to_string(), &ca), ("b.txt".to_string(), &cb)].into();
+        let local_same: HashMap<String, Local> = [
+            ("d".to_string(), lo(1, 1, true, 10)),
+            ("d/a.txt".to_string(), lo(5, 3, false, 11)),
+            ("b.txt".to_string(), lo(6, 4, false, 12)),
+        ]
+        .into();
+        assert!(detect_moves(&base, &cloud_same, &local_same).is_empty());
+
+        // облако: b.txt переименован в c.txt, на диске не менялся
+        let cloud_ren: HashMap<String, &Item> =
+            [("d".to_string(), &cd), ("d/a.txt".to_string(), &ca), ("c.txt".to_string(), &cb)].into();
+        let m = detect_moves(&base, &cloud_ren, &local_same);
+        assert_eq!(m, [Move { side: MoveSide::Cloud, from: "b.txt".into(), to: "c.txt".into(), node: 3 }]);
+        // на диске файл тем временем правили: не двигаем, пусть решает план
+        let mut edited = local_same.clone();
+        edited.insert("b.txt".into(), lo(99, 4, false, 12));
+        assert!(detect_moves(&base, &cloud_ren, &edited).is_empty());
+
+        // диск: b.txt -> e.txt (тот же inode, mtime, size); в облаке на месте
+        let mut renamed = local_same.clone();
+        let l = renamed.remove("b.txt").unwrap();
+        renamed.insert("e.txt".into(), l);
+        let m = detect_moves(&base, &cloud_same, &renamed);
+        assert_eq!(m, [Move { side: MoveSide::Local, from: "b.txt".into(), to: "e.txt".into(), node: 3 }]);
+        // inode переиспользован новым файлом с другим mtime: это не переименование
+        let mut reused = local_same.clone();
+        reused.remove("b.txt");
+        reused.insert("e.txt".into(), lo(777, 4, false, 12));
+        assert!(detect_moves(&base, &cloud_same, &reused).is_empty());
+        // два кандидата с одним inode (жёсткие ссылки): неоднозначно
+        let mut two = renamed.clone();
+        two.insert("f.txt".into(), lo(6, 4, false, 12));
+        assert!(detect_moves(&base, &cloud_same, &two).is_empty());
+        // файл переехал и на диске, и в облаке: не трогаем
+        assert!(detect_moves(&base, &cloud_ren, &renamed).is_empty());
+
+        // переименована папка на диске: возвращается только она, дети едут с ней
+        let mut dren: HashMap<String, Local> = HashMap::new();
+        dren.insert("x".into(), lo(1, 1, true, 10));
+        dren.insert("x/a.txt".into(), lo(5, 3, false, 11));
+        dren.insert("b.txt".into(), lo(6, 4, false, 12));
+        let m = detect_moves(&base, &cloud_same, &dren);
+        assert_eq!(m, [Move { side: MoveSide::Local, from: "d".into(), to: "x".into(), node: 1 }]);
+        // папка в облаке
+        let cloud_d: HashMap<String, &Item> =
+            [("y".to_string(), &cd), ("y/a.txt".to_string(), &ca), ("b.txt".to_string(), &cb)].into();
+        let m = detect_moves(&base, &cloud_d, &local_same);
+        assert_eq!(m, [Move { side: MoveSide::Cloud, from: "d".into(), to: "y".into(), node: 1 }]);
+    }
+
+    #[test]
+    fn rekey_subtree() {
+        let mut m: HashMap<String, i32> =
+            [("d".to_string(), 1), ("d/a".to_string(), 2), ("d2".to_string(), 3), ("d/x/y".to_string(), 4)].into();
+        rekey(&mut m, "d", "z/d");
+        let mut k: Vec<_> = m.keys().cloned().collect();
+        k.sort();
+        assert_eq!(k, ["d2", "z/d", "z/d/a", "z/d/x/y"]);
+        assert_eq!(m["z/d/x/y"], 4);
+    }
+
+    #[test]
+    fn apply_move_keeps_signatures() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(db::SCHEMA).unwrap();
+        c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,'a','/r',0)", []).unwrap();
+        let d = it("d", "dir", drive::FOLDER, None, None);
+        let f = it("f", "a.txt", "text/plain", Some("m1"), None);
+        let (ld, lf) = (lo(5, 0, true, 1), lo(10, 3, false, 2));
+        record(&mut c, 1, &[("dir".into(), &d, &ld), ("a.txt".into(), &f, &lf)]).unwrap();
+        let base = load_base(&c).unwrap();
+        // a.txt переехал в dir и стал b.txt
+        apply_move(&c, base["a.txt"].node, Some(base["dir"].node), "b.txt", "b.txt", Some(2), None).unwrap();
+        let after = load_base(&c).unwrap();
+        assert!(!after.contains_key("a.txt"));
+        assert_eq!(after["dir/b.txt"].fs, (10, 3));
+        assert_eq!(after["dir/b.txt"].cl_id, "f");
+        assert_eq!(after["dir/b.txt"].ino, Some(2));
+    }
+
+    #[test]
+    fn plan_with_base() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(db::SCHEMA).unwrap();
+        c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,'a','/r',0)", []).unwrap();
+        let gd = "application/vnd.google-apps.document";
+        let d = it("d", "dir", drive::FOLDER, None, None);
+        let f = it("f", "a.txt", "text/plain", Some("m1"), None);
+        let g = it("g", "Doc", gd, None, Some(1));
+        let ld = Local { mtime_ns: 5, size: 4096, dir: true, ino: 1 };
+        let lf = Local { mtime_ns: 10, size: 3, dir: false, ino: 2 };
+        let lg = Local { mtime_ns: 20, size: 100, dir: false, ino: 3 };
+        let rows = vec![("dir".to_string(), &d, &ld), ("dir/a.txt".to_string(), &f, &lf), ("Doc.docx".to_string(), &g, &lg)];
+        record(&mut c, 1, &rows).unwrap();
+        record(&mut c, 1, &rows).unwrap(); // повтор не дублирует
+        let base = load_base(&c).unwrap();
+        assert_eq!(base.len(), 3);
+        assert_eq!(base["dir/a.txt"].fs, (10, 3));
+        let cl = [("dir", &d), ("dir/a.txt", &f), ("Doc.docx", &g)];
+        let lo = [("dir", &ld), ("dir/a.txt", &lf), ("Doc.docx", &lg)];
+        assert!(acts(&base, &cl, &lo).is_empty());
+        // правка файла на диске
+        let lf2 = Local { mtime_ns: 11, ..lf.clone() };
+        let lo2 = [("dir", &ld), ("dir/a.txt", &lf2), ("Doc.docx", &lg)];
+        assert_eq!(acts(&base, &cl, &lo2), [("dir/a.txt".to_string(), Action::Upload)]);
+        // новая версия документа в облаке
+        let g2 = it("g", "Doc", gd, None, Some(2));
+        let cl2 = [("dir", &d), ("dir/a.txt", &f), ("Doc.docx", &g2)];
+        assert_eq!(acts(&base, &cl2, &lo), [("Doc.docx".to_string(), Action::Download)]);
+        // файл удалён на диске -> корзина облака; новый файл на диске -> Upload
+        let lnew = Local { mtime_ns: 1, size: 1, dir: false, ino: 9 };
+        let lo3 = [("dir", &ld), ("Doc.docx", &lg), ("new.txt", &lnew)];
+        assert_eq!(
+            acts(&base, &cl, &lo3),
+            [("dir/a.txt".to_string(), Action::TrashCloud), ("new.txt".to_string(), Action::Upload)]
+        );
+    }
+}

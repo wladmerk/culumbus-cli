@@ -1,0 +1,291 @@
+//! Пути, настройки и связи. Настройки лежат в таблице `settings`, связи в `links`.
+//! Каталог настроек можно сменить переменной GDSYNC_DIR (тесты), данных: GDSYNC_DATA, сокета: GDSYNC_SOCK.
+use crate::auth;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::{Path, PathBuf};
+
+fn e(x: rusqlite::Error) -> String {
+    x.to_string()
+}
+
+fn home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| "HOME is not set".into())
+}
+
+pub fn dir() -> Result<PathBuf, String> {
+    match std::env::var_os("GDSYNC_DIR") {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => Ok(home()?.join(".config/gdsync")),
+    }
+}
+
+/// Копии проигравшей стороны конфликтов.
+pub fn data_dir() -> Result<PathBuf, String> {
+    match std::env::var_os("GDSYNC_DATA") {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => Ok(home()?.join(".local/share/gdsync")),
+    }
+}
+
+pub fn db_path() -> Result<PathBuf, String> {
+    Ok(dir()?.join("state.db"))
+}
+
+pub fn client_path() -> Result<PathBuf, String> {
+    Ok(dir()?.join("client.json"))
+}
+
+pub fn token_path() -> Result<PathBuf, String> {
+    Ok(dir()?.join("token.json"))
+}
+
+/// Сокет демона: $XDG_RUNTIME_DIR/gdsync.sock, иначе в каталоге настроек.
+pub fn socket_path() -> Result<PathBuf, String> {
+    if let Some(p) = std::env::var_os("GDSYNC_SOCK") {
+        return Ok(PathBuf::from(p));
+    }
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(r) => Ok(PathBuf::from(r).join("gdsync.sock")),
+        None => Ok(dir()?.join("gdsync.sock")),
+    }
+}
+
+/// access token по сохранённому refresh token. Ошибка с "invalid_grant": нужен `gdsync login`.
+pub fn access_token() -> Result<String, String> {
+    let rd = |p: PathBuf, what: &str| {
+        std::fs::read_to_string(&p).map_err(|e| format!("{what} ({}): {e}; run `gdsync login`", p.display()))
+    };
+    let c = auth::load_client(&rd(client_path()?, "client.json")?)?;
+    let t: serde_json::Value = serde_json::from_str(&rd(token_path()?, "token.json")?).map_err(|e| e.to_string())?;
+    auth::refresh(&c, t["refresh_token"].as_str().ok_or("no refresh_token in token.json")?)
+}
+
+/// Строка аккаунта с id 1 (пока аккаунт один); обновляет e-mail.
+pub fn ensure_account(conn: &Connection, email: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,?1,'',strftime('%s','now'))
+         ON CONFLICT(id) DO UPDATE SET email=?1",
+        [email],
+    )
+    .map_err(e)?;
+    Ok(())
+}
+
+// ---- настройки ----
+
+/// (ключ, значение по умолчанию, описание)
+pub const KEYS: &[(&str, &str, &str)] = &[
+    ("conflict", "cloud", "who wins a conflict: cloud | local"),
+    ("poll-interval", "30", "seconds between daemon passes (5..3600)"),
+    ("quiet-period", "30", "seconds a Google doc must be quiet in the cloud before we act on it (0..600)"),
+    ("docs-format", "office", "Google docs on disk as: office | opendocument (changeable only while there are no links)"),
+    ("root", "", "local root folder for `gdsync add` without --to"),
+];
+
+fn int_in(v: &str, lo: i64, hi: i64) -> Result<String, String> {
+    let n: i64 = v.parse().map_err(|_| format!("`{v}` is not a number"))?;
+    if (lo..=hi).contains(&n) {
+        Ok(n.to_string())
+    } else {
+        Err(format!("{n} is out of range {lo}..{hi}"))
+    }
+}
+
+/// Проверяет ключ и значение, возвращает значение в каноническом виде.
+pub fn validate(key: &str, value: &str) -> Result<String, String> {
+    match key {
+        "conflict" if matches!(value, "cloud" | "local") => Ok(value.into()),
+        "conflict" => Err("conflict must be `cloud` or `local`".into()),
+        "poll-interval" => int_in(value, 5, 3600),
+        "quiet-period" => int_in(value, 0, 600),
+        "docs-format" if matches!(value, "office" | "opendocument") => Ok(value.into()),
+        "docs-format" => Err("docs-format must be `office` or `opendocument`".into()),
+        "root" => {
+            let p = Path::new(value);
+            let abs = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                std::env::current_dir().map_err(|e| e.to_string())?.join(p)
+            };
+            Ok(abs.to_string_lossy().trim_end_matches('/').to_string())
+        }
+        _ => Err(format!("unknown key `{key}`; known: {}", KEYS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+pub fn get(conn: &Connection, key: &str) -> Result<String, String> {
+    let def = KEYS.iter().find(|k| k.0 == key).ok_or_else(|| validate(key, "").unwrap_err())?.1;
+    let v: Option<String> =
+        conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional().map_err(e)?;
+    Ok(v.unwrap_or_else(|| def.to_string()))
+}
+
+pub fn set(conn: &Connection, key: &str, value: &str) -> Result<String, String> {
+    let v = validate(key, value)?;
+    if key == "docs-format" && !links(conn)?.is_empty() && get(conn, key)? != v {
+        return Err("docs-format cannot be changed while links exist (the switch is not supported yet): remove them first".into());
+    }
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
+        params![key, v],
+    )
+    .map_err(e)?;
+    Ok(v)
+}
+
+/// Служебное значение (не из KEYS), например итог последнего прохода.
+pub fn put_raw(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
+        params![key, value],
+    )
+    .map_err(e)?;
+    Ok(())
+}
+
+pub fn get_raw(conn: &Connection, key: &str) -> Result<Option<String>, String> {
+    conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional().map_err(e)
+}
+
+// ---- связи ----
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub id: i64,
+    pub drive_path: String,
+    pub local_dir: String,
+}
+
+pub fn links(conn: &Connection) -> Result<Vec<Link>, String> {
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir FROM links ORDER BY id").map_err(e)?;
+    let rows = st
+        .query_map([], |r| Ok(Link { id: r.get(0)?, drive_path: r.get(1)?, local_dir: r.get(2)? }))
+        .map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
+/// "/a//b/" -> "a/b". Пустой путь (корень Диска) не допускается.
+pub fn normalize_drive_path(p: &str) -> Result<String, String> {
+    let n = p.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
+    if n.is_empty() {
+        Err("empty Drive path: the whole Drive cannot be a link, pick a folder".into())
+    } else {
+        Ok(n)
+    }
+}
+
+/// Пути совпадают или один лежит внутри другого (по границе компонента).
+pub fn overlaps(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+}
+
+/// Добавляет связь. Второй результат: сколько узлов старой базы без связи (из примеров) отдано этой связи.
+pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<(Link, usize), String> {
+    let drive_path = normalize_drive_path(drive_path)?;
+    let local_dir = local_dir.trim_end_matches('/').to_string();
+    if !Path::new(&local_dir).is_absolute() {
+        return Err(format!("local dir must be an absolute path: {local_dir}"));
+    }
+    let existing = links(conn)?;
+    for l in &existing {
+        if overlaps(&l.drive_path, &drive_path) {
+            return Err(format!("`{drive_path}` overlaps the link `{}`", l.drive_path));
+        }
+        if overlaps(&l.local_dir, &local_dir) {
+            return Err(format!("`{local_dir}` overlaps the local folder of the link `{}`", l.drive_path));
+        }
+    }
+    conn.execute(
+        "INSERT INTO links(drive_path,local_dir,added_at) VALUES(?1,?2,strftime('%s','now'))",
+        params![drive_path, local_dir],
+    )
+    .map_err(e)?;
+    let id = conn.last_insert_rowid();
+    // база от примеров (узлы без связи) принадлежит первой добавленной связи
+    let adopted = if existing.is_empty() {
+        conn.execute("UPDATE nodes SET link_id=?1 WHERE link_id IS NULL", [id]).map_err(e)?
+    } else {
+        0
+    };
+    Ok((Link { id, drive_path, local_dir }, adopted))
+}
+
+/// Удаляет связь и её базу. Файлы на диске и в облаке не трогаются.
+pub fn remove_link(conn: &Connection, drive_path: &str) -> Result<Option<Link>, String> {
+    let drive_path = normalize_drive_path(drive_path)?;
+    let Some(l) = links(conn)?.into_iter().find(|l| l.drive_path == drive_path) else { return Ok(None) };
+    conn.execute("DELETE FROM nodes WHERE link_id=?1", [l.id]).map_err(e)?;
+    conn.execute("DELETE FROM links WHERE id=?1", [l.id]).map_err(e)?;
+    Ok(Some(l))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::db::SCHEMA).unwrap();
+        c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,'a','',0)", []).unwrap();
+        c
+    }
+
+    #[test]
+    fn settings() {
+        let c = mem();
+        assert_eq!(get(&c, "conflict").unwrap(), "cloud");
+        assert_eq!(set(&c, "conflict", "local").unwrap(), "local");
+        assert_eq!(get(&c, "conflict").unwrap(), "local");
+        assert!(set(&c, "conflict", "ask").is_err());
+        assert_eq!(set(&c, "poll-interval", "12").unwrap(), "12");
+        assert!(set(&c, "poll-interval", "1").is_err());
+        assert!(set(&c, "poll-interval", "x").is_err());
+        assert!(set(&c, "quiet-period", "601").is_err());
+        assert_eq!(set(&c, "quiet-period", "0").unwrap(), "0");
+        assert!(get(&c, "nope").is_err());
+        assert_eq!(set(&c, "root", "/tmp/Google Cloud/").unwrap(), "/tmp/Google Cloud");
+        assert_eq!(get(&c, "root").unwrap(), "/tmp/Google Cloud");
+    }
+
+    #[test]
+    fn link_rules() {
+        let c = mem();
+        let (a, adopted) = add_link(&c, "/1.Project//", "/tmp/g/1.Project").unwrap();
+        assert_eq!((a.drive_path.as_str(), adopted), ("1.Project", 0));
+        // тот же путь, вложенный и объемлющий пути Диска и диска отвергаются
+        assert!(add_link(&c, "1.Project", "/tmp/other").is_err());
+        assert!(add_link(&c, "1.Project/sub", "/tmp/other").is_err());
+        assert!(add_link(&c, "x", "/tmp/g/1.Project/inner").is_err());
+        assert!(add_link(&c, "x", "/tmp/g").is_err());
+        assert!(add_link(&c, "x", "relative").is_err());
+        assert!(add_link(&c, "", "/tmp/z").is_err());
+        // похожий префикс без границы компонента не пересечение
+        assert!(add_link(&c, "1.Project2", "/tmp/g/1.Project2").is_ok());
+        assert_eq!(links(&c).unwrap().len(), 2);
+        // docs-format меняется только без связей
+        assert!(set(&c, "docs-format", "opendocument").is_err());
+        assert_eq!(remove_link(&c, "1.Project").unwrap().unwrap().id, a.id);
+        assert!(remove_link(&c, "nope").unwrap().is_none());
+        remove_link(&c, "1.Project2").unwrap();
+        assert_eq!(set(&c, "docs-format", "opendocument").unwrap(), "opendocument");
+    }
+
+    #[test]
+    fn first_link_adopts_orphans() {
+        let c = mem();
+        c.execute("INSERT INTO nodes(account_id,sync) VALUES(1,1)", []).unwrap();
+        c.execute("INSERT INTO nodes(account_id,sync) VALUES(1,1)", []).unwrap();
+        let (l, adopted) = add_link(&c, "sync-test", "/tmp/t").unwrap();
+        assert_eq!(adopted, 2);
+        let n: i64 = c.query_row("SELECT count(*) FROM nodes WHERE link_id=?1", [l.id], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
+        // вторая связь ничего не забирает
+        c.execute("INSERT INTO nodes(account_id,sync) VALUES(1,1)", []).unwrap();
+        assert_eq!(add_link(&c, "other", "/tmp/o").unwrap().1, 0);
+        // удаление связи убирает её узлы
+        remove_link(&c, "sync-test").unwrap();
+        let left: i64 = c.query_row("SELECT count(*) FROM nodes", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 1);
+    }
+}
