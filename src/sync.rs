@@ -88,8 +88,9 @@ impl Report {
             "; dry run".into()
         };
         let errs = if self.errors.is_empty() { String::new() } else { format!(", errors {}", self.errors.len()) };
+        let skip = if self.applied && !self.skipped.is_empty() { format!(", skipped {}", self.skipped.len()) } else { String::new() };
         let uns = if self.unsupported > 0 { format!(", {} unsupported skipped", self.unsupported) } else { String::new() };
-        format!("{}: {what}{moves}{tail}{errs}{uns}", self.link)
+        format!("{}: {what}{moves}{tail}{errs}{skip}{uns}", self.link)
     }
 }
 

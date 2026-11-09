@@ -114,8 +114,11 @@ fn run_cycle(conn: &mut rusqlite::Connection, st: &mut Status, c: &CycleOpts) ->
             st.state = "idle";
             for r in reports.iter().filter(|r| !r.ok() || r.moves > 0 || r.recorded > 0 || r.deleted > 0 || r.conflicts > 0 || !r.skipped.is_empty()) {
                 log(&r.summary());
+                for e in r.skipped.iter().take(5) {
+                    log(&format!("  skipped: {e}"));
+                }
                 for e in r.errors.iter().take(5) {
-                    log(&format!("  {e}"));
+                    log(&format!("  error: {e}"));
                 }
             }
         }
