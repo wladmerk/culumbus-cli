@@ -37,8 +37,9 @@ pub fn cl_of(i: &Item) -> Cl {
 }
 
 /// Версия схемы: 1 = первая; 2 = fs_items.ino и cl_items.rev_ms (переименования и ревизии документов);
-/// 3 = таблица links и nodes.link_id (несколько связей); 4 = таблица exclusions (исключённые подпапки).
-const SCHEMA_VERSION: i64 = 4;
+/// 3 = таблица links и nodes.link_id (несколько связей); 4 = таблица exclusions (исключённые подпапки);
+/// 5 = таблица ignore_rules (игнор-правила).
+const SCHEMA_VERSION: i64 = 5;
 
 pub fn open_db(path: &str) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(e)?;
@@ -66,6 +67,9 @@ pub fn open_db(path: &str) -> Result<Connection, String> {
                    path TEXT NOT NULL, PRIMARY KEY(link_id, path));",
             )
             .map_err(e)?;
+        }
+        if v < 5 {
+            c.execute_batch("CREATE TABLE ignore_rules(pattern TEXT PRIMARY KEY, added_at INTEGER NOT NULL);").map_err(e)?;
         }
     }
     if v < SCHEMA_VERSION {

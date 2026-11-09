@@ -6,14 +6,19 @@ use notify::{
     event::{AccessKind, AccessMode},
     Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
 };
-use std::{collections::HashSet, path::Path};
+use crate::rules::Filter;
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{Arc, RwLock},
+};
 
 fn is_ours(p: &Path) -> bool {
     p.file_name().and_then(|n| n.to_str()).map_or(false, |n| n.starts_with(".gdsync-tmp-"))
 }
 
-/// После этого события нужен проход.
-pub fn relevant(ev: &Event) -> bool {
+/// После этого события нужен проход. `ignored`: путь под игнор-правилами (событие про него не будит демон).
+pub fn relevant(ev: &Event, ignored: &dyn Fn(&Path) -> bool) -> bool {
     if ev.need_rescan() {
         return true; // очередь inotify переполнилась: что-то пропущено
     }
@@ -22,7 +27,7 @@ pub fn relevant(ev: &Event) -> bool {
         EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
         _ => false,
     };
-    kind_ok && ev.paths.iter().any(|p| !is_ours(p))
+    kind_ok && ev.paths.iter().any(|p| !is_ours(p) && !ignored(p))
 }
 
 pub struct Watch {
@@ -34,9 +39,9 @@ pub struct Watch {
 
 impl Watch {
     /// `wake` вызывается из потока notify при каждом подходящем событии.
-    pub fn new(wake: impl Fn() + Send + 'static) -> Result<Watch, String> {
+    pub fn new(wake: impl Fn() + Send + 'static, filter: Arc<RwLock<Filter>>) -> Result<Watch, String> {
         let w = notify::recommended_watcher(move |res: notify::Result<Event>| match res {
-            Ok(ev) if relevant(&ev) => wake(),
+            Ok(ev) if relevant(&ev, &|p| filter.read().map_or(false, |f| f.ignored(p))) => wake(),
             Ok(_) => {}
             Err(_) => wake(), // ошибка слежения: на всякий случай проверим сами
         })
@@ -91,6 +96,10 @@ mod tests {
         Event::new(kind).add_path(p.into())
     }
 
+    fn relevant(ev: &Event) -> bool {
+        super::relevant(ev, &|_| false)
+    }
+
     #[test]
     fn filter() {
         assert!(relevant(&ev(EventKind::Create(CreateKind::File), "/a/b.txt")));
@@ -98,6 +107,11 @@ mod tests {
         assert!(relevant(&ev(EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)), "/a/b.txt")));
         assert!(relevant(&ev(EventKind::Remove(notify::event::RemoveKind::File), "/a/b.txt")));
         assert!(relevant(&ev(EventKind::Access(AccessKind::Close(AccessMode::Write)), "/a/b.txt")));
+        // под игнор-правилами событие не будит
+        let f = Filter { roots: vec!["/a".into()], rules: crate::rules::Rules::default() };
+        let by_filter = |e: &Event| super::relevant(e, &|p| f.ignored(p));
+        assert!(!by_filter(&ev(EventKind::Create(CreateKind::File), "/a/.~lock.x.docx#")));
+        assert!(by_filter(&ev(EventKind::Create(CreateKind::File), "/a/x.docx")));
         // чтения и открытия: наши же проходы
         assert!(!relevant(&ev(EventKind::Access(AccessKind::Open(AccessMode::Any)), "/a/b.txt")));
         assert!(!relevant(&ev(EventKind::Access(AccessKind::Close(AccessMode::Read)), "/a/b.txt")));
@@ -126,9 +140,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("sub")).unwrap();
         let (tx, rx) = mpsc::channel();
-        let mut w = Watch::new(move || {
-            let _ = tx.send(());
-        })
+        let mut w = Watch::new(
+            move || {
+                let _ = tx.send(());
+            },
+            Arc::new(RwLock::new(Filter::default())),
+        )
         .unwrap();
         let msgs = w.sync_dirs(&[d.to_string_lossy().into_owned()]);
         assert_eq!(w.count(), 1, "{msgs:?}");

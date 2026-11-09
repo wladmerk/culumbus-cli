@@ -80,6 +80,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("quiet-period", "30", "seconds a Google doc must be quiet in the cloud before we act on it (0..600)"),
     ("docs-format", "office", "Google docs on disk as: office | opendocument (changeable only while there are no links)"),
     ("root", "", "local root folder for `gdsync add` without --to"),
+    ("ignore-defaults", "on", "built-in ignore list (lock files, temp files, ...): on | off"),
 ];
 
 fn int_in(v: &str, lo: i64, hi: i64) -> Result<String, String> {
@@ -100,6 +101,8 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         "quiet-period" => int_in(value, 0, 600),
         "docs-format" if matches!(value, "office" | "opendocument") => Ok(value.into()),
         "docs-format" => Err("docs-format must be `office` or `opendocument`".into()),
+        "ignore-defaults" if matches!(value, "on" | "off") => Ok(value.into()),
+        "ignore-defaults" => Err("ignore-defaults must be `on` or `off`".into()),
         "root" => {
             let p = Path::new(value);
             let abs = if p.is_absolute() {
@@ -178,6 +181,35 @@ pub fn normalize_drive_path(p: &str) -> Result<String, String> {
 pub fn overlaps(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+}
+
+// ---- игнор-правила ----
+
+/// Правила пользователя в порядке добавления (порядок важен: позднее правило сильнее, как в gitignore).
+pub fn ignore_rules(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut st = conn.prepare("SELECT pattern FROM ignore_rules ORDER BY rowid").map_err(e)?;
+    let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
+/// Добавить правило (gitignore). Возвращает шаблон в записанном виде.
+pub fn add_ignore(conn: &Connection, pattern: &str) -> Result<String, String> {
+    let p = pattern.trim().to_string();
+    crate::rules::validate(&p).map_err(|e| format!("bad pattern `{p}`: {e}"))?;
+    if ignore_rules(conn)?.contains(&p) {
+        return Err(format!("the rule `{p}` already exists"));
+    }
+    conn.execute("INSERT INTO ignore_rules(pattern,added_at) VALUES(?1,strftime('%s','now'))", [&p]).map_err(e)?;
+    Ok(p)
+}
+
+pub fn remove_ignore(conn: &Connection, pattern: &str) -> Result<bool, String> {
+    Ok(conn.execute("DELETE FROM ignore_rules WHERE pattern=?1", [pattern.trim()]).map_err(e)? > 0)
+}
+
+/// Действующие правила: встроенные (если `ignore-defaults` = on) и пользователя.
+pub fn rules(conn: &Connection) -> Result<crate::rules::Rules, String> {
+    crate::rules::Rules::build(&ignore_rules(conn)?, get(conn, "ignore-defaults")? == "on")
 }
 
 // ---- исключённые подпапки ----
@@ -311,6 +343,28 @@ mod tests {
         assert!(remove_link(&c, "nope").unwrap().is_none());
         remove_link(&c, "1.Project2").unwrap();
         assert_eq!(set(&c, "docs-format", "opendocument").unwrap(), "opendocument");
+    }
+
+    #[test]
+    fn ignore_rule_storage() {
+        let c = mem();
+        assert_eq!(get(&c, "ignore-defaults").unwrap(), "on");
+        assert!(set(&c, "ignore-defaults", "maybe").is_err());
+        assert!(rules(&c).unwrap().is_ignored(".~lock.a.docx#", false));
+        assert_eq!(add_ignore(&c, "  *.log ").unwrap(), "*.log");
+        assert!(add_ignore(&c, "*.log").is_err(), "дубль");
+        assert!(add_ignore(&c, "# comment").is_err());
+        assert!(add_ignore(&c, "{broken").is_err());
+        add_ignore(&c, "!keep.log").unwrap();
+        assert_eq!(ignore_rules(&c).unwrap(), ["*.log", "!keep.log"], "порядок добавления");
+        let r = rules(&c).unwrap();
+        assert!(r.is_ignored("x.log", false) && !r.is_ignored("keep.log", false));
+        // встроенные выключаются
+        set(&c, "ignore-defaults", "off").unwrap();
+        assert!(!rules(&c).unwrap().is_ignored(".~lock.a.docx#", false));
+        assert!(remove_ignore(&c, "*.log").unwrap());
+        assert!(!remove_ignore(&c, "*.log").unwrap());
+        assert_eq!(ignore_rules(&c).unwrap(), ["!keep.log"]);
     }
 
     #[test]

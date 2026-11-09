@@ -8,6 +8,7 @@ pub mod db;
 pub mod drive;
 pub mod engine;
 pub mod push;
+pub mod rules;
 pub mod scan;
 pub mod state;
 pub mod sync;

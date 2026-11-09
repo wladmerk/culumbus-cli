@@ -23,6 +23,7 @@ QUICK START
   gdsync add \"1.Project\"                          Drive 1.Project  <->  ~/GoogleDrive/1.Project
   gdsync add sync-test --to ~/GDriveTest          or choose the local folder yourself
   gdsync exclude \"1.Project/Archive\"             leave a subfolder out of a link
+  gdsync ignore add \"*.log\"                       never sync files matching a pattern
   gdsync service install                          start the daemon at login (or run `gdsync daemon`)
   gdsync status                                   check on it
 
@@ -32,6 +33,7 @@ HOW IT WORKS
   Google Docs, Sheets and Slides appear on disk as .docx/.xlsx/.pptx (setting `docs-format`);
   editing the file uploads it back into the same Google document.
   A subfolder can be left out of a link (`gdsync exclude`): it is then ignored on both sides.
+  Lock files, temp files and your own patterns are never synced (`gdsync ignore`).
   A file that exists on both sides with the same content is accepted as is, without any transfer.
   Renames and moves are recognised and replayed on the other side; deletions only go to the
   trash (OS trash on disk, Drive trash in the cloud), nothing is destroyed.
@@ -196,6 +198,24 @@ enum Cmd {
         after_long_help = "Example:\n  gdsync include \"4.Archive/2015\""
     )]
     Include { drive_path: String },
+    /// Ignore rules: files that must never be synced
+    #[command(
+        long_about = "Files matching an ignore rule are left out of the sync on both sides: not uploaded, not downloaded, \
+                      never deleted. Rules use the gitignore syntax and apply to every link; paths are relative to the \
+                      folder of the link.\n\
+                      A built-in list (switch off with `gdsync config set ignore-defaults off`) already covers lock files \
+                      and temporary files: .~lock.*# (LibreOffice), ~$* (MS Office), *.swp, *~, .#*, .goutputstream-*, \
+                      *.tmp, *.part, *.crdownload, Thumbs.db, desktop.ini, .DS_Store, .Trash-*, .sync-exclude.lst.\n\
+                      Adding a rule does not delete anything: files already synced stay in Drive and on disk, they just \
+                      stop being synced. Removing the rule syncs them again from the next pass.\n\
+                      Syntax: `*.log` any depth; `/build` only at the root of a link; `cache/` folders only; \
+                      `**/node_modules`; `!keep.log` takes a file back (later rules win).",
+        after_long_help = "Examples:\n  gdsync ignore add \"*.log\"\n  gdsync ignore add \"/build\"\n  gdsync ignore list\n  gdsync ignore check \"docs/.~lock.report.docx#\"   which rule (if any) matches\n  gdsync ignore remove \"*.log\""
+    )]
+    Ignore {
+        #[command(subcommand)]
+        action: IgnoreCmd,
+    },
     /// List links
     #[command(long_about = "List all links: Drive folder, local folder, number of synced items, the time of the last pass and the excluded subfolders.")]
     List,
@@ -242,6 +262,8 @@ SETTINGS
                                             Google Docs on disk as docx/xlsx/pptx or odt/ods/odp;
                                             can only be changed while there are no links
   root            a path                    local root for `gdsync add` without --to
+  ignore-defaults on (default) | off        the built-in ignore list (lock and temp files);
+                                            your own rules: `gdsync ignore`
 
 Examples:
   gdsync config get
@@ -268,6 +290,18 @@ enum RootCmd {
     Set { dir: PathBuf },
     /// Show the root
     Show,
+}
+
+#[derive(Subcommand)]
+enum IgnoreCmd {
+    /// Add a pattern (gitignore syntax)
+    Add { pattern: String },
+    /// Remove one of your patterns
+    Remove { pattern: String },
+    /// Show the built-in list and your patterns
+    List,
+    /// Tell whether a path inside a link would be ignored, and by which rule (end a folder with /)
+    Check { path: String },
 }
 
 #[derive(Subcommand)]
@@ -426,6 +460,7 @@ fn report_from_json(v: &Value) -> Report {
         unsupported: v["unsupported"].as_u64().unwrap_or(0) as usize,
         hot: v["hot"].as_u64().unwrap_or(0) as usize,
         adopted: v["adopted"].as_u64().unwrap_or(0) as usize,
+        ignored: v["ignored"].as_u64().unwrap_or(0) as usize,
         conflict_dir: v["conflict_dir"].as_str().map(String::from),
         guard: v["guard"].as_str().map(String::from),
         error: v["error"].as_str().map(String::from),
@@ -594,6 +629,64 @@ fn run(cli: Cli) -> Result<u8, String> {
                 println!("included {}/{rel}; syncing it now...", link.drive_path);
             }
             do_sync(&mut conn, Some(link.drive_path), false, false, json)
+        }
+        Cmd::Ignore { action } => {
+            let conn = db()?;
+            match action {
+                IgnoreCmd::Add { pattern } => {
+                    let p = config::add_ignore(&conn, &pattern)?;
+                    out(
+                        json,
+                        || format!("ignoring `{p}` from now on; files already synced stay where they are (Drive and disk), they are just no longer synced"),
+                        || json!({"added": p}),
+                    );
+                }
+                IgnoreCmd::Remove { pattern } => {
+                    if !config::remove_ignore(&conn, &pattern)? {
+                        return Err(format!(
+                            "no rule `{}` (see `gdsync ignore list`; the built-in list is switched off with `gdsync config set ignore-defaults off`)",
+                            pattern.trim()
+                        ));
+                    }
+                    out(json, || format!("removed `{}`; matching files are synced again from the next pass", pattern.trim()), || json!({"removed": pattern.trim()}));
+                }
+                IgnoreCmd::List => {
+                    let defaults_on = config::get(&conn, "ignore-defaults")? == "on";
+                    let mine = config::ignore_rules(&conn)?;
+                    if json {
+                        println!("{}", json!({"defaults_on": defaults_on, "defaults": gdsync::rules::DEFAULTS, "rules": mine}));
+                    } else {
+                        if defaults_on {
+                            println!("built-in (ignore-defaults = on): {}", gdsync::rules::DEFAULTS.join("  "));
+                        } else {
+                            println!("built-in list is off (gdsync config set ignore-defaults on)");
+                        }
+                        if mine.is_empty() {
+                            println!("your rules: none (gdsync ignore add <pattern>)");
+                        } else {
+                            println!("your rules:");
+                            for r in &mine {
+                                println!("  {r}");
+                            }
+                        }
+                    }
+                }
+                IgnoreCmd::Check { path } => {
+                    let rules = config::rules(&conn)?;
+                    let is_dir = path.ends_with('/');
+                    let rel = path.trim_end_matches('/');
+                    let hit = rules.which(rel, is_dir);
+                    out(
+                        json,
+                        || match &hit {
+                            Some(p) => format!("ignored by `{p}`"),
+                            None => "not ignored".to_string(),
+                        },
+                        || json!({"path": rel, "ignored": hit.is_some(), "rule": hit}),
+                    );
+                }
+            }
+            Ok(0)
         }
         Cmd::List => {
             let conn = db()?;

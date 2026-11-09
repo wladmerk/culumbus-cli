@@ -33,6 +33,8 @@ pub struct Opts {
     pub quiet_ms: i64,
     /// "office" | "opendocument"
     pub doc_mode: String,
+    /// Игнор-правила (встроенные и пользователя).
+    pub rules: crate::rules::Rules,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -53,6 +55,8 @@ pub struct Report {
     pub hot: usize,
     /// Файлы, которые есть с обеих сторон с одинаковым содержимым (md5): приняты без пересылки.
     pub adopted: usize,
+    /// Пути (на диске и в облаке), попавшие под игнор-правила: в проходе не участвуют.
+    pub ignored: usize,
     pub conflict_dir: Option<String>,
     /// Сработала защита: проход связи не выполнен.
     pub guard: Option<String>,
@@ -66,7 +70,7 @@ impl Report {
             "link": self.link, "counts": self.counts, "lines": self.lines, "moves": self.moves,
             "applied": self.applied, "recorded": self.recorded, "deleted": self.deleted,
             "skipped": self.skipped, "errors": self.errors, "conflicts": self.conflicts,
-            "unsupported": self.unsupported, "hot": self.hot, "adopted": self.adopted, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
+            "unsupported": self.unsupported, "hot": self.hot, "adopted": self.adopted, "ignored": self.ignored, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
         })
     }
 
@@ -96,8 +100,9 @@ impl Report {
         let errs = if self.errors.is_empty() { String::new() } else { format!(", errors {}", self.errors.len()) };
         let skip = if self.applied && !self.skipped.is_empty() { format!(", skipped {}", self.skipped.len()) } else { String::new() };
         let adopted = if self.adopted > 0 { format!(", adopted {} identical", self.adopted) } else { String::new() };
+        let ign = if self.ignored > 0 { format!(", {} ignored", self.ignored) } else { String::new() };
         let uns = if self.unsupported > 0 { format!(", {} unsupported skipped", self.unsupported) } else { String::new() };
-        format!("{}: {what}{tail}{errs}{skip}{adopted}{uns}", self.link)
+        format!("{}: {what}{tail}{errs}{skip}{adopted}{ign}{uns}", self.link)
     }
 }
 
@@ -287,12 +292,20 @@ pub fn run_link(
     if !ex.is_empty() {
         cloud.retain(|k, _| !config::is_excluded(k, &ex));
     }
+    // игнор-правила: то же самое, но по шаблонам (замки редакторов, временные файлы, правила пользователя)
+    let n0 = cloud.len();
+    cloud.retain(|k, it| !o.rules.is_ignored(k, it.is_folder()));
+    rep.ignored = n0 - cloud.len();
     let (mut local, _) = scan::scan(Path::new(local_dir)).map_err(|e| e.to_string())?;
     let mut base = state::load_base_in(conn, Some(link.id))?;
     if !ex.is_empty() {
         local.retain(|k, _| !config::is_excluded(k, &ex));
         base.retain(|k, _| !config::is_excluded(k, &ex));
     }
+    let n1 = local.len();
+    local.retain(|k, l| !o.rules.is_ignored(k, l.dir));
+    rep.ignored += n1 - local.len();
+    base.retain(|k, b| !o.rules.is_ignored(k, b.dir));
     state::backfill_inodes(conn, &mut base, &local)?;
     // документ, у которого время разошлось с базой: уточняем по головной ревизии (запрос только для таких)
     for (p, it) in cloud.iter_mut() {
@@ -608,6 +621,7 @@ pub fn opts_from_settings(conn: &Connection, c: &CycleOpts) -> Result<Opts, Stri
         allow_deletes: c.allow_deletes,
         quiet_ms: config::get(conn, "quiet-period")?.parse::<i64>().map_err(|e| e.to_string())? * 1000,
         doc_mode: config::get(conn, "docs-format")?,
+        rules: config::rules(conn)?,
     })
 }
 

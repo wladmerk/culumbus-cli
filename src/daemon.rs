@@ -4,7 +4,9 @@
 //! ponytail: SIGTERM убивает процесс как есть (запись безопасна: временные файлы, база после действий);
 //! устаревший файл сокета после этого убирается при следующем запуске.
 use crate::{
-    config, state,
+    config,
+    rules::{Filter, Rules},
+    state,
     sync::{self, CycleOpts, Report},
     watch::Watch,
 };
@@ -12,7 +14,10 @@ use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        Arc, RwLock,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -169,6 +174,25 @@ fn bind() -> Result<UnixListener, String> {
     Ok(l)
 }
 
+/// Привести общий фильтр слежения (корни связей и игнор-правила) к тому, что в базе. `last`: отпечаток прошлого состояния.
+fn refresh_filter(conn: &rusqlite::Connection, filter: &RwLock<Filter>, last: &mut String) {
+    let links = config::links(conn).unwrap_or_default();
+    let user = config::ignore_rules(conn).unwrap_or_default();
+    let defaults = config::get(conn, "ignore-defaults").map_or(true, |v| v == "on");
+    let fp = format!("{:?}|{:?}|{defaults}", links.iter().map(|l| &l.local_dir).collect::<Vec<_>>(), user);
+    if fp == *last {
+        return;
+    }
+    *last = fp;
+    let rules = Rules::build(&user, defaults).unwrap_or_else(|e| {
+        log(&format!("bad ignore rule ({e}); using the built-in list only"));
+        Rules::default()
+    });
+    if let Ok(mut f) = filter.write() {
+        *f = Filter { roots: links.into_iter().map(|l| l.local_dir.into()).collect(), rules };
+    }
+}
+
 /// Тишина после последнего события на диске, после которой запускается проход.
 const DEBOUNCE: Duration = Duration::from_millis(500);
 /// Но не позже этого от первого события, если события не прекращаются.
@@ -193,9 +217,14 @@ pub fn run() -> Result<(), String> {
         }
     });
     let txw = tx.clone();
-    let mut watch = match Watch::new(move || {
-        let _ = txw.send(Msg::DiskEvent);
-    }) {
+    let filter = Arc::new(RwLock::new(Filter::default()));
+    let mut filter_fp = String::new();
+    let mut watch = match Watch::new(
+        move || {
+            let _ = txw.send(Msg::DiskEvent);
+        },
+        filter.clone(),
+    ) {
         Ok(w) => Some(w),
         Err(e) => {
             log(&format!("inotify is unavailable ({e}); polling only"));
@@ -216,6 +245,7 @@ pub fn run() -> Result<(), String> {
     let mut dirty: Option<(Instant, Instant)> = None; // (первое, последнее) событие на диске
     let mut retry_at: Option<Instant> = None;
     loop {
+        refresh_filter(&conn, &filter, &mut filter_fp);
         if let Some(w) = watch.as_mut() {
             let dirs: Vec<String> = config::links(&conn).unwrap_or_default().into_iter().map(|l| l.local_dir).collect();
             for m in w.sync_dirs(&dirs) {
