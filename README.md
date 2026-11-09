@@ -13,10 +13,11 @@
 
 ```bash
 # Arch Linux
-sudo pacman -S --needed git rust base-devel
+sudo pacman -S --needed git rust base-devel github-cli
 # Fedora:  sudo dnf install git cargo gcc      Debian/Ubuntu:  sudo apt install git cargo build-essential
 
-git clone git@github.com:wladmerk/gdsync.git
+gh auth login                      # репозиторий приватный: войти в GitHub (HTTPS, через браузер)
+gh repo clone wladmerk/gdsync
 cd gdsync
 ./install.sh
 ```
