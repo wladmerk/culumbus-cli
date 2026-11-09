@@ -180,6 +180,48 @@ pub fn overlaps(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
 }
 
+// ---- исключённые подпапки ----
+
+/// `path` (относительно папки связи) исключён: совпадает с исключением или лежит внутри него.
+pub fn is_excluded(path: &str, excluded: &[String]) -> bool {
+    excluded.iter().any(|e| path == e || (path.len() > e.len() && path.starts_with(e.as_str()) && path.as_bytes()[e.len()] == b'/'))
+}
+
+/// Исключения связи: пути относительно папки связи.
+pub fn exclusions(conn: &Connection, link_id: i64) -> Result<Vec<String>, String> {
+    let mut st = conn.prepare("SELECT path FROM exclusions WHERE link_id=?1 ORDER BY path").map_err(e)?;
+    let rows = st.query_map([link_id], |r| r.get::<_, String>(0)).map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
+/// Связь, внутри которой лежит `drive_path` (строго внутри), и путь относительно неё.
+pub fn locate(conn: &Connection, drive_path: &str) -> Result<(Link, String), String> {
+    let dp = normalize_drive_path(drive_path)?;
+    for l in links(conn)? {
+        if let Some(rel) = dp.strip_prefix(&format!("{}/", l.drive_path)) {
+            return Ok((l, rel.to_string()));
+        }
+        if dp == l.drive_path {
+            return Err(format!("`{dp}` is the root of a link: use `gdsync remove` to stop syncing it"));
+        }
+    }
+    Err(format!("`{dp}` is not inside any link (see `gdsync list`)"))
+}
+
+/// Записать исключение. Ошибка, если оно уже есть. Забывать базу должен вызывающий (`state::forget_under`).
+pub fn add_exclusion(conn: &Connection, link: &Link, rel: &str) -> Result<(), String> {
+    if is_excluded(rel, &exclusions(conn, link.id)?) {
+        return Err(format!("`{}/{rel}` is already excluded", link.drive_path));
+    }
+    conn.execute("INSERT INTO exclusions(link_id,path) VALUES(?1,?2)", params![link.id, rel]).map_err(e)?;
+    Ok(())
+}
+
+/// Убрать исключение (только точное совпадение). false: такого исключения нет.
+pub fn remove_exclusion(conn: &Connection, link: &Link, rel: &str) -> Result<bool, String> {
+    Ok(conn.execute("DELETE FROM exclusions WHERE link_id=?1 AND path=?2", params![link.id, rel]).map_err(e)? > 0)
+}
+
 /// Добавляет связь. Второй результат: сколько узлов старой базы без связи (из примеров) отдано этой связи.
 pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<(Link, usize), String> {
     let drive_path = normalize_drive_path(drive_path)?;
@@ -269,6 +311,35 @@ mod tests {
         assert!(remove_link(&c, "nope").unwrap().is_none());
         remove_link(&c, "1.Project2").unwrap();
         assert_eq!(set(&c, "docs-format", "opendocument").unwrap(), "opendocument");
+    }
+
+    #[test]
+    fn exclusion_rules() {
+        let ex = vec!["Docs/old".to_string(), "tmp".to_string()];
+        assert!(is_excluded("Docs/old", &ex));
+        assert!(is_excluded("Docs/old/a/b.txt", &ex));
+        assert!(is_excluded("tmp", &ex));
+        assert!(!is_excluded("Docs/older", &ex), "префикс без границы компонента не исключение");
+        assert!(!is_excluded("Docs", &ex));
+        assert!(!is_excluded("tmpx/a", &ex));
+        assert!(!is_excluded("a", &[]));
+
+        let c = mem();
+        let (l, _) = add_link(&c, "4.Archive", "/tmp/a").unwrap();
+        assert_eq!(locate(&c, "4.Archive/2020/x").unwrap(), (l.clone(), "2020/x".to_string()));
+        assert!(locate(&c, "4.Archive").unwrap_err().contains("root of a link"));
+        assert!(locate(&c, "Other/x").unwrap_err().contains("not inside"));
+        add_exclusion(&c, &l, "2020/x").unwrap();
+        assert!(add_exclusion(&c, &l, "2020/x").is_err(), "дубль");
+        assert!(add_exclusion(&c, &l, "2020/x/deeper").is_err(), "уже внутри исключённого");
+        add_exclusion(&c, &l, "2021").unwrap();
+        assert_eq!(exclusions(&c, l.id).unwrap(), ["2020/x", "2021"]);
+        assert!(remove_exclusion(&c, &l, "2021").unwrap());
+        assert!(!remove_exclusion(&c, &l, "2021").unwrap());
+        // удаление связи уносит её исключения
+        remove_link(&c, "4.Archive").unwrap();
+        let n: i64 = c.query_row("SELECT count(*) FROM exclusions", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]

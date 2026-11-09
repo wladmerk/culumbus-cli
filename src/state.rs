@@ -37,8 +37,8 @@ pub fn cl_of(i: &Item) -> Cl {
 }
 
 /// Версия схемы: 1 = первая; 2 = fs_items.ino и cl_items.rev_ms (переименования и ревизии документов);
-/// 3 = таблица links и nodes.link_id (несколько связей).
-const SCHEMA_VERSION: i64 = 3;
+/// 3 = таблица links и nodes.link_id (несколько связей); 4 = таблица exclusions (исключённые подпапки).
+const SCHEMA_VERSION: i64 = 4;
 
 pub fn open_db(path: &str) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(e)?;
@@ -57,6 +57,13 @@ pub fn open_db(path: &str) -> Result<Connection, String> {
                 "CREATE TABLE links(id INTEGER PRIMARY KEY, drive_path TEXT NOT NULL UNIQUE, local_dir TEXT NOT NULL UNIQUE,
                    added_at INTEGER NOT NULL);
                  ALTER TABLE nodes ADD COLUMN link_id INTEGER REFERENCES links(id) ON DELETE CASCADE;",
+            )
+            .map_err(e)?;
+        }
+        if v < 4 {
+            c.execute_batch(
+                "CREATE TABLE exclusions(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+                   path TEXT NOT NULL, PRIMARY KEY(link_id, path));",
             )
             .map_err(e)?;
         }
@@ -320,6 +327,21 @@ fn state_sig(l: &Local) -> (i64, i64) {
     (l.mtime_ns, l.size)
 }
 
+/// Забыть в базе связи всё, что лежит по пути `rel` (сам путь и всё под ним). Файлы на диске и в облаке не трогаются.
+/// Возвращает число забытых узлов.
+pub fn forget_under(conn: &mut Connection, link: i64, rel: &str) -> Result<usize, String> {
+    let base = load_base_in(conn, Some(link))?;
+    let ids: Vec<i64> =
+        base.iter().filter(|(k, _)| k.as_str() == rel || under(k, rel)).map(|(_, b)| b.node).collect();
+    let tx = conn.transaction().map_err(e)?;
+    tx.execute_batch("PRAGMA defer_foreign_keys=ON;").map_err(e)?;
+    for id in &ids {
+        tx.execute("DELETE FROM nodes WHERE id=?1", [id]).map_err(e)?;
+    }
+    tx.commit().map_err(e)?;
+    Ok(ids.len())
+}
+
 /// Записи, сделанные до схемы 2, без inode: заполняем для тех, что на диске совпадают с базой.
 pub fn backfill_inodes(
     conn: &Connection,
@@ -475,6 +497,27 @@ mod tests {
             [("y".to_string(), &cd), ("y/a.txt".to_string(), &ca), ("b.txt".to_string(), &cb)].into();
         let m = detect_moves(&base, &cloud_d, &local_same);
         assert_eq!(m, [Move { side: MoveSide::Cloud, from: "d".into(), to: "y".into(), node: 1 }]);
+    }
+
+    #[test]
+    fn forget_under_subtree() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.execute_batch(db::SCHEMA).unwrap();
+        c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,'a','/r',0)", []).unwrap();
+        c.execute("INSERT INTO links(id,drive_path,local_dir,added_at) VALUES(1,'L','/l',0)", []).unwrap();
+        let (d, f, g) = (
+            it("d", "dir", drive::FOLDER, None, None),
+            it("f", "a.txt", "text/plain", Some("m"), None),
+            it("g", "keep.txt", "text/plain", Some("n"), None),
+        );
+        let (ld, lf) = (lo(5, 0, true, 1), lo(10, 3, false, 2));
+        record_in(&mut c, 1, Some(1), &[("dir".into(), &d, &ld), ("dir/a.txt".into(), &f, &lf), ("keep.txt".into(), &g, &lf)]).unwrap();
+        assert_eq!(forget_under(&mut c, 1, "dir").unwrap(), 2);
+        let left = load_base_in(&c, Some(1)).unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["keep.txt"]);
+        // чужая связь и несуществующий путь не затрагиваются
+        assert_eq!(forget_under(&mut c, 2, "keep.txt").unwrap(), 0);
+        assert_eq!(forget_under(&mut c, 1, "nope").unwrap(), 0);
     }
 
     #[test]

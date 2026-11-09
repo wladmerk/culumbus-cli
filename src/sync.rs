@@ -51,6 +51,8 @@ pub struct Report {
     pub unsupported: usize,
     /// Файлов на диске, загрузку которых отложили: их ещё пишут. Демон повторит проход вскоре.
     pub hot: usize,
+    /// Файлы, которые есть с обеих сторон с одинаковым содержимым (md5): приняты без пересылки.
+    pub adopted: usize,
     pub conflict_dir: Option<String>,
     /// Сработала защита: проход связи не выполнен.
     pub guard: Option<String>,
@@ -64,7 +66,7 @@ impl Report {
             "link": self.link, "counts": self.counts, "lines": self.lines, "moves": self.moves,
             "applied": self.applied, "recorded": self.recorded, "deleted": self.deleted,
             "skipped": self.skipped, "errors": self.errors, "conflicts": self.conflicts,
-            "unsupported": self.unsupported, "hot": self.hot, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
+            "unsupported": self.unsupported, "hot": self.hot, "adopted": self.adopted, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
         })
     }
 
@@ -93,8 +95,9 @@ impl Report {
         };
         let errs = if self.errors.is_empty() { String::new() } else { format!(", errors {}", self.errors.len()) };
         let skip = if self.applied && !self.skipped.is_empty() { format!(", skipped {}", self.skipped.len()) } else { String::new() };
+        let adopted = if self.adopted > 0 { format!(", adopted {} identical", self.adopted) } else { String::new() };
         let uns = if self.unsupported > 0 { format!(", {} unsupported skipped", self.unsupported) } else { String::new() };
-        format!("{}: {what}{tail}{errs}{skip}{uns}", self.link)
+        format!("{}: {what}{tail}{errs}{skip}{adopted}{uns}", self.link)
     }
 }
 
@@ -114,6 +117,31 @@ fn fetch(access: &str, it: &drive::Item, dest: &Path, mode: &str) -> Result<bool
         apply::store_over(dest, &it.id, it.modified_ms, it.md5.as_deref(), |w| drive::download(access, &it.id, w))?;
     }
     Ok(true)
+}
+
+fn md5_file(path: &Path) -> Option<String> {
+    use md5::{Digest, Md5};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let (mut h, mut buf) = (Md5::new(), vec![0u8; 1 << 20]);
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Файл с обеих сторон одинаков: размер и md5 совпали. Только обычные файлы: у Google-документа в облаке нет md5.
+fn same_content(dir: &str, p: &str, c: Option<&drive::Item>, l: Option<&scan::Local>) -> bool {
+    let (Some(c), Some(l)) = (c, l) else { return false };
+    if l.dir || c.is_folder() || c.is_gdoc() {
+        return false;
+    }
+    let (Some(md5), Some(size)) = (c.md5.as_deref(), c.size) else { return false };
+    l.size == size && md5_file(&Path::new(dir).join(p)).as_deref() == Some(md5)
 }
 
 /// Время головной ревизии документа. Ревизия не может быть новее файла: если новее (больше допуска), документ
@@ -253,8 +281,18 @@ pub fn run_link(
     let before = cloud.len();
     cloud.retain(|_, it| it.is_folder() || it.is_gdoc() || !it.mime.starts_with("application/vnd.google-apps."));
     rep.unsupported = before - cloud.len();
+    // исключённые подпапки выпадают из синхронизации целиком, с обеих сторон и из базы: ничего не скачивается,
+    // не загружается и не удаляется
+    let ex = config::exclusions(conn, link.id)?;
+    if !ex.is_empty() {
+        cloud.retain(|k, _| !config::is_excluded(k, &ex));
+    }
     let (mut local, _) = scan::scan(Path::new(local_dir)).map_err(|e| e.to_string())?;
     let mut base = state::load_base_in(conn, Some(link.id))?;
+    if !ex.is_empty() {
+        local.retain(|k, _| !config::is_excluded(k, &ex));
+        base.retain(|k, _| !config::is_excluded(k, &ex));
+    }
     state::backfill_inodes(conn, &mut base, &local)?;
     // документ, у которого время разошлось с базой: уточняем по головной ревизии (запрос только для таких)
     for (p, it) in cloud.iter_mut() {
@@ -282,6 +320,27 @@ pub fn run_link(
         let cref: HashMap<String, &drive::Item> = cloud.iter().map(|(k, v)| (k.clone(), v)).collect();
         state::plan(&base, &cref, &local)
     };
+    // файл есть с обеих сторон, базы нет, а содержимое одинаково (md5): принимаем без пересылки
+    // (добавили папку, где файлы уже лежат, например от Insync, или вернули исключённую подпапку)
+    let mut adopt: Vec<String> = vec![];
+    let plan: Vec<(String, Action)> = plan
+        .into_iter()
+        .filter(|(p, a)| {
+            if !matches!(a, Action::Conflict(Kind::LocalEditCloudEdit)) || base.contains_key(p) {
+                return true;
+            }
+            if same_content(local_dir, p, cloud.get(p), local.get(p)) {
+                adopt.push(p.clone());
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    rep.adopted = adopt.len();
+    for p in adopt.iter().take(LINES) {
+        rep.lines.push(format!("Adopt {p} (same content)"));
+    }
     for (_, a) in &plan {
         let name = match a {
             Action::Conflict(k) => format!("Conflict({k:?})"),
@@ -365,6 +424,7 @@ pub fn run_link(
     let stamp = now();
     let cdir = config::data_dir()?.join("conflicts").join(format!("conflict-{stamp}"));
     let mut touched: Vec<String> = vec![];
+    touched.extend(adopt.iter().cloned()); // принятые без пересылки: только запись в базу
     let mut gone: Vec<i64> = vec![];
     // пути, убранные в корзину облака за этот проход: по ним решаем, можно ли убрать объемлющую папку
     let mut trashed_cloud: BTreeSet<String> = BTreeSet::new();

@@ -150,7 +150,7 @@ fn wait_code(l: &TcpListener, state: &str) -> Result<String, String> {
 }
 
 fn token_call(c: &Client, form: &[(&str, &str)]) -> Result<serde_json::Value, String> {
-    match ureq::post(&c.token_uri).send_form(form) {
+    match crate::drive::agent().post(&c.token_uri).send_form(form) {
         Ok(r) => r.into_json().map_err(|e| e.to_string()),
         Err(ureq::Error::Status(code, r)) => {
             Err(format!("{code}: {}", r.into_string().unwrap_or_default()))
@@ -195,18 +195,33 @@ pub fn login(c: &Client) -> Result<Tokens, String> {
     tokens(&j)
 }
 
+/// Временная ошибка (стоит повторить): сбой сервера 5xx, 429 или сеть. 4xx вроде `invalid_grant` не повторяем.
+pub fn retryable(err: &str) -> bool {
+    err.starts_with('5') || err.starts_with("429") || !err.chars().next().map_or(false, |c| c.is_ascii_digit())
+}
+
 /// Новый access token по refresh token. Ошибка с "invalid_grant" = нужен повторный вход.
+/// Временные сбои Google повторяются с нарастающей паузой (1, 2, 4, 8 с).
 pub fn refresh(c: &Client, refresh_token: &str) -> Result<String, String> {
-    let j = token_call(
-        c,
-        &[
-            ("client_id", c.id.as_str()),
-            ("client_secret", c.secret.as_str()),
-            ("refresh_token", refresh_token),
-            ("grant_type", "refresh_token"),
-        ],
-    )?;
-    Ok(tokens(&j)?.access)
+    let form = [
+        ("client_id", c.id.as_str()),
+        ("client_secret", c.secret.as_str()),
+        ("refresh_token", refresh_token),
+        ("grant_type", "refresh_token"),
+    ];
+    let mut last = String::new();
+    for n in 0..5u32 {
+        match token_call(c, &form) {
+            Ok(j) => return Ok(tokens(&j)?.access),
+            Err(e) if retryable(&e) && n < 4 => {
+                eprintln!("token refresh failed ({}), retry {} in {}s", e.lines().next().unwrap_or(""), n + 1, 1u64 << n);
+                std::thread::sleep(std::time::Duration::from_secs(1 << n));
+                last = e;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
 }
 
 #[cfg(test)]
@@ -219,6 +234,17 @@ mod tests {
             challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
+    }
+
+    #[test]
+    fn retry_classification() {
+        assert!(retryable("500: {\"error\": \"internal_failure\"}"));
+        assert!(retryable("503: unavailable"));
+        assert!(retryable("429: slow down"));
+        assert!(retryable("Network Error: Connection refused"));
+        assert!(!retryable("400: {\"error\": \"invalid_grant\"}"));
+        assert!(!retryable("401: unauthorized"));
+        assert!(!retryable("403: forbidden"));
     }
 
     #[test]

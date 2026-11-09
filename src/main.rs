@@ -22,6 +22,7 @@ QUICK START
   gdsync root set ~/GoogleDrive                   where synced folders will live
   gdsync add \"1.Project\"                          Drive 1.Project  <->  ~/GoogleDrive/1.Project
   gdsync add sync-test --to ~/GDriveTest          or choose the local folder yourself
+  gdsync exclude \"1.Project/Archive\"             leave a subfolder out of a link
   gdsync service install                          start the daemon at login (or run `gdsync daemon`)
   gdsync status                                   check on it
 
@@ -30,6 +31,8 @@ HOW IT WORKS
   The daemon watches the local folders (inotify) and polls Drive every `poll-interval` seconds.
   Google Docs, Sheets and Slides appear on disk as .docx/.xlsx/.pptx (setting `docs-format`);
   editing the file uploads it back into the same Google document.
+  A subfolder can be left out of a link (`gdsync exclude`): it is then ignored on both sides.
+  A file that exists on both sides with the same content is accepted as is, without any transfer.
   Renames and moves are recognised and replayed on the other side; deletions only go to the
   trash (OS trash on disk, Drive trash in the cloud), nothing is destroyed.
   If the same file changed on both sides, the setting `conflict` decides who wins (cloud by
@@ -150,8 +153,10 @@ enum Cmd {
         long_about = "Create a link between a Drive folder and a local folder and run the first sync.\n\
                       Without --to the local folder is <root>/<drive path> (see `gdsync root set`); with --to you choose it.\n\
                       Links must not overlap: neither the Drive folders nor the local folders may contain one another.\n\
-                      First sync: an empty local folder is filled from Drive. A file that exists on both sides is a \
-                      conflict and is settled by the setting `conflict` (the losing copy is saved first).",
+                      First sync: an empty local folder is filled from Drive. A file that exists on both sides with the same \
+                      content (md5) is accepted as is; one that differs is a conflict, settled by the setting `conflict` \
+                      (the losing copy is saved first). To sync only part of a folder, add the subfolders as separate links \
+                      or use `gdsync exclude`.",
         after_long_help = "Examples:\n  gdsync add \"1.Project\"                      into <root>/1.Project\n  gdsync add \"1.Project/Docs\" --to ~/Docs      into a folder you choose\n  gdsync tree                                 find the Drive path"
     )]
     Add {
@@ -168,8 +173,27 @@ enum Cmd {
         after_long_help = "Example:\n  gdsync remove \"1.Project\""
     )]
     Remove { drive_path: String },
+    /// Leave a subfolder (or file) of a link out of the sync
+    #[command(
+        long_about = "Exclude a subfolder or file of a link: it is ignored on both sides, nothing is downloaded, uploaded \
+                      or deleted for it, and gdsync forgets that it was synced. Files already on disk and in Drive stay as \
+                      they are (delete the local copy yourself if you do not need it).\n\
+                      The path is the Drive path as shown by `gdsync tree`, inside a link. A local-only folder that is not \
+                      on Drive yet can be excluded too, to keep it from being uploaded.\n\
+                      Undo with `gdsync include`.",
+        after_long_help = "Examples:\n  gdsync exclude \"4.Archive/2015\"\n  gdsync tree \"4.Archive\" --depth 2      excluded folders are marked ✗\n  gdsync list                             shows the exclusions of each link"
+    )]
+    Exclude { drive_path: String },
+    /// Bring an excluded subfolder back into the sync
+    #[command(
+        long_about = "Remove an exclusion and sync that subfolder again right away. If the local copy still exists, files \
+                      with the same content are accepted as is; files that differ are a conflict, settled by the setting \
+                      `conflict`. Only the exact path given to `exclude` can be included.",
+        after_long_help = "Example:\n  gdsync include \"4.Archive/2015\""
+    )]
+    Include { drive_path: String },
     /// List links
-    #[command(long_about = "List all links: Drive folder, local folder, number of synced items and the time of the last pass.")]
+    #[command(long_about = "List all links: Drive folder, local folder, number of synced items, the time of the last pass and the excluded subfolders.")]
     List,
     /// Run a sync pass now (through the daemon if it is running)
     #[command(
@@ -397,6 +421,7 @@ fn report_from_json(v: &Value) -> Report {
         conflicts: v["conflicts"].as_u64().unwrap_or(0) as usize,
         unsupported: v["unsupported"].as_u64().unwrap_or(0) as usize,
         hot: v["hot"].as_u64().unwrap_or(0) as usize,
+        adopted: v["adopted"].as_u64().unwrap_or(0) as usize,
         conflict_dir: v["conflict_dir"].as_str().map(String::from),
         guard: v["guard"].as_str().map(String::from),
         error: v["error"].as_str().map(String::from),
@@ -491,7 +516,7 @@ fn run(cli: Cli) -> Result<u8, String> {
                     Path::new(&root).join(&dp)
                 }
             };
-            check_drive_folder(&mut conn, &dp)?;
+            check_drive_path(&mut conn, &dp, true)?;
             std::fs::create_dir_all(&local).map_err(|e| format!("{}: {e}", local.display()))?;
             let (link, adopted) = config::add_link(&conn, &dp, &local.to_string_lossy())?;
             if !json {
@@ -511,6 +536,45 @@ fn run(cli: Cli) -> Result<u8, String> {
             }
             Ok(0)
         }
+        Cmd::Exclude { drive_path } => {
+            let mut conn = db()?;
+            let (link, rel) = config::locate(&conn, &drive_path)?;
+            // путь должен существовать на Диске или в локальной папке связи: опечатка не должна тихо ничего не значить
+            if !Path::new(&link.local_dir).join(&rel).exists() {
+                need_login(&conn)?;
+                check_drive_path(&mut conn, &format!("{}/{rel}", link.drive_path), false)?;
+            }
+            config::add_exclusion(&conn, &link, &rel)?;
+            let n = state::forget_under(&mut conn, link.id, &rel)?;
+            out(
+                json,
+                || {
+                    format!(
+                        "excluded {}/{rel} (forgot {n} synced entries); files on disk and in Drive are untouched.\n\
+                         The local copy stays where it is: delete it yourself if you do not need it. Undo: gdsync include \"{}/{rel}\"",
+                        link.drive_path, link.drive_path
+                    )
+                },
+                || json!({"link": link.drive_path, "excluded": rel, "forgotten": n}),
+            );
+            Ok(0)
+        }
+        Cmd::Include { drive_path } => {
+            let mut conn = db()?;
+            need_login(&conn)?;
+            let (link, rel) = config::locate(&conn, &drive_path)?;
+            if !config::remove_exclusion(&conn, &link, &rel)? {
+                let ex = config::exclusions(&conn, link.id)?;
+                return Err(match ex.iter().find(|e| config::is_excluded(&rel, std::slice::from_ref(e))) {
+                    Some(e) => format!("`{}/{rel}` is inside the excluded `{}/{e}`: include that one instead", link.drive_path, link.drive_path),
+                    None => format!("`{}/{rel}` is not excluded", link.drive_path),
+                });
+            }
+            if !json {
+                println!("included {}/{rel}; syncing it now...", link.drive_path);
+            }
+            do_sync(&mut conn, Some(link.drive_path), false, false, json)
+        }
         Cmd::List => {
             let conn = db()?;
             let links = config::links(&conn)?;
@@ -520,7 +584,8 @@ fn run(cli: Cli) -> Result<u8, String> {
                 .map(|l| {
                     let n: i64 = conn.query_row("SELECT count(*) FROM nodes WHERE link_id=?1", [l.id], |r| r.get(0)).unwrap_or(0);
                     let rep = last.as_ref().and_then(|v| v["reports"].as_array()).and_then(|a| a.iter().find(|r| r["link"] == l.drive_path.as_str()));
-                    json!({"drive_path": l.drive_path, "local_dir": l.local_dir, "synced_items": n,
+                    let ex = config::exclusions(&conn, l.id).unwrap_or_default();
+                    json!({"drive_path": l.drive_path, "local_dir": l.local_dir, "synced_items": n, "excluded": ex,
                            "last_pass": last.as_ref().map(|v| v["time"].clone()), "last_report": rep})
                 })
                 .collect();
@@ -532,6 +597,10 @@ fn run(cli: Cli) -> Result<u8, String> {
                 for r in &rows {
                     let when = r["last_pass"].as_u64().map(ago).unwrap_or_else(|| "never synced".into());
                     println!("{} <-> {}   ({} items, {when})", r["drive_path"].as_str().unwrap_or(""), r["local_dir"].as_str().unwrap_or(""), r["synced_items"]);
+                    let ex: Vec<&str> = r["excluded"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
+                    if !ex.is_empty() {
+                        println!("    excluding: {}", ex.join(", "));
+                    }
                 }
             }
             Ok(0)
@@ -573,14 +642,14 @@ fn run(cli: Cli) -> Result<u8, String> {
     }
 }
 
-/// Папка есть на Диске? Подсказывает ближайшее имя, если нет.
-fn check_drive_folder(conn: &mut Connection, dp: &str) -> Result<(), String> {
+/// Путь есть на Диске (папка, а при `folder_only == false` и файл)? Подсказывает ближайшее имя, если нет.
+fn check_drive_path(conn: &mut Connection, dp: &str, folder_only: bool) -> Result<(), String> {
     let access = config::access_token()?;
     let mode = config::get(conn, "docs-format")?;
     let root = tree::root_id(&access)?;
     let (items, _) = cache::refresh(conn, &access, 1, false)?;
     let tr = tree::build(&items, &root, &mode);
-    if tr.list.iter().any(|(i, p)| p == dp && i.is_folder()) {
+    if tr.list.iter().any(|(i, p)| p == dp && (!folder_only || i.is_folder())) {
         return Ok(());
     }
     let top = dp.split('/').next().unwrap_or("");
@@ -602,6 +671,13 @@ fn tree_cmd(conn: &mut Connection, path: Option<String>, depth: usize, files: bo
         return Err(format!("no folder `{base}` on Drive"));
     }
     let links = config::links(conn)?;
+    // исключённые подпапки как полные пути Диска
+    let mut ex_abs: Vec<String> = vec![];
+    for l in &links {
+        for rel in config::exclusions(conn, l.id)? {
+            ex_abs.push(format!("{}/{rel}", l.drive_path));
+        }
+    }
     let mut rows: Vec<(&String, bool)> = tr
         .list
         .iter()
@@ -614,7 +690,13 @@ fn tree_cmd(conn: &mut Connection, path: Option<String>, depth: usize, files: bo
     rows.sort_by_key(|(p, _)| p.to_lowercase());
     let mark = |p: &str| links.iter().find(|l| config::overlaps(&l.drive_path, p) && (l.drive_path == p || p.starts_with(&format!("{}/", l.drive_path))));
     if json {
-        let v: Vec<Value> = rows.iter().map(|(p, f)| json!({"path": p, "folder": f, "synced": mark(p).is_some()})).collect();
+        let v: Vec<Value> = rows
+            .iter()
+            .map(|(p, f)| {
+                let ex = config::is_excluded(p, &ex_abs);
+                json!({"path": p, "folder": f, "synced": mark(p).is_some() && !ex, "excluded": ex})
+            })
+            .collect();
         println!("{}", json!({"items": v}));
         return Ok(());
     }
@@ -622,10 +704,14 @@ fn tree_cmd(conn: &mut Connection, path: Option<String>, depth: usize, files: bo
         let rel = if base.is_empty() { p.as_str() } else { &p[base.len() + 1..] };
         let name = rel.rsplit('/').next().unwrap_or(rel);
         let indent = "  ".repeat(rel.matches('/').count());
-        let tag = match mark(p) {
-            Some(l) if l.drive_path == *p => format!("  ● {}", l.local_dir),
-            Some(_) => "  ●".to_string(),
-            None => String::new(),
+        let tag = if config::is_excluded(p, &ex_abs) {
+            if ex_abs.iter().any(|e| *e == *p) { "  ✗ excluded".to_string() } else { "  ✗".to_string() }
+        } else {
+            match mark(p) {
+                Some(l) if l.drive_path == *p => format!("  ● {}", l.local_dir),
+                Some(_) => "  ●".to_string(),
+                None => String::new(),
+            }
         };
         println!("{indent}{name}{}{tag}", if folder { "/" } else { "" });
     }
