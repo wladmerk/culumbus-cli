@@ -50,6 +50,16 @@ pub fn socket_path() -> Result<PathBuf, String> {
     }
 }
 
+/// Записать файл с секретом (права 0600).
+pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(data).map_err(|e| e.to_string())
+}
+
 /// access token по сохранённому refresh token. Ошибка с "invalid_grant": нужен `gdsync login`.
 pub fn access_token() -> Result<String, String> {
     let rd = |p: PathBuf, what: &str| {

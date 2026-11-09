@@ -175,21 +175,33 @@ pub fn login(c: &Client) -> Result<Tokens, String> {
     let l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = l.local_addr().map_err(|e| e.to_string())?.port();
     let redirect = format!("http://127.0.0.1:{port}");
-    let verifier = random_b64()?;
-    let state = random_b64()?;
-    let url = auth_url(c, &redirect, &challenge(&verifier), &state);
+    let (url, verifier, state) = begin(c, &redirect)?;
     println!("Open in browser if it did not open:\n{url}");
     let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
     let code = wait_code(&l, &state)?;
+    finish(c, &code, &redirect, &verifier)
+}
+
+/// Начало входа: адрес страницы Google, секрет PKCE (`verifier`) и `state`. Их хранит вызывающий до возврата `code`.
+/// Так вход ведёт и браузерный интерфейс (демон принимает `code` на своём порту или по вставленному адресу).
+pub fn begin(c: &Client, redirect: &str) -> Result<(String, String, String), String> {
+    let verifier = random_b64()?;
+    let state = random_b64()?;
+    let url = auth_url(c, redirect, &challenge(&verifier), &state);
+    Ok((url, verifier, state))
+}
+
+/// Обмен `code` на токены. `redirect` тот же, что в `begin`.
+pub fn finish(c: &Client, code: &str, redirect: &str, verifier: &str) -> Result<Tokens, String> {
     let j = token_call(
         c,
         &[
-            ("code", code.as_str()),
+            ("code", code),
             ("client_id", c.id.as_str()),
             ("client_secret", c.secret.as_str()),
-            ("redirect_uri", redirect.as_str()),
+            ("redirect_uri", redirect),
             ("grant_type", "authorization_code"),
-            ("code_verifier", verifier.as_str()),
+            ("code_verifier", verifier),
         ],
     )?;
     tokens(&j)
