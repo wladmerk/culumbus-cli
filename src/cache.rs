@@ -25,6 +25,23 @@ fn put(conn: &Connection, i: &Item) -> Result<(), String> {
     Ok(())
 }
 
+/// Внести в кеш элемент, который мы сами только что создали, обновили или переименовали в Drive.
+/// Лента изменений Drive доставляет такие правки с задержкой в секунды; без этого следующий проход увидел бы
+/// загруженный файл «пропавшим из облака» (и убрал бы его локальную копию), а переименованный на старом месте.
+pub fn upsert(conn: &Connection, i: &Item) -> Result<(), String> {
+    ensure(conn)?;
+    put(conn, i)
+}
+
+/// Убрать из кеша элементы, которые мы сами только что убрали в корзину Drive (по той же причине).
+pub fn forget(conn: &Connection, ids: &[String]) -> Result<(), String> {
+    ensure(conn)?;
+    for id in ids {
+        conn.execute("DELETE FROM drive_cache WHERE id=?1", [id]).map_err(e)?;
+    }
+    Ok(())
+}
+
 /// Удалённое, не найденное и в корзине убирается из кеша; остальное записывается поверх.
 pub fn apply_changes(conn: &Connection, ch: &[Change]) -> Result<(), String> {
     for c in ch {

@@ -80,10 +80,12 @@ impl Report {
         if let Some(g) = &self.guard {
             return format!("{}: stopped: {g}", self.link);
         }
-        let plan: Vec<String> =
+        let mut parts: Vec<String> =
             self.counts.iter().filter(|(k, _)| k.as_str() != "Nothing").map(|(k, v)| format!("{k} {v}")).collect();
-        let what = if plan.is_empty() && self.moves == 0 { "up to date".to_string() } else { plan.join(", ") };
-        let moves = if self.moves > 0 { format!(", moves {}", self.moves) } else { String::new() };
+        if self.moves > 0 {
+            parts.push(format!("moves {}", self.moves));
+        }
+        let what = if parts.is_empty() { "up to date".to_string() } else { parts.join(", ") };
         let tail = if self.applied {
             format!("; applied: recorded {}, removed from base {}", self.recorded, self.deleted)
         } else {
@@ -92,7 +94,7 @@ impl Report {
         let errs = if self.errors.is_empty() { String::new() } else { format!(", errors {}", self.errors.len()) };
         let skip = if self.applied && !self.skipped.is_empty() { format!(", skipped {}", self.skipped.len()) } else { String::new() };
         let uns = if self.unsupported > 0 { format!(", {} unsupported skipped", self.unsupported) } else { String::new() };
-        format!("{}: {what}{moves}{tail}{errs}{skip}{uns}", self.link)
+        format!("{}: {what}{tail}{errs}{skip}{uns}", self.link)
     }
 }
 
@@ -175,6 +177,7 @@ fn do_move(
                 let changed = !old_parent.is_empty() && new_parent != old_parent;
                 let (add, rem) = if changed { (Some(new_parent.as_str()), Some(old_parent.as_str())) } else { (None, None) };
                 let mut new = push::rename_move(access, &item.id, &cname, add, rem)?;
+                cache::upsert(conn, &new)?;
                 if synced {
                     new.head_rev_ms =
                         drive::head_revision_ms(access, &new.id)?.filter(|r| *r <= base_mod + db::TIME_TOLERANCE_MS);
@@ -352,10 +355,19 @@ pub fn run_link(
         return Ok(rep);
     }
 
+    // удаления идут после остального и от самых глубоких путей к корню: папку убираем, когда её содержимое уже обработано
+    let (mut deletes, rest): (Vec<_>, Vec<_>) = jobs
+        .into_iter()
+        .partition(|(_, _, st)| st.iter().any(|s| matches!(s, Step::TrashCloud | Step::TrashLocal)));
+    deletes.sort_by(|a, b| b.0.cmp(&a.0));
+    let jobs: Vec<_> = rest.into_iter().chain(deletes).collect();
+
     let stamp = now();
     let cdir = config::data_dir()?.join("conflicts").join(format!("conflict-{stamp}"));
     let mut touched: Vec<String> = vec![];
     let mut gone: Vec<i64> = vec![];
+    // пути, убранные в корзину облака за этот проход: по ним решаем, можно ли убрать объемлющую папку
+    let mut trashed_cloud: BTreeSet<String> = BTreeSet::new();
     let mut sig: HashMap<String, scan::Local> = HashMap::new();
     let mut errs: Vec<String> = vec![];
     for (p, a, steps) in &jobs {
@@ -431,18 +443,30 @@ pub fn run_link(
                     Step::TrashCloud => {
                         let it = cloud.get(p).ok_or("no cloud item")?.clone();
                         if it.is_folder() {
-                            skipped.push(format!("{p}: folder trash not applied"));
-                            return Ok(());
+                            // папка уходит в корзину Drive вместе со всем внутри: только если внутри нет ничего,
+                            // что мы не убрали сами (например, файл, появившийся в облаке после последней синхронизации)
+                            let pre = format!("{p}/");
+                            let left = cloud.keys().filter(|k| k.starts_with(&pre) && !trashed_cloud.contains(*k)).count();
+                            if left > 0 {
+                                skipped.push(format!("{p}: folder kept in the cloud: {left} item(s) inside were not deleted locally"));
+                                return Ok(());
+                            }
                         }
                         push::trash(access, &it.id)?;
+                        trashed_cloud.insert(p.clone());
                         gone.push(base.get(p).ok_or("no base")?.node);
                     }
                     Step::TrashLocal => {
-                        if dest.is_dir() {
-                            skipped.push(format!("{p}: folder trash not applied"));
-                            return Ok(());
+                        let is_dir = dest.symlink_metadata().map_or(false, |m| m.is_dir());
+                        if is_dir {
+                            // пустая папка уходит; если внутри осталось своё (ещё не синхронизированное), оставляем всё
+                            if let Err(e) = std::fs::remove_dir(&dest) {
+                                skipped.push(format!("{p}: folder kept on disk ({e}): it still has local items not in the cloud"));
+                                return Ok(());
+                            }
+                        } else {
+                            trash::delete(&dest).map_err(|e| e.to_string())?;
                         }
-                        trash::delete(&dest).map_err(|e| e.to_string())?;
                         gone.push(base.get(p).ok_or("no base")?.node);
                     }
                     Step::Forget => {
@@ -460,8 +484,13 @@ pub fn run_link(
         }
     }
 
-    for id in &gone {
-        conn.execute("DELETE FROM nodes WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+    if !gone.is_empty() {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch("PRAGMA defer_foreign_keys=ON;").map_err(|e| e.to_string())?;
+        for id in &gone {
+            tx.execute("DELETE FROM nodes WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
     }
     let (local2, _) = scan::scan(Path::new(local_dir)).map_err(|e| e.to_string())?;
     let mut need: BTreeSet<String> = BTreeSet::new();
@@ -480,6 +509,18 @@ pub fn run_link(
         .filter_map(|p| Some((p.clone(), cloud.get(p)?, sig.get(p).or_else(|| local2.get(p))?)))
         .collect();
     state::record_in(conn, 1, Some(link.id), &rows)?;
+    // кеш листинга Drive отстаёт от наших изменений: вносим их сами (загрузки) и убираем убранное (с содержимым папок)
+    for p in &touched {
+        if let Some(it) = cloud.get(p) {
+            cache::upsert(conn, it)?;
+        }
+    }
+    let mut dead: Vec<String> = vec![];
+    for p in &trashed_cloud {
+        let pre = format!("{p}/");
+        dead.extend(cloud.iter().filter(|(k, _)| *k == p || k.starts_with(&pre)).map(|(_, it)| it.id.clone()));
+    }
+    cache::forget(conn, &dead)?;
     rep.recorded = touched.len();
     rep.deleted = gone.len();
     rep.skipped = skipped;
