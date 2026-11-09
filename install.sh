@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Установщик gdsync: собирает программу из этого каталога, ставит её и службу systemd (пользовательскую).
+# Запуск:  ./install.sh            (с вопросами)
+#          ./install.sh --yes      (без вопросов, ответы по умолчанию и из флагов)
+#          ./install.sh --update   (пересобрать и перезапустить, ничего не спрашивая; так работает `gdsync self-update`)
+#          ./install.sh --uninstall [--purge]
+# Ничего не требует от root и не трогает синхронизируемые папки.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PREFIX="${HOME}/.local"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/gdsync"
+YES=0 UPDATE=0 UNINSTALL=0 PURGE=0 NO_SERVICE=0 RUST=0
+CLIENT_FILE="" ROOT="" CONFLICT="" MODE="" UIHOST=""
+
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+die()  { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'E'
+Установщик gdsync
+
+  ./install.sh [параметры]
+
+  --yes               не задавать вопросов (значения по умолчанию или из параметров ниже)
+  --client-file ФАЙЛ  JSON-файл ключей Google (Desktop app); без него ключи можно загрузить в веб-интерфейсе
+  --root КАТАЛОГ      где будут лежать синхронизируемые папки (по умолчанию ~/GoogleDrive)
+  --conflict cloud|local   кто побеждает при конфликте (по умолчанию cloud)
+  --mode pc|server    куда ставим: pc (компьютер с рабочим столом) или server (домашний сервер, работает без входа в систему)
+  --ui-host ИМЯ       имя, под которым интерфейс открывают по сети (например host.tailnet.ts.net для 'tailscale serve')
+  --prefix КАТАЛОГ    куда ставить программу: КАТАЛОГ/bin/gdsync (по умолчанию ~/.local)
+  --no-service        не создавать службу systemd
+  --install-rust      если нет Rust, поставить его через rustup (скачивает скрипт с rustup.rs)
+  --update            пересобрать и перезапустить службу, ничего не спрашивая
+  --uninstall         убрать службу и программу (настройки и вход остаются)
+  --purge             вместе с --uninstall: удалить ещё и ~/.config/gdsync (вход, ключи, база)
+  -h, --help          эта справка
+E
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yes|-y) YES=1 ;;
+    --update) UPDATE=1; YES=1 ;;
+    --uninstall) UNINSTALL=1 ;;
+    --purge) PURGE=1 ;;
+    --no-service) NO_SERVICE=1 ;;
+    --install-rust) RUST=1 ;;
+    --client-file) CLIENT_FILE="${2:?нужен путь к файлу}"; shift ;;
+    --mode) MODE="${2:?нужно pc или server}"; shift ;;
+    --ui-host) UIHOST="${2:?нужно имя}"; shift ;;
+    --root) ROOT="${2:?нужен каталог}"; shift ;;
+    --conflict) CONFLICT="${2:?нужно cloud или local}"; shift ;;
+    --prefix) PREFIX="${2:?нужен каталог}"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; die "неизвестный параметр: $1" ;;
+  esac
+  shift
+done
+
+BIN="$PREFIX/bin/gdsync"
+
+ask() { # ask "Вопрос" "по умолчанию" -> ответ в $REPLY
+  local q="$1" def="${2:-}"
+  if [ "$YES" = 1 ] || [ ! -t 0 ]; then REPLY="$def"; return; fi
+  read -r -p "$q${def:+ [$def]}: " REPLY || REPLY=""
+  REPLY="${REPLY:-$def}"
+}
+yesno() { # yesno "Вопрос" y|n
+  ask "$1 (y/n)" "$2"
+  case "$REPLY" in y|Y|yes|д|Д|да) return 0 ;; *) return 1 ;; esac
+}
+
+if [ "$UNINSTALL" = 1 ]; then
+  step "Удаление"
+  UNIT="$HOME/.config/systemd/user/gdsync.service"
+  if [ -f "$UNIT" ]; then
+    systemctl --user disable --now gdsync.service 2>/dev/null || true
+    rm -f "$UNIT"
+    systemctl --user daemon-reload 2>/dev/null || true
+  fi
+  rm -f "$BIN"
+  say "Программа и служба удалены. Синхронизируемые папки не тронуты."
+  if [ "$PURGE" = 1 ]; then
+    if [ "$YES" = 1 ] || yesno "Удалить $CONF (вход в Google, ключи, список связей)?" n; then rm -rf "$CONF"; say "Настройки удалены."; fi
+  else
+    say "Настройки и вход оставлены в $CONF (удалить: ./install.sh --uninstall --purge)."
+  fi
+  exit 0
+fi
+
+[ "$(uname -s)" = Linux ] || die "установщик рассчитан на Linux"
+command -v systemctl >/dev/null || { [ "$NO_SERVICE" = 1 ] || die "нужен systemd (или запустите с --no-service и стартуйте 'gdsync daemon' сами)"; }
+[ -f "$SRC/Cargo.toml" ] || die "рядом с install.sh нет Cargo.toml: запускайте его из клона репозитория"
+if [ -n "$MODE" ]; then case "$MODE" in pc|server) ;; *) die "--mode: pc или server" ;; esac; fi
+if [ -n "$CONFLICT" ]; then case "$CONFLICT" in cloud|local) ;; *) die "--conflict: cloud или local" ;; esac; fi
+if [ -n "$CLIENT_FILE" ]; then [ -r "$CLIENT_FILE" ] || die "не читается файл ключей: $CLIENT_FILE"; fi
+
+step "Проверка инструментов"
+export PATH="$HOME/.cargo/bin:$PATH"
+if ! command -v cargo >/dev/null; then
+  say "Не найден Rust (cargo)."
+  if [ "$RUST" = 1 ] || yesno "Поставить Rust через rustup (скрипт с https://sh.rustup.rs, в ~/.cargo)?" n; then
+    command -v curl >/dev/null || die "для rustup нужен curl"
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+    export PATH="$HOME/.cargo/bin:$PATH"
+  else
+    die "поставьте Rust (https://rustup.rs или пакет cargo из вашего дистрибутива) и запустите установщик снова"
+  fi
+fi
+command -v cc >/dev/null || die "нужен компилятор C (Fedora: sudo dnf install gcc; Debian/Ubuntu: sudo apt install build-essential; Arch: sudo pacman -S base-devel)"
+say "cargo: $(cargo --version)"
+
+step "Сборка (первый раз несколько минут)"
+(cd "$SRC" && cargo build --release)
+
+step "Установка программы"
+mkdir -p "$PREFIX/bin"
+install -m 755 "$SRC/target/release/gdsync" "$BIN"
+mkdir -p "$CONF"
+printf '%s\n' "$SRC" > "$CONF/source-dir"
+say "Поставлено: $BIN"
+case ":$PATH:" in *":$PREFIX/bin:"*) ;; *) say "Внимание: $PREFIX/bin нет в PATH. Добавьте в ~/.bashrc или ~/.zshrc:  export PATH=\"$PREFIX/bin:\$PATH\"" ;; esac
+
+if [ "$UPDATE" = 1 ]; then
+  if [ "$NO_SERVICE" = 0 ] && systemctl --user is-enabled gdsync.service >/dev/null 2>&1; then
+    step "Перезапуск службы"
+    "$BIN" service install
+  fi
+  "$BIN" --version
+  exit 0
+fi
+
+step "Настройка"
+if [ -z "$CLIENT_FILE" ] && [ ! -f "$CONF/client.json" ]; then
+  say "Для входа нужны ключи Google (OAuth-клиент типа «Desktop app», JSON-файл из Google Cloud Console)."
+  say "Если файл уже скачан, укажите путь. Если нет, оставьте пустым: ключи можно загрузить позже в веб-интерфейсе."
+  ask "Путь к JSON-файлу ключей" ""
+  CLIENT_FILE="${REPLY/#\~/$HOME}"
+  if [ -n "$CLIENT_FILE" ] && [ ! -r "$CLIENT_FILE" ]; then say "Файл не найден, пропускаю."; CLIENT_FILE=""; fi
+fi
+if [ -n "$CLIENT_FILE" ]; then "$BIN" login --client-file "$CLIENT_FILE" --no-login && say "Ключи сохранены."; fi
+
+if [ -z "$MODE" ]; then
+  say "Куда ставим: pc (обычный компьютер, вы работаете за ним) или server (сервер без экрана, синхронизация должна идти всегда)."
+  ask "pc или server" "pc"; MODE="$REPLY"
+  case "$MODE" in pc|server) ;; *) say "Не понял ответ, ставлю pc."; MODE=pc ;; esac
+fi
+say "Режим: $MODE"
+
+if [ -z "$ROOT" ]; then ask "Папка для синхронизируемых каталогов" "$HOME/GoogleDrive"; ROOT="${REPLY/#\~/$HOME}"; fi
+"$BIN" root set "$ROOT" >/dev/null && say "Корень: $ROOT"
+
+if [ -z "$CONFLICT" ]; then
+  say "При конфликте (файл изменён и здесь, и в облаке) побеждает: cloud (облако) или local (этот компьютер)."
+  say "Проигравшая копия всегда сохраняется в ~/.local/share/gdsync/conflicts/."
+  ask "Кто побеждает (cloud/local)" "cloud"; CONFLICT="$REPLY"
+  case "$CONFLICT" in cloud|local) ;; *) say "Не понял ответ, ставлю cloud."; CONFLICT=cloud ;; esac
+fi
+"$BIN" config set conflict "$CONFLICT" >/dev/null && say "Конфликты: побеждает $CONFLICT"
+
+if [ "$MODE" = server ]; then
+  say "Интерфейс слушает только 127.0.0.1. Со своих устройств его открывают через Tailscale:  tailscale serve --bg 8484"
+  if [ -z "$UIHOST" ]; then ask "Имя сервера в Tailscale (например host.tailnet.ts.net), пусто = пропустить" ""; UIHOST="$REPLY"; fi
+  if [ -n "$UIHOST" ]; then "$BIN" config set ui-hosts "$UIHOST" >/dev/null && say "Интерфейс разрешён для имени $UIHOST"; fi
+fi
+
+if [ "$NO_SERVICE" = 0 ]; then
+  step "Служба systemd"
+  "$BIN" service install
+  if command -v loginctl >/dev/null && [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]; then
+    say "Служба работает, пока вы вошли в систему. Чтобы синхронизация шла и без входа (например, на сервере), нужен linger."
+    if yesno "Включить linger (loginctl enable-linger)?" "$([ "$MODE" = server ] && echo y || echo n)"; then loginctl enable-linger "$USER" && say "Linger включён."; fi
+  fi
+fi
+
+step "Готово"
+"$BIN" --version
+if [ "$NO_SERVICE" = 0 ]; then
+  sleep 2
+  say "Веб-интерфейс:  $("$BIN" ui --print 2>/dev/null || echo 'gdsync ui')"
+  say "(Ссылка с токеном для входа; потом достаточно команды 'gdsync ui'.)"
+fi
+say ""
+say "Дальше: войдите в Google (в веб-интерфейсе, экран «Подключение Google», или командой 'gdsync login'),"
+say "затем выберите папки (экран «Папки» или 'gdsync add ...')."
+say "Обновление: 'gdsync self-update'. Удаление: './install.sh --uninstall'."

@@ -117,6 +117,23 @@ enum Cmd {
         /// Desktop OAuth client file from Google Cloud Console (copied to the config dir)
         #[arg(long)]
         client_file: Option<PathBuf>,
+        /// Only save --client-file, do not sign in now (used by the installer)
+        #[arg(long, requires = "client_file")]
+        no_login: bool,
+    },
+    /// Update gdsync from its git clone and restart the service
+    #[command(
+        name = "self-update",
+        long_about = "Update from the clone this copy was installed from (the path is saved by install.sh in \
+                      ~/.config/gdsync/source-dir): `git pull --ff-only`, rebuild, install and restart the service. \
+                      Sign-in, links and settings are kept. With --check nothing is changed: it only says whether \
+                      the clone is behind its remote.",
+        after_long_help = "Examples:\n  gdsync self-update --check\n  gdsync self-update"
+    )]
+    SelfUpdate {
+        /// Only check whether an update is available
+        #[arg(long)]
+        check: bool,
     },
     /// Forget the saved sign-in (links and files stay)
     #[command(long_about = "Remove ~/.config/gdsync/token.json. Links, settings and local files are kept; \
@@ -561,12 +578,17 @@ fn run(cli: Cli) -> Result<u8, String> {
             Ok(0)
         }
         Cmd::Service { action } => service(action).map(|_| 0),
-        Cmd::Login { client_file } => {
+        Cmd::SelfUpdate { check } => self_update(check).map(|_| 0),
+        Cmd::Login { client_file, no_login } => {
             let conn = db()?;
             if let Some(f) = client_file {
                 let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
                 auth::load_client(&text)?;
                 write_private(&config::client_path()?, text.as_bytes())?;
+                if no_login {
+                    println!("OAuth client saved to {}", config::client_path()?.display());
+                    return Ok(0);
+                }
             }
             let cp = config::client_path()?;
             let text = std::fs::read_to_string(&cp).map_err(|_| {
@@ -1015,6 +1037,45 @@ fn status(conn: &Connection, json: bool) -> Result<(), String> {
         }
         None => println!("last pass: never"),
     }
+    Ok(())
+}
+
+fn self_update(check: bool) -> Result<(), String> {
+    let marker = config::dir()?.join("source-dir");
+    let dir = PathBuf::from(
+        std::fs::read_to_string(&marker)
+            .map_err(|_| format!("{} not found: this copy was not installed with install.sh from a clone", marker.display()))?
+            .trim(),
+    );
+    if !dir.join("install.sh").is_file() {
+        return Err(format!("{} has no install.sh any more; run install.sh from your clone again", dir.display()));
+    }
+    let git = |args: &[&str]| -> Result<String, String> {
+        let o = std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().map_err(|e| format!("git: {e}"))?;
+        if o.status.success() {
+            Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        } else {
+            Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim()))
+        }
+    };
+    git(&["fetch", "--quiet"])?;
+    let behind: u32 = git(&["rev-list", "--count", "HEAD..@{u}"])
+        .map_err(|_| format!("{} has no upstream branch (no GitHub remote yet): set one with `git push -u origin master`", dir.display()))?
+        .parse().map_err(|_| "cannot count new commits".to_string())?;
+    if behind == 0 {
+        println!("already up to date ({})", git(&["rev-parse", "--short", "HEAD"])?);
+        return Ok(());
+    }
+    println!("{behind} new commit(s) available");
+    if check {
+        return Ok(());
+    }
+    git(&["pull", "--ff-only", "--quiet"])?;
+    let st = std::process::Command::new(dir.join("install.sh")).arg("--update").status().map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Err("install.sh --update failed".into());
+    }
+    println!("updated to {}", git(&["rev-parse", "--short", "HEAD"])?);
     Ok(())
 }
 
