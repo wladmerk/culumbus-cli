@@ -113,6 +113,10 @@ enum ConfigCmd {
 }
 
 fn main() -> ExitCode {
+    // `gdsync status | head`: закрытый конвейер не должен давать панику (Rust по умолчанию игнорирует SIGPIPE)
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => ExitCode::from(code),
@@ -254,6 +258,7 @@ fn report_from_json(v: &Value) -> Report {
         errors: strs("errors"),
         conflicts: v["conflicts"].as_u64().unwrap_or(0) as usize,
         unsupported: v["unsupported"].as_u64().unwrap_or(0) as usize,
+        hot: v["hot"].as_u64().unwrap_or(0) as usize,
         conflict_dir: v["conflict_dir"].as_str().map(String::from),
         guard: v["guard"].as_str().map(String::from),
         error: v["error"].as_str().map(String::from),
@@ -505,10 +510,13 @@ fn status(conn: &Connection, json: bool) -> Result<(), String> {
     println!("account : {}", if signed_in { "signed in" } else { "not signed in (run `gdsync login`)" });
     match &live {
         Some(d) => println!(
-            "daemon  : running (pid {}, {}, up {} min, {} passes)",
-            d["pid"], d["state"].as_str().unwrap_or("?"), d["uptime_s"].as_u64().unwrap_or(0) / 60, d["passes"]
+            "daemon  : running (pid {}, {}, up {} min, {} passes, watching {} folders)",
+            d["pid"], d["state"].as_str().unwrap_or("?"), d["uptime_s"].as_u64().unwrap_or(0) / 60, d["passes"], d["watching"]
         ),
         None => println!("daemon  : not running (`gdsync daemon`, or `gdsync service install`)"),
+    }
+    if let Some(f) = live.as_ref().and_then(|d| d["watch_failed"].as_array()).filter(|a| !a.is_empty()) {
+        println!("  no live watching (polling only): {}", f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "));
     }
     println!("links   : {}", links.len());
     println!("settings: conflict={}, poll-interval={}s", config::get(conn, "conflict")?, config::get(conn, "poll-interval")?);

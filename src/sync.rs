@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Файл, изменённый на диске позже, чем N нс назад, ещё пишут: загрузку откладываем.
-const LOCAL_QUIET_NS: i64 = 5_000_000_000;
+const LOCAL_QUIET_NS: i64 = 2_000_000_000;
 /// Защита от массовых удалений: больше этого числа, либо больше 20% базы (при числе больше `GUARD_MIN`).
 const GUARD_MAX: usize = 100;
 const GUARD_MIN: usize = 5;
@@ -49,6 +49,8 @@ pub struct Report {
     pub conflicts: usize,
     /// Google Drawings, Forms, ярлыки и т. п.: в стадии 1 пропускаются.
     pub unsupported: usize,
+    /// Файлов на диске, загрузку которых отложили: их ещё пишут. Демон повторит проход вскоре.
+    pub hot: usize,
     pub conflict_dir: Option<String>,
     /// Сработала защита: проход связи не выполнен.
     pub guard: Option<String>,
@@ -62,7 +64,7 @@ impl Report {
             "link": self.link, "counts": self.counts, "lines": self.lines, "moves": self.moves,
             "applied": self.applied, "recorded": self.recorded, "deleted": self.deleted,
             "skipped": self.skipped, "errors": self.errors, "conflicts": self.conflicts,
-            "unsupported": self.unsupported, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
+            "unsupported": self.unsupported, "hot": self.hot, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
         })
     }
 
@@ -312,6 +314,9 @@ pub fn run_link(
             Action::Conflict(_) => conflict::steps(o.policy, local.contains_key(p), cloud.contains_key(p)),
         };
         let st = if quiet || hot { vec![] } else { st };
+        if hot {
+            rep.hot += 1;
+        }
         if st.is_empty() {
             skipped.push(if quiet {
                 format!("{p}: {a:?} (document still changing, next pass)")

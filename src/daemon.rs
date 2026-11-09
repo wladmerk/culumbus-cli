@@ -6,6 +6,7 @@
 use crate::{
     config, state,
     sync::{self, CycleOpts, Report},
+    watch::Watch,
 };
 use serde_json::{json, Value};
 use std::{
@@ -44,6 +45,8 @@ pub fn is_running() -> bool {
 }
 
 enum Msg {
+    /// Событие inotify в папке связи.
+    DiskEvent,
     Sync(CycleOpts, Sender<Value>),
     Status(Sender<Value>),
     Reload(Sender<Value>),
@@ -92,6 +95,8 @@ struct Status {
     state: &'static str,
     last: Option<Value>,
     failures: u32,
+    watching: usize,
+    watch_failed: Vec<String>,
 }
 
 fn passed(result: &Result<Vec<Report>, String>) -> Value {
@@ -101,17 +106,20 @@ fn passed(result: &Result<Vec<Report>, String>) -> Value {
     }
 }
 
-/// Запускает проход, обновляет состояние и журнал.
-fn run_cycle(conn: &mut rusqlite::Connection, st: &mut Status, c: &CycleOpts) -> Value {
+/// Запускает проход, обновляет состояние и журнал. Второй результат: нужен ли быстрый повтор
+/// (файл на диске ещё пишут, загрузку отложили).
+fn run_cycle(conn: &mut rusqlite::Connection, st: &mut Status, c: &CycleOpts) -> (Value, bool) {
     let result = sync::cycle(conn, c);
     if !c.dry_run {
         sync::record_pass(conn, &result);
     }
     st.passes += 1;
+    let mut retry = false;
     match &result {
         Ok(reports) => {
             st.failures = 0;
             st.state = "idle";
+            retry = reports.iter().any(|r| r.hot > 0);
             for r in reports.iter().filter(|r| !r.ok() || r.moves > 0 || r.recorded > 0 || r.deleted > 0 || r.conflicts > 0 || !r.skipped.is_empty()) {
                 log(&r.summary());
                 for e in r.skipped.iter().take(5) {
@@ -130,7 +138,7 @@ fn run_cycle(conn: &mut rusqlite::Connection, st: &mut Status, c: &CycleOpts) ->
     }
     let v = passed(&result);
     st.last = Some(json!({"time": now(), "result": v}));
-    v
+    (v, retry)
 }
 
 fn status_json(conn: &rusqlite::Connection, st: &Status) -> Value {
@@ -143,6 +151,8 @@ fn status_json(conn: &rusqlite::Connection, st: &Status) -> Value {
         "passes": st.passes,
         "poll_interval": config::get(conn, "poll-interval").ok(),
         "links": config::links(conn).map(|l| l.len()).unwrap_or(0),
+        "watching": st.watching,
+        "watch_failed": st.watch_failed,
         "last_pass": st.last,
     })
 }
@@ -159,7 +169,17 @@ fn bind() -> Result<UnixListener, String> {
     Ok(l)
 }
 
+/// Тишина после последнего события на диске, после которой запускается проход.
+const DEBOUNCE: Duration = Duration::from_millis(500);
+/// Но не позже этого от первого события, если события не прекращаются.
+const MAX_BATCH: Duration = Duration::from_secs(5);
+/// Повтор прохода, если загрузку файла отложили из-за того, что его ещё пишут.
+const RETRY_HOT: Duration = Duration::from_millis(2500);
+
 /// Главный цикл демона. Возвращается после команды stop.
+///
+/// Проход запускается: по таймеру `poll-interval` (облако), после события на диске (inotify, с задержкой
+/// `DEBOUNCE`), по команде CLI и повтором, если файл ещё пишут. Проходы идут строго по очереди в этом потоке.
 pub fn run() -> Result<(), String> {
     let listener = bind()?;
     let sock = config::socket_path()?;
@@ -172,36 +192,91 @@ pub fn run() -> Result<(), String> {
             std::thread::spawn(move || serve(s, t));
         }
     });
+    let txw = tx.clone();
+    let mut watch = match Watch::new(move || {
+        let _ = txw.send(Msg::DiskEvent);
+    }) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            log(&format!("inotify is unavailable ({e}); polling only"));
+            None
+        }
+    };
     log(&format!("daemon started (pid {}), socket {}", std::process::id(), sock.display()));
-    let mut st = Status { started: Instant::now(), passes: 0, state: "starting", last: None, failures: 0 };
-    let mut first = true;
+    let mut st = Status {
+        started: Instant::now(),
+        passes: 0,
+        state: "starting",
+        last: None,
+        failures: 0,
+        watching: 0,
+        watch_failed: vec![],
+    };
+    let mut next_poll = Instant::now(); // первый проход сразу
+    let mut dirty: Option<(Instant, Instant)> = None; // (первое, последнее) событие на диске
+    let mut retry_at: Option<Instant> = None;
     loop {
-        // после сбоя пауза растёт вдвое (до 16 раз), чтобы не долбить сеть
-        let base = config::get(&conn, "poll-interval").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(30);
-        let wait = if first { Duration::ZERO } else { Duration::from_secs(base * (1u64 << st.failures.min(4))) };
-        first = false;
-        match rx.recv_timeout(wait) {
-            Err(RecvTimeoutError::Timeout) => {
-                run_cycle(&mut conn, &mut st, &CycleOpts::default());
+        if let Some(w) = watch.as_mut() {
+            let dirs: Vec<String> = config::links(&conn).unwrap_or_default().into_iter().map(|l| l.local_dir).collect();
+            for m in w.sync_dirs(&dirs) {
+                log(&m);
             }
+            st.watching = w.count();
+            st.watch_failed = w.failed.clone();
+        }
+        let deadline = [
+            Some(next_poll),
+            dirty.map(|(first, last)| (last + DEBOUNCE).min(first + MAX_BATCH)),
+            retry_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(next_poll);
+        let mut ran = false;
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                let t = Instant::now();
+                let due = t >= next_poll
+                    || dirty.map_or(false, |(first, last)| t >= (last + DEBOUNCE).min(first + MAX_BATCH))
+                    || retry_at.map_or(false, |r| t >= r);
+                if due {
+                    let (_, retry) = run_cycle(&mut conn, &mut st, &CycleOpts::default());
+                    ran = true;
+                    retry_at = retry.then(|| Instant::now() + RETRY_HOT);
+                }
+            }
+            Ok(Msg::DiskEvent) => {
+                let t = Instant::now();
+                dirty = Some(dirty.map_or((t, t), |(first, _)| (first, t)));
+            }
             Ok(Msg::Sync(c, reply)) => {
-                let v = run_cycle(&mut conn, &mut st, &c);
+                let (v, retry) = run_cycle(&mut conn, &mut st, &c);
+                ran = true;
+                retry_at = retry.then(|| Instant::now() + RETRY_HOT);
                 let _ = reply.send(v);
             }
             Ok(Msg::Status(reply)) => {
                 let _ = reply.send(status_json(&conn, &st));
-                // запрос статуса не должен сдвигать расписание: следующий проход через полный интервал
             }
             Ok(Msg::Reload(reply)) => {
                 // связи и настройки читаются из базы на каждом проходе: достаточно запустить проход сейчас
-                let v = run_cycle(&mut conn, &mut st, &CycleOpts::default());
+                let (v, retry) = run_cycle(&mut conn, &mut st, &CycleOpts::default());
+                ran = true;
+                retry_at = retry.then(|| Instant::now() + RETRY_HOT);
                 let _ = reply.send(v);
             }
             Ok(Msg::Stop(reply)) => {
                 let _ = reply.send(json!({"ok": true}));
                 break;
             }
+        }
+        if ran {
+            dirty = None;
+            // после сбоя пауза растёт вдвое (до 16 раз), чтобы не долбить сеть
+            let base = config::get(&conn, "poll-interval").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(30);
+            next_poll = Instant::now() + Duration::from_secs(base * (1u64 << st.failures.min(4)));
         }
     }
     let _ = std::fs::remove_file(&sock);
