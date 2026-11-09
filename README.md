@@ -9,18 +9,20 @@
 
 ## Установка
 
-Нужны `git`, Rust (`cargo`), компилятор C и systemd.
+Нужны `git`, `github-cli` (пока репозиторий приватный) и systemd. Готовая программа скачивается из Releases, Rust и компилятор не нужны.
 
 ```bash
 # Arch Linux
-sudo pacman -S --needed git rust base-devel github-cli
-# Fedora:  sudo dnf install git cargo gcc      Debian/Ubuntu:  sudo apt install git cargo build-essential
+sudo pacman -S --needed git github-cli
+# Fedora:  sudo dnf install git gh      Debian/Ubuntu:  sudo apt install git gh
 
 gh auth login                      # репозиторий приватный: войти в GitHub (HTTPS, через браузер)
 gh repo clone wladmerk/gdsync
 cd gdsync
 ./install.sh
 ```
+
+Сборка из исходников (если нужной версии нет в Releases или нужна своя): `./install.sh --build`; тогда нужны `rust` (cargo) и компилятор C (`base-devel` / `gcc` / `build-essential`).
 
 Установщик задаёт вопросы (режим pc/server, ключи Google, папка, политика конфликтов), собирает программу, ставит службу systemd и печатает адрес интерфейса. Без вопросов: `./install.sh --yes --mode server --ui-host имя.tailnet.ts.net`.
 
@@ -37,8 +39,12 @@ gdsync ui          # открыть интерфейс: Подключение G
 ## Обновление и удаление
 
 ```bash
-gdsync self-update           # git pull + пересборка + перезапуск службы
+gdsync self-update           # git pull + новая версия (из Releases или сборка) + перезапуск службы
 ./install.sh --uninstall     # убрать службу и программу (настройки остаются; --purge удалит и их)
 ```
 
 Подробности: `gdsync --help`, `docs/CLI-SPEC.md`.
+
+## Выпуск новой версии (для разработчика)
+
+Поднять `version` в `Cargo.toml`, закоммитить, затем `git tag vX.Y.Z && git push origin master vX.Y.Z`. GitHub Actions соберёт `gdsync` (x86_64 Linux, Ubuntu 22.04) и опубликует его в Releases.

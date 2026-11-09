@@ -10,7 +10,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${HOME}/.local"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/gdsync"
-YES=0 UPDATE=0 UNINSTALL=0 PURGE=0 NO_SERVICE=0 RUST=0
+YES=0 UPDATE=0 UNINSTALL=0 PURGE=0 NO_SERVICE=0 RUST=0 FORCE_BUILD=0
 CLIENT_FILE="" ROOT="" CONFLICT="" MODE="" UIHOST=""
 
 say()  { printf '%s\n' "$*"; }
@@ -31,6 +31,7 @@ usage() {
   --ui-host ИМЯ       имя, под которым интерфейс открывают по сети (например host.tailnet.ts.net для 'tailscale serve')
   --prefix КАТАЛОГ    куда ставить программу: КАТАЛОГ/bin/gdsync (по умолчанию ~/.local)
   --no-service        не создавать службу systemd
+  --build             не скачивать готовую программу, а собрать из исходников (нужны Rust и компилятор C)
   --install-rust      если нет Rust, поставить его через rustup (скачивает скрипт с rustup.rs)
   --update            пересобрать и перезапустить службу, ничего не спрашивая
   --uninstall         убрать службу и программу (настройки и вход остаются)
@@ -47,6 +48,7 @@ while [ $# -gt 0 ]; do
     --purge) PURGE=1 ;;
     --no-service) NO_SERVICE=1 ;;
     --install-rust) RUST=1 ;;
+    --build) FORCE_BUILD=1 ;;
     --client-file) CLIENT_FILE="${2:?нужен путь к файлу}"; shift ;;
     --mode) MODE="${2:?нужно pc или server}"; shift ;;
     --ui-host) UIHOST="${2:?нужно имя}"; shift ;;
@@ -97,27 +99,66 @@ if [ -n "$MODE" ]; then case "$MODE" in pc|server) ;; *) die "--mode: pc или 
 if [ -n "$CONFLICT" ]; then case "$CONFLICT" in cloud|local) ;; *) die "--conflict: cloud или local" ;; esac; fi
 if [ -n "$CLIENT_FILE" ]; then [ -r "$CLIENT_FILE" ] || die "не читается файл ключей: $CLIENT_FILE"; fi
 
-step "Проверка инструментов"
-export PATH="$HOME/.cargo/bin:$PATH"
-if ! command -v cargo >/dev/null; then
-  say "Не найден Rust (cargo)."
-  if [ "$RUST" = 1 ] || yesno "Поставить Rust через rustup (скрипт с https://sh.rustup.rs, в ~/.cargo)?" n; then
-    command -v curl >/dev/null || die "для rustup нужен curl"
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-    export PATH="$HOME/.cargo/bin:$PATH"
+# Готовая программа: скачать выпуск с GitHub (быстро, без Rust). Нет выпуска или --build: собрать из исходников.
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$SRC/Cargo.toml" | head -1)"
+SLUG="$(git -C "$SRC" remote get-url origin 2>/dev/null | sed -E 's#^(git@github.com:|https://github.com/)##; s#\.git$##')"
+SLUG="${SLUG:-wladmerk/gdsync}"
+ASSET="gdsync-v$VERSION-x86_64-linux.tar.gz"
+NEWBIN=""
+
+download() {
+  [ "$(uname -m)" = x86_64 ] || return 1
+  local tmp; tmp="$(mktemp -d)"
+  if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
+    gh release download "v$VERSION" -R "$SLUG" -p "$ASSET" -p "$ASSET.sha256" -D "$tmp" >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
+  elif command -v curl >/dev/null; then
+    local base="https://github.com/$SLUG/releases/download/v$VERSION"
+    curl -fsSL -o "$tmp/$ASSET" "$base/$ASSET" && curl -fsSL -o "$tmp/$ASSET.sha256" "$base/$ASSET.sha256" || { rm -rf "$tmp"; return 1; }
   else
-    die "поставьте Rust (https://rustup.rs или пакет cargo из вашего дистрибутива) и запустите установщик снова"
+    rm -rf "$tmp"; return 1
+  fi
+  (cd "$tmp" && sha256sum -c "$ASSET.sha256" >/dev/null 2>&1) || { say "Контрольная сумма не совпала, выпуск не используется."; rm -rf "$tmp"; return 1; }
+  tar xzf "$tmp/$ASSET" -C "$tmp"
+  NEWBIN="$tmp/${ASSET%.tar.gz}/gdsync"
+  [ -x "$NEWBIN" ] || return 1
+}
+
+build() {
+  step "Проверка инструментов"
+  export PATH="$HOME/.cargo/bin:$PATH"
+  if ! command -v cargo >/dev/null; then
+    say "Не найден Rust (cargo)."
+    if [ "$RUST" = 1 ] || yesno "Поставить Rust через rustup (скрипт с https://sh.rustup.rs, в ~/.cargo)?" n; then
+      command -v curl >/dev/null || die "для rustup нужен curl"
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+      export PATH="$HOME/.cargo/bin:$PATH"
+    else
+      die "поставьте Rust (https://rustup.rs или пакет cargo из вашего дистрибутива) и запустите установщик снова"
+    fi
+  fi
+  command -v cc >/dev/null || die "нужен компилятор C (Fedora: sudo dnf install gcc; Debian/Ubuntu: sudo apt install build-essential; Arch: sudo pacman -S base-devel)"
+  say "cargo: $(cargo --version)"
+  step "Сборка (первый раз несколько минут)"
+  (cd "$SRC" && cargo build --release)
+  NEWBIN="$SRC/target/release/gdsync"
+}
+
+if [ "$FORCE_BUILD" = 1 ]; then
+  build
+else
+  step "Загрузка готовой программы v$VERSION"
+  if download; then
+    say "Скачано: $ASSET"
+  else
+    say "Готового выпуска v$VERSION нет (или нет доступа к GitHub): собираю из исходников."
+    say "Для скачивания нужен вход в GitHub: 'gh auth login' (репозиторий приватный)."
+    build
   fi
 fi
-command -v cc >/dev/null || die "нужен компилятор C (Fedora: sudo dnf install gcc; Debian/Ubuntu: sudo apt install build-essential; Arch: sudo pacman -S base-devel)"
-say "cargo: $(cargo --version)"
-
-step "Сборка (первый раз несколько минут)"
-(cd "$SRC" && cargo build --release)
 
 step "Установка программы"
 mkdir -p "$PREFIX/bin"
-install -m 755 "$SRC/target/release/gdsync" "$BIN"
+install -m 755 "$NEWBIN" "$BIN"
 mkdir -p "$CONF"
 printf '%s\n' "$SRC" > "$CONF/source-dir"
 say "Поставлено: $BIN"
