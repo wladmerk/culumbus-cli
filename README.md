@@ -1,0 +1,43 @@
+# gdsync
+
+Двусторонняя синхронизация папок Google Drive с локальными папками (демон + командная строка + веб-интерфейс). Замена Insync для Linux, написана на Rust.
+
+- Google Docs/Sheets/Slides лежат на диске как .docx/.xlsx/.pptx и загружаются обратно в тот же документ.
+- Переименования и перемещения, исключённые подпапки, правила игнора (gitignore), журнал, пауза.
+- Конфликты: побеждает облако или этот компьютер (настройка), проигравшая копия сохраняется.
+- Веб-интерфейс встроен в демон (`gdsync ui`), доступ только локально или через Tailscale.
+
+## Установка
+
+Нужны `git`, Rust (`cargo`), компилятор C и systemd.
+
+```bash
+# Arch Linux
+sudo pacman -S --needed git rust base-devel
+# Fedora:  sudo dnf install git cargo gcc      Debian/Ubuntu:  sudo apt install git cargo build-essential
+
+git clone git@github.com:wladmerk/gdsync.git
+cd gdsync
+./install.sh
+```
+
+Установщик задаёт вопросы (режим pc/server, ключи Google, папка, политика конфликтов), собирает программу, ставит службу systemd и печатает адрес интерфейса. Без вопросов: `./install.sh --yes --mode server --ui-host имя.tailnet.ts.net`.
+
+## Вход в Google
+
+Нужен OAuth-клиент типа «Desktop app» из Google Cloud Console (подсказка в интерфейсе, экран «Подключение Google»). Ключи и вход у каждого компьютера свои и в репозиторий не попадают.
+
+```bash
+gdsync ui          # открыть интерфейс: Подключение Google, затем Папки
+```
+
+Или в терминале: `gdsync login --client-file client_secret.json`, затем `gdsync add "Папка на Drive" --to ~/Папка`.
+
+## Обновление и удаление
+
+```bash
+gdsync self-update           # git pull + пересборка + перезапуск службы
+./install.sh --uninstall     # убрать службу и программу (настройки остаются; --purge удалит и их)
+```
+
+Подробности: `gdsync --help`, `docs/CLI-SPEC.md`.
