@@ -561,7 +561,8 @@ fn service(action: ServiceCmd) -> Result<(), String> {
             );
             std::fs::write(&unit, text).map_err(|e| format!("{}: {e}", unit.display()))?;
             ctl(&["daemon-reload"])?;
-            ctl(&["enable", "--now", "gdsync.service"])?;
+            ctl(&["enable", "gdsync.service"])?;
+            ctl(&["restart", "gdsync.service"])?; // уже работающая служба должна подхватить новый бинарник
             println!("installed and started: {} (logs: journalctl --user -u gdsync)", unit.display());
         }
         ServiceCmd::Uninstall => {

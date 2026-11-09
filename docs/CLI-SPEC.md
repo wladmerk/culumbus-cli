@@ -125,5 +125,5 @@ gdsync config get|set <ключ> [значение]
 
 ## 12. Служба systemd (2026-11-09)
 `gdsync service install` проверена: пишет `~/.config/systemd/user/gdsync.service` (`ExecStart=<путь к gdsync> daemon`, `Restart=on-failure`, `RestartSec=10`), делает `daemon-reload` и `enable --now`. Журнал: `journalctl --user -u gdsync`. Проверено: служба включена и активна; `kill -9` по процессу: systemd поднял демон заново через 10 с, устаревший файл сокета не помешал; правка файла при работающей службе загружена за 7 с, удаление ушло в облако.
-- Юнит указывает на тот бинарник, из которого запущена установка (сейчас `target/debug/gdsync`): пересборка заменяет его, перезапустить службу `systemctl --user restart gdsync`. Для постоянной работы лучше собрать `--release`, положить бинарник в постоянное место (например `~/.local/bin`) и переустановить службу оттуда.
+- Юнит указывает на тот бинарник, из которого запущена установка. Сейчас это release-сборка `~/.local/bin/gdsync` (`cargo build --release`, затем `install -m 755 target/release/gdsync ~/.local/bin/gdsync`). Обновление: собрать, скопировать и выполнить `gdsync service install` (она перезапускает службу).
 - Служба пользователя работает, пока есть сеанс пользователя. Чтобы синхронизация шла и без входа в систему: `loginctl enable-linger $USER`.
