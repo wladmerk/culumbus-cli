@@ -7,6 +7,7 @@ pub mod daemon;
 pub mod db;
 pub mod drive;
 pub mod engine;
+pub mod events;
 pub mod push;
 pub mod rules;
 pub mod scan;

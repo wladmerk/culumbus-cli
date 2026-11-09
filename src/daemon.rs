@@ -1,13 +1,16 @@
 //! Демон и связь с ним. Протокол: Unix-сокет, один запрос и один ответ, по одной строке JSON.
-//! Запросы: {"cmd":"status"} | {"cmd":"sync","path":?,"dry_run":?,"allow_deletes":?} | {"cmd":"reload"} | {"cmd":"stop"}.
-//! Все проходы выполняются в одном потоке по очереди: запрос `sync` ждёт своей очереди и получает итог прохода.
+//! Запросы: {"cmd":"status"} | {"cmd":"pause"} | {"cmd":"resume"} | {"cmd":"sync","path":?,"dry_run":?,"allow_deletes":?}
+//! | {"cmd":"reload"} | {"cmd":"stop"}.
+//! `status`, `pause` и `resume` отвечает поток соединения сам, мгновенно, даже когда идёт долгий проход.
+//! Остальное идёт в главный поток: проходы выполняются в нём строго по очереди, `sync` ждёт своей очереди
+//! и получает итог прохода.
 //! ponytail: SIGTERM убивает процесс как есть (запись безопасна: временные файлы, база после действий);
 //! устаревший файл сокета после этого убирается при следующем запуске.
 use crate::{
     config,
     rules::{Filter, Rules},
     state,
-    sync::{self, CycleOpts, Report},
+    sync::{self, CycleOpts, Live, Report},
     watch::Watch,
 };
 use serde_json::{json, Value};
@@ -16,7 +19,7 @@ use std::{
     os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}},
     sync::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
-        Arc, RwLock,
+        Arc, Mutex, MutexGuard, RwLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -50,17 +53,84 @@ pub fn is_running() -> bool {
 }
 
 enum Msg {
-    /// Событие inotify в папке связи.
+    /// Событие inotify в папке связи или просьба проверить «сейчас» (после `resume`).
     DiskEvent,
     Sync(CycleOpts, Sender<Value>),
-    Status(Sender<Value>),
     Reload(Sender<Value>),
     Stop(Sender<Value>),
 }
 
+/// Что видно снаружи; обновляет главный поток, читают потоки соединений.
+struct Status {
+    started: Instant,
+    passes: u64,
+    state: &'static str,
+    last: Option<Value>,
+    failures: u32,
+    watching: usize,
+    watch_failed: Vec<String>,
+    poll_interval: u64,
+    links: usize,
+    /// Когда ожидается следующий проход по таймеру (секунды с начала эпохи).
+    next_poll_epoch: u64,
+}
+
+type Shared = Arc<Mutex<Status>>;
+
+fn lock(s: &Shared) -> MutexGuard<'_, Status> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn status_json(st: &Status, live: &Live) -> Value {
+    json!({
+        "ok": true,
+        "running": true,
+        "pid": std::process::id(),
+        "state": if live.is_paused() { "paused" } else { st.state },
+        "paused": live.is_paused(),
+        "uptime_s": st.started.elapsed().as_secs(),
+        "passes": st.passes,
+        "poll_interval": st.poll_interval,
+        "next_poll_in_s": st.next_poll_epoch.saturating_sub(now()),
+        "links": st.links,
+        "watching": st.watching,
+        "watch_failed": st.watch_failed,
+        "progress": live.snapshot(),
+        "last_pass": st.last,
+    })
+}
+
+fn persist_paused(paused: bool) {
+    if let Ok(p) = config::db_path() {
+        if let Ok(c) = state::open_db(&p.to_string_lossy()) {
+            let _ = config::set_paused(&c, paused);
+        }
+    }
+}
+
+/// Команды, на которые поток соединения отвечает сам, не дожидаясь главного потока.
+fn direct(cmd: &str, shared: &Shared, live: &Live, tx: &Sender<Msg>) -> Option<Value> {
+    match cmd {
+        "status" => Some(status_json(&lock(shared), live)),
+        "pause" => {
+            live.set_paused(true);
+            persist_paused(true);
+            log("paused");
+            Some(json!({"ok": true, "paused": true}))
+        }
+        "resume" => {
+            live.set_paused(false);
+            persist_paused(false);
+            log("resumed");
+            let _ = tx.send(Msg::DiskEvent); // проверить сразу, не дожидаясь таймера
+            Some(json!({"ok": true, "paused": false}))
+        }
+        _ => None,
+    }
+}
+
 fn parse(req: &Value, reply: Sender<Value>) -> Result<Msg, String> {
     Ok(match req["cmd"].as_str().ok_or("no cmd")? {
-        "status" => Msg::Status(reply),
         "reload" => Msg::Reload(reply),
         "stop" => Msg::Stop(reply),
         "sync" => Msg::Sync(
@@ -75,33 +145,32 @@ fn parse(req: &Value, reply: Sender<Value>) -> Result<Msg, String> {
     })
 }
 
-fn serve(stream: UnixStream, tx: Sender<Msg>) {
+fn serve(stream: UnixStream, tx: Sender<Msg>, shared: Shared, live: Arc<Live>) {
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line).is_err() {
         return;
     }
-    let (rtx, rrx) = mpsc::channel();
-    let answer = match serde_json::from_str::<Value>(&line).map_err(|e| e.to_string()).and_then(|r| parse(&r, rtx)) {
-        Ok(m) => {
-            if tx.send(m).is_err() {
-                json!({"ok": false, "error": "daemon is stopping"})
-            } else {
-                rrx.recv_timeout(Duration::from_secs(3600)).unwrap_or_else(|_| json!({"ok": false, "error": "timeout"}))
-            }
-        }
+    let req = serde_json::from_str::<Value>(&line).map_err(|e| e.to_string());
+    let answer = match req {
         Err(e) => json!({"ok": false, "error": e}),
+        Ok(r) => match r["cmd"].as_str().and_then(|c| direct(c, &shared, &live, &tx)) {
+            Some(v) => v,
+            None => {
+                let (rtx, rrx) = mpsc::channel();
+                match parse(&r, rtx) {
+                    Err(e) => json!({"ok": false, "error": e}),
+                    Ok(m) => {
+                        if tx.send(m).is_err() {
+                            json!({"ok": false, "error": "daemon is stopping"})
+                        } else {
+                            rrx.recv_timeout(Duration::from_secs(3600)).unwrap_or_else(|_| json!({"ok": false, "error": "timeout"}))
+                        }
+                    }
+                }
+            }
+        },
     };
     let _ = (&stream).write_all(format!("{answer}\n").as_bytes());
-}
-
-struct Status {
-    started: Instant,
-    passes: u64,
-    state: &'static str,
-    last: Option<Value>,
-    failures: u32,
-    watching: usize,
-    watch_failed: Vec<String>,
 }
 
 fn passed(result: &Result<Vec<Report>, String>) -> Value {
@@ -113,17 +182,22 @@ fn passed(result: &Result<Vec<Report>, String>) -> Value {
 
 /// Запускает проход, обновляет состояние и журнал. Второй результат: нужен ли быстрый повтор
 /// (файл на диске ещё пишут, загрузку отложили).
-fn run_cycle(conn: &mut rusqlite::Connection, st: &mut Status, c: &CycleOpts) -> (Value, bool) {
-    let result = sync::cycle(conn, c);
+fn run_cycle(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live, c: &CycleOpts) -> (Value, bool) {
+    if c.dry_run {
+        // пробный проход ничего не меняет: не считается проходом, не трогает состояние демона и расписание
+        let result = sync::cycle(conn, c, live);
+        return (passed(&result), false);
+    }
+    lock(shared).state = "syncing";
+    let result = sync::cycle(conn, c, live);
     if !c.dry_run {
         sync::record_pass(conn, &result);
     }
-    st.passes += 1;
     let mut retry = false;
+    let mut state_now = "idle";
+    let mut failed = false;
     match &result {
         Ok(reports) => {
-            st.failures = 0;
-            st.state = "idle";
             retry = reports.iter().any(|r| r.hot > 0);
             for r in reports.iter().filter(|r| !r.ok() || r.moves > 0 || r.recorded > 0 || r.deleted > 0 || r.conflicts > 0 || !r.skipped.is_empty()) {
                 log(&r.summary());
@@ -136,30 +210,18 @@ fn run_cycle(conn: &mut rusqlite::Connection, st: &mut Status, c: &CycleOpts) ->
             }
         }
         Err(e) => {
-            st.failures += 1;
-            st.state = if e.contains("invalid_grant") { "needs_reauth" } else { "error" };
-            log(&format!("pass failed ({}): {e}", st.state));
+            failed = true;
+            state_now = if e.contains("invalid_grant") { "needs_reauth" } else { "error" };
+            log(&format!("pass failed ({state_now}): {e}"));
         }
     }
     let v = passed(&result);
+    let mut st = lock(shared);
+    st.passes += 1;
+    st.failures = if failed { st.failures + 1 } else { 0 };
+    st.state = state_now;
     st.last = Some(json!({"time": now(), "result": v}));
     (v, retry)
-}
-
-fn status_json(conn: &rusqlite::Connection, st: &Status) -> Value {
-    json!({
-        "ok": true,
-        "running": true,
-        "pid": std::process::id(),
-        "state": st.state,
-        "uptime_s": st.started.elapsed().as_secs(),
-        "passes": st.passes,
-        "poll_interval": config::get(conn, "poll-interval").ok(),
-        "links": config::links(conn).map(|l| l.len()).unwrap_or(0),
-        "watching": st.watching,
-        "watch_failed": st.watch_failed,
-        "last_pass": st.last,
-    })
 }
 
 /// Занять сокет: если по нему уже отвечают, демон работает; устаревший файл убирается.
@@ -204,18 +266,34 @@ const RETRY_HOT: Duration = Duration::from_millis(2500);
 ///
 /// Проход запускается: по таймеру `poll-interval` (облако), после события на диске (inotify, с задержкой
 /// `DEBOUNCE`), по команде CLI и повтором, если файл ещё пишут. Проходы идут строго по очереди в этом потоке.
+/// На паузе автоматические проходы не запускаются, идущий проход останавливается между действиями.
 pub fn run() -> Result<(), String> {
     let listener = bind()?;
     let sock = config::socket_path()?;
     let mut conn = state::open_db(&config::db_path()?.to_string_lossy())?;
+    let live = Arc::new(Live::new(config::is_paused(&conn)));
+    let shared: Shared = Arc::new(Mutex::new(Status {
+        started: Instant::now(),
+        passes: 0,
+        state: "starting",
+        last: None,
+        failures: 0,
+        watching: 0,
+        watch_failed: vec![],
+        poll_interval: 30,
+        links: 0,
+        next_poll_epoch: now(),
+    }));
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = mpsc::channel();
-    let tx2 = tx.clone();
-    std::thread::spawn(move || {
-        for s in listener.incoming().flatten() {
-            let t = tx2.clone();
-            std::thread::spawn(move || serve(s, t));
-        }
-    });
+    {
+        let (tx2, shared2, live2) = (tx.clone(), shared.clone(), live.clone());
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                let (t, sh, lv) = (tx2.clone(), shared2.clone(), live2.clone());
+                std::thread::spawn(move || serve(s, t, sh, lv));
+            }
+        });
+    }
     let txw = tx.clone();
     let filter = Arc::new(RwLock::new(Filter::default()));
     let mut filter_fp = String::new();
@@ -231,28 +309,31 @@ pub fn run() -> Result<(), String> {
             None
         }
     };
-    log(&format!("daemon started (pid {}), socket {}", std::process::id(), sock.display()));
-    let mut st = Status {
-        started: Instant::now(),
-        passes: 0,
-        state: "starting",
-        last: None,
-        failures: 0,
-        watching: 0,
-        watch_failed: vec![],
-    };
+    log(&format!(
+        "daemon started (pid {}), socket {}{}",
+        std::process::id(),
+        sock.display(),
+        if live.is_paused() { ", PAUSED" } else { "" }
+    ));
     let mut next_poll = Instant::now(); // первый проход сразу
     let mut dirty: Option<(Instant, Instant)> = None; // (первое, последнее) событие на диске
     let mut retry_at: Option<Instant> = None;
     loop {
         refresh_filter(&conn, &filter, &mut filter_fp);
-        if let Some(w) = watch.as_mut() {
-            let dirs: Vec<String> = config::links(&conn).unwrap_or_default().into_iter().map(|l| l.local_dir).collect();
-            for m in w.sync_dirs(&dirs) {
-                log(&m);
+        {
+            let mut st = lock(&shared);
+            st.poll_interval = config::get(&conn, "poll-interval").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
+            st.links = config::links(&conn).map(|l| l.len()).unwrap_or(0);
+            if let Some(w) = watch.as_mut() {
+                drop(st);
+                let dirs: Vec<String> = config::links(&conn).unwrap_or_default().into_iter().map(|l| l.local_dir).collect();
+                for m in w.sync_dirs(&dirs) {
+                    log(&m);
+                }
+                let mut st = lock(&shared);
+                st.watching = w.count();
+                st.watch_failed = w.failed.clone();
             }
-            st.watching = w.count();
-            st.watch_failed = w.failed.clone();
         }
         let deadline = [
             Some(next_poll),
@@ -272,30 +353,45 @@ pub fn run() -> Result<(), String> {
                     || dirty.map_or(false, |(first, last)| t >= (last + DEBOUNCE).min(first + MAX_BATCH))
                     || retry_at.map_or(false, |r| t >= r);
                 if due {
-                    let (_, retry) = run_cycle(&mut conn, &mut st, &CycleOpts::default());
+                    if live.is_paused() {
+                        lock(&shared).state = "paused";
+                        retry_at = None;
+                    } else {
+                        let (_, retry) = run_cycle(&mut conn, &shared, &live, &CycleOpts::default());
+                        retry_at = retry.then(|| Instant::now() + RETRY_HOT);
+                    }
                     ran = true;
-                    retry_at = retry.then(|| Instant::now() + RETRY_HOT);
                 }
             }
             Ok(Msg::DiskEvent) => {
-                let t = Instant::now();
-                dirty = Some(dirty.map_or((t, t), |(first, _)| (first, t)));
+                if !live.is_paused() {
+                    let t = Instant::now();
+                    dirty = Some(dirty.map_or((t, t), |(first, _)| (first, t)));
+                }
             }
             Ok(Msg::Sync(c, reply)) => {
-                let (v, retry) = run_cycle(&mut conn, &mut st, &c);
-                ran = true;
-                retry_at = retry.then(|| Instant::now() + RETRY_HOT);
-                let _ = reply.send(v);
-            }
-            Ok(Msg::Status(reply)) => {
-                let _ = reply.send(status_json(&conn, &st));
+                if live.is_paused() && !c.dry_run {
+                    let _ = reply.send(json!({"ok": false, "error": "synchronization is paused: run `gdsync resume`"}));
+                } else {
+                    let (v, retry) = run_cycle(&mut conn, &shared, &live, &c);
+                    if !c.dry_run {
+                        // настоящий проход разобрал и накопившиеся события; пробный расписание не трогает
+                        ran = true;
+                        retry_at = retry.then(|| Instant::now() + RETRY_HOT);
+                    }
+                    let _ = reply.send(v);
+                }
             }
             Ok(Msg::Reload(reply)) => {
-                // связи и настройки читаются из базы на каждом проходе: достаточно запустить проход сейчас
-                let (v, retry) = run_cycle(&mut conn, &mut st, &CycleOpts::default());
-                ran = true;
-                retry_at = retry.then(|| Instant::now() + RETRY_HOT);
-                let _ = reply.send(v);
+                if live.is_paused() {
+                    let _ = reply.send(json!({"ok": false, "error": "synchronization is paused"}));
+                } else {
+                    // связи и настройки читаются из базы на каждом проходе: достаточно запустить проход сейчас
+                    let (v, retry) = run_cycle(&mut conn, &shared, &live, &CycleOpts::default());
+                    ran = true;
+                    retry_at = retry.then(|| Instant::now() + RETRY_HOT);
+                    let _ = reply.send(v);
+                }
             }
             Ok(Msg::Stop(reply)) => {
                 let _ = reply.send(json!({"ok": true}));
@@ -305,8 +401,13 @@ pub fn run() -> Result<(), String> {
         if ran {
             dirty = None;
             // после сбоя пауза растёт вдвое (до 16 раз), чтобы не долбить сеть
-            let base = config::get(&conn, "poll-interval").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(30);
-            next_poll = Instant::now() + Duration::from_secs(base * (1u64 << st.failures.min(4)));
+            let (base, failures) = {
+                let st = lock(&shared);
+                (st.poll_interval, st.failures)
+            };
+            let wait = Duration::from_secs(base * (1u64 << failures.min(4)));
+            next_poll = Instant::now() + wait;
+            lock(&shared).next_poll_epoch = now() + wait.as_secs();
         }
     }
     let _ = std::fs::remove_file(&sock);
@@ -328,11 +429,14 @@ mod tests {
     #[test]
     fn parse_requests() {
         let (tx, _rx) = mpsc::channel();
-        assert!(matches!(parse(&json!({"cmd": "status"}), tx.clone()), Ok(Msg::Status(_))));
         match parse(&json!({"cmd": "sync", "path": "a/b", "dry_run": true}), tx.clone()) {
             Ok(Msg::Sync(c, _)) => assert_eq!((c.only.as_deref(), c.dry_run, c.allow_deletes), (Some("a/b"), true, false)),
             _ => panic!("sync"),
         }
+        assert!(matches!(parse(&json!({"cmd": "reload"}), tx.clone()), Ok(Msg::Reload(_))));
+        assert!(matches!(parse(&json!({"cmd": "stop"}), tx.clone()), Ok(Msg::Stop(_))));
+        // status, pause, resume отвечает поток соединения, до главного потока они не доходят
+        assert!(parse(&json!({"cmd": "status"}), tx.clone()).is_err());
         assert!(parse(&json!({"cmd": "dance"}), tx.clone()).is_err());
         assert!(parse(&json!({}), tx).is_err());
     }
@@ -352,10 +456,26 @@ mod tests {
         }
         let t = Duration::from_secs(10);
         let s = request(&json!({"cmd": "status"}), t).unwrap();
-        assert_eq!((s["running"].as_bool(), s["links"].as_u64()), (Some(true), Some(0)));
+        assert_eq!((s["running"].as_bool(), s["links"].as_u64(), s["paused"].as_bool()), (Some(true), Some(0), Some(false)));
+        assert_eq!(s["progress"]["active"], false);
         // без связей проход не ходит в сеть и возвращает пустой итог
         let r = request(&json!({"cmd": "sync"}), t).unwrap();
         assert_eq!((r["ok"].as_bool(), r["reports"].as_array().map(|a| a.len())), (Some(true), Some(0)));
+        // пауза: мгновенно, видна в статусе, переживает перезапуск (флаг в базе), настоящий sync отклоняется
+        let p = request(&json!({"cmd": "pause"}), t).unwrap();
+        assert_eq!(p["paused"], true);
+        let s = request(&json!({"cmd": "status"}), t).unwrap();
+        assert_eq!((s["paused"].as_bool(), s["state"].as_str()), (Some(true), Some("paused")));
+        let c = state::open_db(&config::db_path().unwrap().to_string_lossy()).unwrap();
+        assert!(config::is_paused(&c));
+        let r = request(&json!({"cmd": "sync"}), t).unwrap();
+        assert_eq!(r["ok"], false);
+        assert!(r["error"].as_str().unwrap().contains("paused"));
+        assert_eq!(request(&json!({"cmd": "sync", "dry_run": true}), t).unwrap()["ok"], true, "план можно и на паузе");
+        let r = request(&json!({"cmd": "resume"}), t).unwrap();
+        assert_eq!(r["paused"], false);
+        assert!(!config::is_paused(&c));
+        assert_eq!(request(&json!({"cmd": "status"}), t).unwrap()["paused"], false);
         // второй демон не стартует
         assert!(run().unwrap_err().contains("already running"));
         assert_eq!(request(&json!({"cmd": "dance"}), t).unwrap()["ok"], false);

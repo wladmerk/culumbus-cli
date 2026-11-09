@@ -1,7 +1,7 @@
 //! gdsync: двусторонняя синхронизация папок Google Drive (демон + CLI). Описание: docs/CLI-SPEC.md.
 use clap::{Parser, Subcommand};
 use gdsync::{
-    auth, cache, config, daemon, drive, state,
+    auth, cache, config, daemon, drive, events, state,
     sync::{self, CycleOpts, Report},
     tree,
 };
@@ -25,7 +25,7 @@ QUICK START
   gdsync exclude \"1.Project/Archive\"             leave a subfolder out of a link
   gdsync ignore add \"*.log\"                       never sync files matching a pattern
   gdsync service install                          start the daemon at login (or run `gdsync daemon`)
-  gdsync status                                   check on it
+  gdsync status                                   check on it (also: gdsync log, gdsync pause / resume)
 
 HOW IT WORKS
   A link is one Drive folder plus one local folder, kept identical in both directions.
@@ -198,6 +198,37 @@ enum Cmd {
         after_long_help = "Example:\n  gdsync include \"4.Archive/2015\""
     )]
     Include { drive_path: String },
+    /// Show what was synced recently (the activity log)
+    #[command(
+        long_about = "Show the most recent events: what was downloaded, uploaded, trashed, renamed, which conflicts were \
+                      settled (and where the losing copy was saved), what was adopted without a transfer, and errors. \
+                      Newest first. The log keeps the last 5000 events; many similar events of one pass are folded into one.",
+        after_long_help = "Examples:\n  gdsync log\n  gdsync log --limit 100 --kind download\n  gdsync log --problems          warnings and errors only\n  gdsync log --link \"2.Thema\" --json"
+    )]
+    Log {
+        /// How many events
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+        /// Only this link (Drive path)
+        #[arg(long)]
+        link: Option<String>,
+        /// Only this kind: download, upload, trash_cloud, trash_local, rename, conflict, conflict_copy, adopt, guard, error
+        #[arg(long)]
+        kind: Option<String>,
+        /// Only warnings and errors
+        #[arg(long)]
+        problems: bool,
+    },
+    /// Pause synchronization (the daemon keeps running)
+    #[command(
+        long_about = "Stop all automatic synchronization: no passes, nothing is uploaded, downloaded or deleted. A pass that \
+                      is running stops between two actions (what is done stays done). The pause survives a restart of \
+                      the daemon. While paused, `gdsync sync` refuses (`--dry-run` still works). Undo with `gdsync resume`."
+    )]
+    Pause,
+    /// Resume synchronization after a pause
+    #[command(long_about = "Clear the pause and check everything right away.")]
+    Resume,
     /// Ignore rules: files that must never be synced
     #[command(
         long_about = "Files matching an ignore rule are left out of the sync on both sides: not uploaded, not downloaded, \
@@ -417,6 +448,9 @@ fn print_reports(reports: &[Report], json: bool, dry: bool) -> u8 {
 
 /// Проход: через демона, если он работает (проходы идут по очереди), иначе в этом процессе.
 fn do_sync(conn: &mut Connection, only: Option<String>, dry_run: bool, allow_deletes: bool, json: bool) -> Result<u8, String> {
+    if !dry_run && config::is_paused(conn) {
+        return Err("synchronization is paused: run `gdsync resume` (a dry run still works)".into());
+    }
     let reports = if daemon::is_running() {
         let r = daemon::request(
             &json!({"cmd": "sync", "path": only, "dry_run": dry_run, "allow_deletes": allow_deletes}),
@@ -430,7 +464,7 @@ fn do_sync(conn: &mut Connection, only: Option<String>, dry_run: bool, allow_del
             .map(|a| a.iter().map(report_from_json).collect())
             .unwrap_or_default()
     } else {
-        let res = sync::cycle(conn, &CycleOpts { only, dry_run, allow_deletes });
+        let res = sync::cycle(conn, &CycleOpts { only, dry_run, allow_deletes }, &sync::Live::default());
         if !dry_run {
             sync::record_pass(conn, &res);
         }
@@ -467,8 +501,40 @@ fn report_from_json(v: &Value) -> Report {
     }
 }
 
+fn set_pause(paused: bool, json: bool) -> Result<u8, String> {
+    let conn = db()?;
+    if daemon::is_running() {
+        let r = daemon::request(&json!({"cmd": if paused { "pause" } else { "resume" }}), Duration::from_secs(30))?;
+        if r["ok"].as_bool() != Some(true) {
+            return Err(r["error"].as_str().unwrap_or("failed").to_string());
+        }
+    } else {
+        config::set_paused(&conn, paused)?; // демон прочтёт флаг при запуске
+    }
+    out(
+        json,
+        || if paused { "paused: nothing syncs until `gdsync resume`".to_string() } else { "resumed".to_string() },
+        || json!({"paused": paused}),
+    );
+    Ok(0)
+}
+
+/// Дата и время по местному часовому поясу.
+fn fmt_local(ts: i64) -> String {
+    // SAFETY: localtime_r пишет только в переданный tm; нулевой tm допустим как начальное значение.
+    unsafe {
+        let t: libc::time_t = ts as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+    }
+}
+
 fn run(cli: Cli) -> Result<u8, String> {
     let json = cli.json;
+    if matches!(cli.cmd, Cmd::Pause | Cmd::Resume) {
+        return set_pause(matches!(cli.cmd, Cmd::Pause), json);
+    }
     match cli.cmd {
         Cmd::Daemon => daemon::run().map(|_| 0),
         Cmd::Stop => {
@@ -629,6 +695,28 @@ fn run(cli: Cli) -> Result<u8, String> {
                 println!("included {}/{rel}; syncing it now...", link.drive_path);
             }
             do_sync(&mut conn, Some(link.drive_path), false, false, json)
+        }
+        Cmd::Pause | Cmd::Resume => unreachable!("handled below"),
+        Cmd::Log { limit, link, kind, problems } => {
+            let conn = db()?;
+            let link = link.map(|l| config::normalize_drive_path(&l)).transpose()?;
+            let rows = events::list(&conn, &events::Filter { link, kind, problems, before_id: None }, limit)?;
+            if json {
+                println!("{}", json!({"events": rows.iter().map(|(id, e)| e.to_json(*id)).collect::<Vec<_>>()}));
+            } else if rows.is_empty() {
+                println!("no events yet");
+            } else {
+                for (_, e) in &rows {
+                    let mark = match e.level.as_str() {
+                        "error" => "!!",
+                        "warn" => " !",
+                        _ => "  ",
+                    };
+                    let place = if e.path.is_empty() { e.link.clone() } else { format!("{}/{}", e.link, e.path) };
+                    println!("{} {mark} {:<13} {place}{}", fmt_local(e.ts), e.kind, if e.detail.is_empty() { String::new() } else { format!("  ({})", e.detail) });
+                }
+            }
+            Ok(0)
         }
         Cmd::Ignore { action } => {
             let conn = db()?;
@@ -845,12 +933,30 @@ fn status(conn: &Connection, json: bool) -> Result<(), String> {
         return Ok(());
     }
     println!("account : {}", if signed_in { "signed in" } else { "not signed in (run `gdsync login`)" });
+    let paused_flag = config::is_paused(conn);
     match &live {
         Some(d) => println!(
             "daemon  : running (pid {}, {}, up {} min, {} passes, watching {} folders)",
             d["pid"], d["state"].as_str().unwrap_or("?"), d["uptime_s"].as_u64().unwrap_or(0) / 60, d["passes"], d["watching"]
         ),
         None => println!("daemon  : not running (`gdsync daemon`, or `gdsync service install`)"),
+    }
+    if let Some(d) = &live {
+        let p = &d["progress"];
+        if p["active"] == true {
+            let cur = p["current"].as_str().unwrap_or("");
+            println!(
+                "  now     : {} {} {}",
+                p["phase"].as_str().unwrap_or(""),
+                p["link"].as_str().unwrap_or(""),
+                if p["total"].as_u64().unwrap_or(0) > 0 { format!("{}/{} {cur}", p["done"], p["total"]) } else { cur.to_string() }
+            );
+        } else if let Some(s) = d["next_poll_in_s"].as_u64() {
+            println!("  next    : check of Drive in {s} s");
+        }
+    }
+    if paused_flag {
+        println!("  PAUSED  : nothing syncs until `gdsync resume`{}", if live.is_none() { " (applies when the daemon starts)" } else { "" });
     }
     if let Some(f) = live.as_ref().and_then(|d| d["watch_failed"].as_array()).filter(|a| !a.is_empty()) {
         println!("  no live watching (polling only): {}", f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "));

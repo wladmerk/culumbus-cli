@@ -183,6 +183,17 @@ pub fn overlaps(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
 }
 
+// ---- пауза ----
+
+/// Синхронизация приостановлена (переживает перезапуск демона).
+pub fn is_paused(conn: &Connection) -> bool {
+    get_raw(conn, "paused").ok().flatten().as_deref() == Some("1")
+}
+
+pub fn set_paused(conn: &Connection, paused: bool) -> Result<(), String> {
+    put_raw(conn, "paused", if paused { "1" } else { "0" })
+}
+
 // ---- игнор-правила ----
 
 /// Правила пользователя в порядке добавления (порядок важен: позднее правило сильнее, как в gitignore).

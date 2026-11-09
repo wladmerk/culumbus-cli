@@ -8,6 +8,7 @@ use crate::{
     conflict::{self, Policy, Step},
     db, drive,
     engine::{Action, Kind},
+    events::{self, Ev},
     push, scan, state, tree,
 };
 use rusqlite::Connection;
@@ -15,6 +16,10 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -25,6 +30,80 @@ const GUARD_MAX: usize = 100;
 const GUARD_MIN: usize = 5;
 /// Сколько действий плана выводить построчно.
 const LINES: usize = 50;
+
+/// Общее состояние, которое видят другие потоки (демон отвечает на `status`, пока идёт проход):
+/// пауза и прогресс текущего прохода.
+#[derive(Default)]
+pub struct Live {
+    paused: AtomicBool,
+    prog: Mutex<Prog>,
+}
+
+#[derive(Default, Clone)]
+struct Prog {
+    active: bool,
+    phase: String,
+    link: String,
+    done: usize,
+    total: usize,
+    current: String,
+    started: u64,
+}
+
+impl Live {
+    pub fn new(paused: bool) -> Live {
+        Live { paused: AtomicBool::new(paused), prog: Mutex::new(Prog::default()) }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn set_paused(&self, v: bool) {
+        self.paused.store(v, Ordering::SeqCst);
+    }
+
+    fn with(&self, f: impl FnOnce(&mut Prog)) {
+        f(&mut self.prog.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    pub fn begin(&self) {
+        self.with(|p| *p = Prog { active: true, started: now(), ..Default::default() });
+    }
+
+    /// Новая стадия: `listing` (список Drive), `scanning`, `applying`.
+    pub fn phase(&self, phase: &str, link: &str) {
+        self.with(|p| {
+            p.phase = phase.into();
+            p.link = link.into();
+            p.done = 0;
+            p.total = 0;
+            p.current.clear();
+        });
+    }
+
+    pub fn total(&self, n: usize) {
+        self.with(|p| p.total = n);
+    }
+
+    pub fn current(&self, path: &str) {
+        self.with(|p| p.current = path.into());
+    }
+
+    pub fn inc(&self) {
+        self.with(|p| p.done += 1);
+    }
+
+    pub fn end(&self) {
+        self.with(|p| *p = Prog::default());
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let p = self.prog.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        json!({"active": p.active, "phase": p.phase, "link": p.link, "done": p.done, "total": p.total,
+               "current": p.current, "started": p.started})
+    }
+}
 
 pub struct Opts {
     pub policy: Policy,
@@ -248,6 +327,39 @@ fn do_move(
     Ok(true)
 }
 
+/// Событие для журнала по успешно выполненному шагу: (вид, подробности).
+fn step_event(s: &Step, dest: &Path) -> Option<(&'static str, String)> {
+    let size = || match std::fs::metadata(dest) {
+        Ok(m) if m.is_dir() => "folder".to_string(),
+        Ok(m) => human_size(m.len()),
+        Err(_) => String::new(),
+    };
+    Some(match s {
+        Step::Download => ("download", size()),
+        Step::Upload => ("upload", size()),
+        Step::TrashCloud => ("trash_cloud", "moved to the Drive trash".into()),
+        Step::TrashLocal => ("trash_local", "moved to the system trash".into()),
+        Step::SaveCloud | Step::SaveLocal => ("conflict_copy", "copy of the losing side saved".into()),
+        Step::RenameLocal => ("conflict_copy", "local file renamed aside".into()),
+        Step::Forget => return None,
+    })
+}
+
+/// 1234567 -> "1.2 MB".
+pub fn human_size(n: u64) -> String {
+    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let (mut v, mut i) = (n as f64, 0);
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
+}
+
 /// Сработала бы защита от массовых удалений при `dels` удалений и базе из `base_len` узлов?
 pub fn guard_trips(dels: usize, base_len: usize) -> bool {
     dels > GUARD_MAX || (dels > GUARD_MIN && dels * 5 > base_len)
@@ -261,8 +373,12 @@ pub fn run_link(
     items: &[drive::Item],
     root: &str,
     o: &Opts,
+    live: &Live,
 ) -> Result<Report, String> {
     let mut rep = Report { link: link.drive_path.clone(), applied: o.apply, ..Default::default() };
+    let t_now = now() as i64;
+    let mut evs: Vec<Ev> = vec![];
+    live.phase("scanning", &link.drive_path);
     let (sub, local_dir) = (link.drive_path.as_str(), link.local_dir.as_str());
     let mode = o.doc_mode.as_str();
     // нет папки на диске (отключённый диск, удалили вручную): всё выглядело бы удалением, не продолжаем
@@ -325,6 +441,13 @@ pub fn run_link(
         // ошибка прерывает проход: откат к «удалить + создать» после сбоя сети мог бы выбросить документ в корзину
         if do_move(access, conn, m, &mut base, &mut cloud, &mut local, &sub_id, local_dir, mode, o.apply)? {
             rep.moves += 1;
+            if o.apply {
+                let how = match m.side {
+                    state::MoveSide::Local => "renamed on disk, replayed in the cloud",
+                    state::MoveSide::Cloud => "renamed in the cloud, replayed on disk",
+                };
+                evs.push(Ev::new(t_now, &rep.link, "rename", &m.to, &format!("{} -> {} ({how})", m.from, m.to), "ok"));
+            }
         } else {
             rep.lines.push("  not movable here, left to the plan".into());
         }
@@ -420,6 +543,10 @@ pub fn run_link(
             base.len()
         ));
         rep.skipped = skipped;
+        if o.apply {
+            evs.push(Ev::new(t_now, &rep.link, "guard", "", rep.guard.as_deref().unwrap_or(""), "warn"));
+            events::add_many(conn, &events::compact(evs, 30))?;
+        }
         return Ok(rep);
     }
     if !o.apply {
@@ -434,6 +561,8 @@ pub fn run_link(
     deletes.sort_by(|a, b| b.0.cmp(&a.0));
     let jobs: Vec<_> = rest.into_iter().chain(deletes).collect();
 
+    live.phase("applying", &link.drive_path);
+    live.total(jobs.len());
     let stamp = now();
     let cdir = config::data_dir()?.join("conflicts").join(format!("conflict-{stamp}"));
     let mut touched: Vec<String> = vec![];
@@ -444,11 +573,24 @@ pub fn run_link(
     let mut sig: HashMap<String, scan::Local> = HashMap::new();
     let mut errs: Vec<String> = vec![];
     for (p, a, steps) in &jobs {
+        // пауза действует сразу: остаток откладывается на следующий проход, сделанное записывается как обычно
+        if live.is_paused() {
+            skipped.push(format!("paused: {} action(s) left for the next pass", jobs.len() - live.snapshot()["done"].as_u64().unwrap_or(0) as usize));
+            break;
+        }
+        live.current(p);
         let dest = Path::new(local_dir).join(p);
         if a.starts_with("Conflict") && !steps.is_empty() {
             rep.conflicts += 1;
+            let winner = match o.policy {
+                Policy::KeepLocal => "this computer wins",
+                Policy::KeepBoth => "both kept",
+                _ => "the cloud wins",
+            };
+            evs.push(Ev::new(t_now, &rep.link, "conflict", p, &format!("{a}: {winner}; the losing copy is saved first"), "warn"));
         }
         for s in steps {
+            let sk0 = skipped.len();
             let r: Result<(), String> = (|| {
                 match s {
                     Step::Download => {
@@ -550,11 +692,23 @@ pub fn run_link(
                 }
                 Ok(())
             })();
-            if let Err(e) = r {
-                errs.push(format!("{p}: {s:?}: {e}"));
-                break; // после сбоя сохранения копии разрушающие шаги не выполняем
+            match r {
+                Ok(()) => {
+                    // шаг, который сам себя пропустил (папка не пуста и т. п.), событием не считаем
+                    if skipped.len() == sk0 {
+                        if let Some((kind, detail)) = step_event(s, &dest) {
+                            evs.push(Ev::new(t_now, &rep.link, kind, p, &detail, "ok"));
+                        }
+                    }
+                }
+                Err(e) => {
+                    evs.push(Ev::new(t_now, &rep.link, "error", p, &format!("{s:?}: {e}"), "error"));
+                    errs.push(format!("{p}: {s:?}: {e}"));
+                    break; // после сбоя сохранения копии разрушающие шаги не выполняем
+                }
             }
         }
+        live.inc();
     }
 
     if !gone.is_empty() {
@@ -601,6 +755,14 @@ pub fn run_link(
     if cdir.exists() {
         rep.conflict_dir = Some(cdir.display().to_string());
     }
+    if adopt.len() > 20 {
+        evs.push(Ev::new(t_now, &rep.link, "adopt", "", &format!("{} files already identical on both sides: nothing transferred", adopt.len()), "ok"));
+    } else {
+        for p in &adopt {
+            evs.push(Ev::new(t_now, &rep.link, "adopt", p, "identical on both sides: nothing transferred", "ok"));
+        }
+    }
+    events::add_many(conn, &events::compact(evs, 30))?;
     Ok(rep)
 }
 
@@ -627,7 +789,14 @@ pub fn opts_from_settings(conn: &Connection, c: &CycleOpts) -> Result<Opts, Stri
 
 /// Один проход по всем связям (или по одной). Без связей в сеть не ходит. Ошибка одной связи не мешает остальным:
 /// она попадает в `Report.error`. Общая ошибка (вход, листинг Диска) возвращается как `Err`.
-pub fn cycle(conn: &mut Connection, c: &CycleOpts) -> Result<Vec<Report>, String> {
+pub fn cycle(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Report>, String> {
+    live.begin();
+    let r = cycle_inner(conn, c, live);
+    live.end();
+    r
+}
+
+fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Report>, String> {
     let mut links = config::links(conn)?;
     if let Some(only) = &c.only {
         let only = config::normalize_drive_path(only)?;
@@ -640,22 +809,34 @@ pub fn cycle(conn: &mut Connection, c: &CycleOpts) -> Result<Vec<Report>, String
         return Ok(vec![]);
     }
     let o = opts_from_settings(conn, c)?;
+    live.phase("listing", "");
     let access = config::access_token()?;
     let root = tree::root_id(&access)?;
     let force_full = std::env::var_os("GDSYNC_FULL").is_some();
     let (items, _how) = cache::refresh(conn, &access, 1, force_full)?;
     let mut out = vec![];
     for l in &links {
-        out.push(match run_link(&access, conn, l, &items, &root, &o) {
+        if live.is_paused() && !c.dry_run {
+            break;
+        }
+        out.push(match run_link(&access, conn, l, &items, &root, &o, live) {
             Ok(r) => r,
-            Err(e) => Report { link: l.drive_path.clone(), error: Some(e), ..Default::default() },
+            Err(e) => {
+                if o.apply {
+                    events::log_problem(conn, &l.drive_path, &e);
+                }
+                Report { link: l.drive_path.clone(), error: Some(e), ..Default::default() }
+            }
         });
     }
     Ok(out)
 }
 
 /// Запоминает итог прохода в настройках: `gdsync status` показывает его и без демона.
-pub fn record_pass(conn: &Connection, result: &Result<Vec<Report>, String>) {
+pub fn record_pass(conn: &mut Connection, result: &Result<Vec<Report>, String>) {
+    if let Err(e) = result {
+        events::log_problem(conn, "", e);
+    }
     let v = match result {
         Ok(r) => json!({ "time": now(), "reports": r.iter().map(Report::to_json).collect::<Vec<_>>(), "error": null }),
         Err(e) => json!({ "time": now(), "reports": [], "error": e }),
@@ -677,6 +858,15 @@ mod tests {
         assert!(!guard_trips(6, 30), "ровно 20% можно");
         assert!(guard_trips(101, 10_000), "больше 100 файлов");
         assert!(!guard_trips(100, 10_000));
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(human_size(0), "0 B");
+        assert_eq!(human_size(1023), "1023 B");
+        assert_eq!(human_size(1536), "1.5 KB");
+        assert_eq!(human_size(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(human_size(5 * 1024 * 1024 * 1024), "5.0 GB");
     }
 
     #[test]

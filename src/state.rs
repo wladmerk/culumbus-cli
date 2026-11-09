@@ -38,8 +38,8 @@ pub fn cl_of(i: &Item) -> Cl {
 
 /// Версия схемы: 1 = первая; 2 = fs_items.ino и cl_items.rev_ms (переименования и ревизии документов);
 /// 3 = таблица links и nodes.link_id (несколько связей); 4 = таблица exclusions (исключённые подпапки);
-/// 5 = таблица ignore_rules (игнор-правила).
-const SCHEMA_VERSION: i64 = 5;
+/// 5 = таблица ignore_rules (игнор-правила); 6 = таблица events (журнал событий).
+const SCHEMA_VERSION: i64 = 6;
 
 pub fn open_db(path: &str) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(e)?;
@@ -70,6 +70,14 @@ pub fn open_db(path: &str) -> Result<Connection, String> {
         }
         if v < 5 {
             c.execute_batch("CREATE TABLE ignore_rules(pattern TEXT PRIMARY KEY, added_at INTEGER NOT NULL);").map_err(e)?;
+        }
+        if v < 6 {
+            c.execute_batch(
+                "CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, link TEXT NOT NULL,
+                   kind TEXT NOT NULL, path TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'ok');
+                 CREATE INDEX events_ts ON events(ts);",
+            )
+            .map_err(e)?;
         }
     }
     if v < SCHEMA_VERSION {
