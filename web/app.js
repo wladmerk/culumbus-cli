@@ -260,13 +260,6 @@ async function doSync() {
 function pageStatus() {
   const st = S.st, p = st.progress, t = st.totals, acc = st.account;
   const state = st.state;
-  let sub;
-  if (!acc.signed_in) sub = 'Вход в Google не выполнен.';
-  else if (state === 'needs_reauth') sub = 'Нужно войти в Google заново.';
-  else if (st.paused) sub = 'Синхронизация приостановлена.';
-  else if (p.active) sub = `Идёт синхронизация${p.link ? ': ' + p.link : ''}.`;
-  else if (state === 'error') sub = 'Последняя проверка завершилась ошибкой, программа повторит попытку.';
-  else sub = 'Всё синхронизировано.' + (st.last_pass ? ` Последняя проверка Drive ${ago(st.last_pass.time)}.` : '');
 
   const banners = [];
   if (!acc.signed_in) banners.push(h('div', { class: 'note info', role: 'note' }, h('b', { text: 'Вход в Google не выполнен' }), h('div', null, 'Без входа синхронизация не работает. ', h('a', { href: '#/connect', text: 'Подключить Google' }), '.')));
@@ -294,7 +287,7 @@ function pageStatus() {
 
   const main = h('main', { class: 'main' },
     h('div', { class: 'head' },
-      h('div', null, h('h1', { text: 'Состояние' }), h('div', { class: 'sub', text: sub })),
+      h('div', null, h('h1', { text: 'Состояние' })),
       h('div', { class: 'actions' },
         h('button', { class: 'btn', type: 'button', onclick: () => doPause(st.paused) }, icon(st.paused ? 'play' : 'pause', 18), st.paused ? 'Продолжить' : 'Пауза'),
         h('button', { class: 'btn primary' + (p.active ? ' busy' : ''), type: 'button', disabled: st.paused || p.active || !acc.signed_in, 'aria-busy': p.active ? 'true' : null, onclick: doSync }, icon('sync', 18), 'Синхронизировать сейчас'))),
