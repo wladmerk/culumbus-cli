@@ -614,6 +614,10 @@ function pendingCard() {
             h('button', { class: 'btn sm', type: 'button', onclick: () => resolveConflict(c.drive_path, 'local'), text: 'Оставить этот компьютер' }),
             h('button', { class: 'btn sm', type: 'button', onclick: () => resolveConflict(c.drive_path, 'both'), text: 'Оставить обе' })))));
 }
+async function restoreCopy(c) {
+  if (!window.confirm(`Вернуть эту копию на место?\nТекущий файл не пропадёт: он сам сохранится как новая копия. Вернувшийся файл потом синхронизируется как обычная правка.`)) return;
+  try { await api('POST', '/api/conflicts/restore', { ts: c.ts, side: c.side, path: c.path }); toast('Копия возвращена на место'); J.loaded = false; await loadJournal(false); } catch (e) { toast(e.message, true); }
+}
 async function clearCopies() {
   if (!window.confirm('Сохранённые копии проигравших версий будут перемещены в корзину.\nЭто файлы, которые программа сберегла перед заменой. Продолжить?')) return;
   try { const r = await api('POST', '/api/conflicts/clear'); toast(`Убрано в корзину: ${r.removed}`); J.loaded = false; await loadJournal(false); } catch (e) { toast(e.message, true); }
@@ -645,7 +649,8 @@ function pageJournal() {
     h('span', null, h('b', { text: label }), off ? h('small', { text: 'скоро' }) : null));
   const copies = J.copies.length
     ? J.copies.slice(0, 8).map((c) => h('div', { class: 'copy' }, h('div', { class: 'tile warn', style: 'width:40px;height:40px;border-radius:12px' }, icon('file', 18)),
-        h('div', { class: 'm' }, h('div', { class: 'a', text: c.path }), h('div', { class: 'b', text: `${c.side === 'local' ? 'версия с этого компьютера' : 'версия из облака'} · ${bytes(c.size)} · ${when(c.ts)}` }))))
+        h('div', { class: 'm' }, h('div', { class: 'a', text: c.path }), h('div', { class: 'b', text: `${c.side === 'local' ? 'версия с этого компьютера' : 'версия из облака'} · ${bytes(c.size)} · ${when(c.ts)}` }),
+          c.restorable ? h('button', { class: 'linkbtn', type: 'button', onclick: () => restoreCopy(c), text: 'Восстановить' }) : null)))
     : [h('div', { class: 'muted', style: 'font-size:14px', text: 'Копий пока нет: конфликтов не было.' })];
   const side = h('aside', { class: 'side' }, h('h2', { text: 'Конфликты' }),
     h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Если файл изменён с двух сторон' }),

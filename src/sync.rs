@@ -188,6 +188,27 @@ impl Report {
     }
 }
 
+/// Запоминает, откуда взята сохранённая копия (для «Восстановить»): строка JSON в `origins.jsonl` папки конфликта.
+pub fn record_origin(cdir: &Path, side: &str, rel: &str, local_dir: &str) {
+    record_dest(cdir, side, rel, &Path::new(local_dir).join(rel));
+}
+
+pub fn record_dest(cdir: &Path, side: &str, rel: &str, dest: &Path) {
+    use std::io::Write;
+    let line = json!({"side": side, "path": rel, "dest": dest.to_string_lossy()});
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(cdir.join("origins.jsonl")) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Куда восстанавливать копию `side/rel` из папки конфликта `cdir`.
+pub fn origin_of(cdir: &Path, side: &str, rel: &str) -> Option<String> {
+    let text = std::fs::read_to_string(cdir.join("origins.jsonl")).ok()?;
+    text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).rev().find_map(|v| {
+        (v["side"] == side && v["path"] == rel).then(|| v["dest"].as_str().map(String::from)).flatten()
+    })
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -649,6 +670,7 @@ pub fn run_link(
                     Step::SaveCloud => {
                         let it = cloud.get(p).ok_or("no cloud item")?.clone();
                         fetch(access, &it, &cdir.join("cloud").join(p), mode)?;
+                        record_origin(&cdir, "cloud", p, local_dir);
                     }
                     Step::SaveLocal => {
                         if dest.is_dir() {
@@ -659,6 +681,7 @@ pub fn run_link(
                             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
                         }
                         std::fs::copy(&dest, &to).map_err(|e| e.to_string())?;
+                        record_origin(&cdir, "local", p, local_dir);
                     }
                     Step::RenameLocal => {
                         let to = Path::new(local_dir).join(conflict::conflict_name(p, stamp));

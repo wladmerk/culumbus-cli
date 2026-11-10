@@ -697,7 +697,8 @@ fn conflict_copies(root: &std::path::Path, limit: usize) -> Vec<Value> {
             let mut files = vec![];
             walk(&base, &base, &mut files, limit.saturating_sub(out.len()));
             for (rel, size) in files {
-                out.push(json!({"ts": ts, "side": side, "path": rel, "size": size, "dir": base.to_string_lossy()}));
+                let restorable = crate::sync::origin_of(&s.path(), side, &rel).is_some();
+                out.push(json!({"ts": ts, "side": side, "path": rel, "size": size, "dir": base.to_string_lossy(), "restorable": restorable}));
             }
         }
         if out.len() >= limit {
@@ -722,6 +723,40 @@ fn api_conflict_resolve(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     crate::pending::set_choice(&conn, link_id, &path, choice).map_err(|e| (400, e))?;
     let queued = queue_sync(ctx, None, false)?;
     Ok(json!({"ok": true, "choice": choice, "queued": queued}))
+}
+
+/// Вернуть сохранённую копию на место: текущий файл сам уходит в новую копию (ничего не теряется), проход ставится в очередь.
+fn api_conflict_restore(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let ts = b["ts"].as_i64().ok_or((400, "ts?".to_string()))?;
+    let side = b["side"].as_str().filter(|s| matches!(*s, "local" | "cloud")).ok_or((400, "side must be local or cloud".to_string()))?;
+    let rel = b["path"].as_str().filter(|p| !p.is_empty() && !p.starts_with('/') && !p.split('/').any(|c| c == ".." || c.is_empty())).ok_or((400, "bad path".to_string()))?;
+    let cdir = ctx.data.join("conflicts").join(format!("conflict-{ts}"));
+    let src = cdir.join(side).join(rel);
+    if !src.is_file() {
+        return Err((404, "the copy is gone".into()));
+    }
+    let dest = std::path::PathBuf::from(crate::sync::origin_of(&cdir, side, rel).ok_or((409, "this copy is too old: its place was not recorded; take the file from the conflicts folder by hand".to_string()))?);
+    if dest.is_dir() {
+        return Err((409, format!("{} is a folder", dest.display())));
+    }
+    let mut kept = None;
+    if dest.is_file() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let ndir = ctx.data.join("conflicts").join(format!("conflict-{now}"));
+        let to = ndir.join("local").join(rel);
+        std::fs::create_dir_all(to.parent().unwrap_or(&ndir)).map_err(|e| (500, e.to_string()))?;
+        std::fs::copy(&dest, &to).map_err(|e| (500, e.to_string()))?;
+        crate::sync::record_dest(&ndir, "local", rel, &dest);
+        kept = Some(to.to_string_lossy().into_owned());
+    }
+    if let Some(d) = dest.parent() {
+        std::fs::create_dir_all(d).map_err(|e| (500, e.to_string()))?;
+    }
+    std::fs::copy(&src, &dest).map_err(|e| (500, format!("{}: {e}", dest.display())))?;
+    let _ = std::fs::remove_file(&src);
+    let queued = queue_sync(ctx, None, false).unwrap_or(false);
+    Ok(json!({"ok": true, "restored": dest.to_string_lossy(), "previous_saved": kept, "queued": queued}))
 }
 
 /// Копии проигравших версий уходят в корзину целиком (по папке конфликта); это файлы пользователя.
@@ -905,6 +940,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
         ("GET", "/api/ignore/check") => api_ignore_check(ctx, req),
         ("GET", "/api/conflicts") => api_conflicts(ctx),
         ("POST", "/api/conflicts/clear") => api_conflicts_clear(ctx),
+        ("POST", "/api/conflicts/restore") => api_conflict_restore(ctx, req),
         ("POST", "/api/conflicts/resolve") => api_conflict_resolve(ctx, req),
         ("POST", "/api/log/clear") => api_log_clear(ctx, req),
         ("POST", "/api/report") => api_report(ctx, req),
@@ -1303,6 +1339,26 @@ mod tests {
         assert_eq!((st, v["queued"].as_bool()), (200, Some(true)));
         assert_eq!(crate::pending::choice(&conn, lid, "dir/f.txt").as_deref(), Some("local"));
         assert!(matches!(_rx.try_recv(), Ok(Msg::Sync(..))), "решение запускает проход");
+
+        // восстановление сохранённой копии
+        let cdir = c.data.join("conflicts/conflict-100");
+        let target = d.join("restore/dir/f.txt");
+        std::fs::create_dir_all(cdir.join("cloud/dir")).unwrap();
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(cdir.join("cloud/dir/f.txt"), "old").unwrap();
+        std::fs::write(&target, "current").unwrap();
+        let (_, v) = call(&c, "GET", "/api/conflicts", "");
+        assert_eq!(v["copies"][0]["restorable"], false, "без записи о месте восстановить нельзя");
+        assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"dir/f.txt"}"#).0, 409);
+        crate::sync::record_dest(&cdir, "cloud", "dir/f.txt", &target);
+        assert_eq!(call(&c, "GET", "/api/conflicts", "").1["copies"][0]["restorable"], true);
+        assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"../x"}"#).0, 400);
+        let (st, v) = call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"dir/f.txt"}"#);
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(v["previous_saved"].as_str().unwrap()).unwrap(), "current", "текущий файл сохранён");
+        assert!(!cdir.join("cloud/dir/f.txt").exists());
+        assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"dir/f.txt"}"#).0, 404);
 
         // отчёт о проблеме
         let (st, v) = call(&c, "POST", "/api/report", r#"{"note":"не качается файл","title":"","with_paths":false}"#);
