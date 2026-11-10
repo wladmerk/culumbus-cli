@@ -152,10 +152,13 @@ fn main() {
                             }
                             Err(e) => fail(&format!("неверный адрес {url}: {e}")),
                         }
-                        // окно спрятано, а демон остановлен («Выйти из gdsync» в трее): закрываем и приложение
+                        // демон остановлен («Выйти из gdsync» в трее, `gdsync stop`): закрываем и приложение.
+                        // 8 секунд без ответа подряд, чтобы не уйти из-за быстрого перезапуска службы
+                        let mut silent = 0;
                         loop {
-                            std::thread::sleep(Duration::from_secs(3));
-                            if HIDDEN.load(Ordering::SeqCst) && !reachable(&addr) {
+                            std::thread::sleep(Duration::from_secs(2));
+                            silent = if reachable(&addr) { 0 } else { silent + 1 };
+                            if silent >= 4 {
                                 handle.exit(0);
                                 break;
                             }
