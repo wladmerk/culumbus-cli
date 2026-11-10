@@ -212,7 +212,18 @@ struct GdTray {
     pal: Palette,
 }
 
+/// Окно приложения (AppImage), если оно установлено: оно само записывает свой путь в `window-cmd`.
+fn window_cmd() -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(std::fs::read_to_string(config::dir().ok()?.join("window-cmd")).ok()?.trim());
+    p.is_file().then_some(p)
+}
+
 fn open_ui() {
+    // окно приложения (если есть) лучше браузера; второй запуск только поднимает уже открытое окно
+    if let Some(w) = window_cmd() {
+        let _ = std::process::Command::new(w).env("APPIMAGE_EXTRACT_AND_RUN", "1").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        return;
+    }
     let url = (|| -> Result<String, String> {
         let conn = state::open_db(&config::db_path()?.to_string_lossy())?;
         let port = config::get(&conn, "ui-port")?;

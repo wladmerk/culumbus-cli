@@ -7,10 +7,16 @@ use std::{
     net::{SocketAddr, TcpStream, ToSocketAddrs},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+/// Окно спрятано в трей (закрыто крестиком при включённом значке).
+static HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// Демон, который запустили мы сами: при закрытии окна останавливаем его.
 struct Started(Mutex<Option<Child>>);
@@ -60,7 +66,7 @@ fn ui_url(bin: &PathBuf) -> Result<String, String> {
 }
 
 /// Находит или поднимает демон, возвращает адрес для окна.
-fn connect(started: &Started) -> Result<String, String> {
+fn connect(started: &Started) -> Result<(String, SocketAddr), String> {
     let bin = gdsync_bin();
     let url = ui_url(&bin)?;
     let host = url.trim_start_matches("http://").split('/').next().unwrap_or("").to_string();
@@ -76,12 +82,50 @@ fn connect(started: &Started) -> Result<String, String> {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
-    Ok(url)
+    Ok((url, addr))
+}
+
+/// Крестик прячет окно, только если значок в трее включён: иначе скрытое окно нельзя было бы вернуть.
+fn tray_on() -> bool {
+    Command::new(gdsync_bin()).args(["config", "get", "tray"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "on").unwrap_or(false)
+}
+
+/// Записывает путь к этому приложению: значок в трее открывает окно через него.
+fn remember_self() {
+    let me = std::env::var("APPIMAGE").ok().map(PathBuf::from).or_else(|| std::env::current_exe().ok());
+    let dir = std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config/gdsync"));
+    if let (Some(me), Some(dir)) = (me, dir) {
+        if dir.is_dir() {
+            let _ = std::fs::write(dir.join("window-cmd"), me.to_string_lossy().as_bytes());
+        }
+    }
+}
+
+fn show(win: &tauri::WebviewWindow) {
+    HIDDEN.store(false, Ordering::SeqCst);
+    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = win.set_focus();
 }
 
 fn main() {
     let app = tauri::Builder::default()
+        // второй запуск (например, клик по значку в трее) только показывает уже открытое окно
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                show(&w);
+            }
+        }))
         .manage(Started(Mutex::new(None)))
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" && tray_on() {
+                    api.prevent_close();
+                    HIDDEN.store(true, Ordering::SeqCst);
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![open_external])
         .setup(|app| {
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -90,6 +134,7 @@ fn main() {
                 .min_inner_size(900.0, 600.0)
                 .initialization_script(INIT_JS)
                 .build()?;
+            remember_self();
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let started = handle.state::<Started>();
@@ -98,14 +143,24 @@ fn main() {
                 };
                 match connect(&started) {
                     // переход делает само окно, а не страница: куки интерфейса (SameSite=Strict) тогда не отбрасываются
-                    Ok(url) => match url.parse() {
-                        Ok(u) => {
-                            if let Err(e) = win.navigate(u) {
-                                fail(&format!("не удалось открыть интерфейс: {e}"));
+                    Ok((url, addr)) => {
+                        match url.parse() {
+                            Ok(u) => {
+                                if let Err(e) = win.navigate(u) {
+                                    fail(&format!("не удалось открыть интерфейс: {e}"));
+                                }
+                            }
+                            Err(e) => fail(&format!("неверный адрес {url}: {e}")),
+                        }
+                        // окно спрятано, а демон остановлен («Выйти из gdsync» в трее): закрываем и приложение
+                        loop {
+                            std::thread::sleep(Duration::from_secs(3));
+                            if HIDDEN.load(Ordering::SeqCst) && !reachable(&addr) {
+                                handle.exit(0);
+                                break;
                             }
                         }
-                        Err(e) => fail(&format!("неверный адрес {url}: {e}")),
-                    },
+                    }
                     Err(e) => fail(&e),
                 }
             });
