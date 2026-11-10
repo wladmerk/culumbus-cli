@@ -529,14 +529,25 @@ function pageFolders() {
   return [main, foldersSide()];
 }
 /* перерисовать только содержимое страницы (каркас и меню остаются); для экранов, которые сами хранят состояние */
+/* перерисовка не должна сбрасывать прокрутку: узлы заменяются новыми, их scrollTop обнулился бы */
+function keepScroll(fn) {
+  const sel = ['.main', '.side', '.nav', '.shell'];
+  const saved = sel.map((q) => [q, document.querySelector(q)?.scrollTop || 0]);
+  const wy = window.scrollY;
+  fn();
+  for (const [q, v] of saved) { const el = document.querySelector(q); if (el && v) el.scrollTop = v; }
+  if (wy) window.scrollTo(0, wy);
+}
 function redrawPage(page) {
   if (route() !== page) return;
   const m = document.querySelector('.main');
   if (!m) return;
   const [nm, ns] = PAGES[page]();
-  m.replaceWith(nm);
-  const sd = document.querySelector('.side');
-  if (ns) { if (sd) sd.replaceWith(ns); else nm.after(ns); } else if (sd) sd.remove();
+  keepScroll(() => {
+    m.replaceWith(nm);
+    const sd = document.querySelector('.side');
+    if (ns) { if (sd) sd.replaceWith(ns); else nm.after(ns); } else if (sd) sd.remove();
+  });
 }
 const redrawFolders = () => redrawPage('folders');
 
@@ -865,10 +876,11 @@ function render(force) {
   if (!force && key === S.lastKey) { tickCountdown(); return; }
   S.lastKey = key;
   const [main, side] = PAGES[page]();
+  const samePage = S.drawn === page;
   S.drawn = page;
   const root = shell(page, main, side);
   if (S.offline) root.querySelector('.main')?.prepend(h('div', { class: 'note err', role: 'alert' }, h('b', { text: 'Нет связи с демоном' }), h('div', { text: 'Данные могут быть устаревшими.' })));
-  app.replaceChildren(root);
+  if (samePage) keepScroll(() => app.replaceChildren(root)); else app.replaceChildren(root);
 }
 function tickCountdown() {
   const el = document.getElementById('countdown');
