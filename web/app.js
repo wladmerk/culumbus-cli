@@ -292,15 +292,6 @@ function pageStatus() {
       }), rfRow)
     : h('div', { class: 'empty' }, 'Папки ещё не добавлены. ', h('a', { href: '#/folders', text: 'Добавить папку' }));
 
-  const rowsLog = S.log.slice(0, 6);
-  const cols = 'grid-template-columns: 1.1fr 2.6fr 1fr .9fr';
-  const journal = rowsLog.length
-    ? h('div', { class: 'table' }, h('div', { class: 'in' },
-        h('div', { class: 'tr h', style: cols }, h('div', { text: 'Папка' }), h('div', { text: 'Событие' }), h('div', { text: 'Когда' }), h('div', { text: 'Статус' })),
-        rowsLog.map((e, i) => h('div', { class: 'tr' + (i === rowsLog.length - 1 ? ' last' : ''), style: cols },
-          h('div', { class: 'b', text: linkName(e.link) }), h('div', { text: eventText(e) }), h('div', { class: 'muted', text: when(e.ts) }), levelCell(e.level)))))
-    : h('div', { class: 'empty', text: 'Событий пока нет.' });
-
   const main = h('main', { class: 'main' },
     h('div', { class: 'head' },
       h('div', null, h('h1', { text: 'Состояние' }), h('div', { class: 'sub', text: sub })),
@@ -312,8 +303,7 @@ function pageStatus() {
       h('div', { class: 'stat' }, h('div', { class: 'l', text: 'Папок' }), h('div', { class: 'v', text: nf.format(t.links) })),
       h('div', { class: 'stat' }, h('div', { class: 'l', text: 'Элементов' }), h('div', { class: 'v', text: nf.format(t.items) })),
       h('div', { class: 'stat' }, h('div', { class: 'l', text: 'На диске' }), h('div', { class: 'v', text: bytes(t.size) }))),
-    h('section', { class: 'rows' }, h('div', { class: 'section-head' }, h('h2', { text: 'Папки' }), h('a', { class: 'more', href: '#/folders', text: 'Все папки' })), folders),
-    h('section', { class: 'rows' }, h('div', { class: 'section-head' }, h('h2', { text: 'Последние изменения' }), h('a', { class: 'more', href: '#/journal', text: 'Весь журнал' })), journal));
+    h('section', { class: 'rows' }, h('div', { class: 'section-head' }, h('h2', { text: 'Папки' }), h('a', { class: 'more', href: '#/folders', text: 'Все папки' })), folders));
 
   /* правая панель */
   const dot = state === 'error' || state === 'needs_reauth' ? 'err' : st.paused ? 'idle' : '';
@@ -345,10 +335,6 @@ function pageStatus() {
         h('div', { style: 'min-width:0' }, h('div', { style: 'font-weight:800;overflow-wrap:anywhere', text: p.link || 'Drive' }), h('div', { class: 'muted', text: p.total ? `${nf.format(p.done)} из ${nf.format(p.total)}` : '' }))),
       p.current ? h('div', { class: 'muted', style: 'font-size:13px;overflow-wrap:anywhere', text: p.current }) : null));
   }
-  const feed = S.log.slice(0, 4).map((e) => h('div', { class: 'it' },
-    h('div', { class: 'tile solid' }, icon(EVENT_ICON[e.kind] || 'file', 20)),
-    h('div', { class: 'm' }, h('div', { class: 'a', text: eventText(e) }), h('div', { class: 'b', text: `${e.link || ''} · ${when(e.ts)}` }))));
-  parts.push(h('section', { class: 'feed' }, h('div', { class: 'section-head' }, h('h3', { text: 'Лента' }), h('a', { class: 'more', href: '#/journal', text: 'Все' })), feed.length ? feed : h('div', { class: 'muted', text: 'Пока пусто.' })));
   const big2 = [...st.links_list].sort((a, b) => b.size - a.size).slice(0, 2);
   if (big2.length) parts.push(h('section', { class: 'feed' }, h('h3', { style: 'font-size:18px;font-weight:800', text: 'Крупнейшие папки' }),
     h('div', { class: 'tiles' }, big2.map((l, i) => h('div', { class: i ? 'g' : 'y' }, h('div', { style: 'font-weight:800;font-size:15px;overflow-wrap:anywhere', text: l.drive_path }), h('div', { style: 'font-size:13px', text: `${bytes(l.size)} · ${nf.format(l.items)} эл.` }))))));
