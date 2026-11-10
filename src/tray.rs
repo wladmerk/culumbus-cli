@@ -35,6 +35,10 @@ pub fn classify(status: Option<&Value>, signed_in: bool) -> (Look, String) {
     if s["state"] == "error" {
         return (Look::Problem, "Ошибка последнего прохода".into());
     }
+    let waiting = s["last_pass"]["result"]["reports"].as_array().map_or(0, |rs| rs.iter().map(|r| r["pending"].as_i64().unwrap_or(0)).sum::<i64>());
+    if waiting > 0 {
+        return (Look::Problem, format!("Конфликтов ждёт вашего решения: {waiting}"));
+    }
     let bad = s["last_pass"]["result"]["reports"].as_array().map_or(false, |rs| {
         rs.iter().any(|r| {
             !r["error"].is_null() || r["errors"].as_array().map_or(false, |e| !e.is_empty()) || !r["guard"].is_null() || r["conflicts"].as_i64().unwrap_or(0) > 0
@@ -425,6 +429,9 @@ mod tests {
         let mut g = ok.clone();
         g["last_pass"]["result"]["reports"][0]["guard"] = json!("stopped");
         assert_eq!(classify(Some(&g), true).0, Look::Problem, "защита от удалений");
+        let mut w = ok.clone();
+        w["last_pass"]["result"]["reports"][0]["pending"] = json!(2);
+        assert_eq!(classify(Some(&w), true), (Look::Problem, "Конфликтов ждёт вашего решения: 2".into()), "ждут решения");
         let mut r = ok.clone();
         r["state"] = json!("needs_reauth");
         assert_eq!(classify(Some(&r), true).0, Look::Problem);

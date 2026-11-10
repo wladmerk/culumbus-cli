@@ -1,7 +1,7 @@
 //! gdsync: двусторонняя синхронизация папок Google Drive (демон + CLI). Описание: docs/CLI-SPEC.md.
 use clap::{Parser, Subcommand};
 use gdsync::{
-    auth, cache, config, daemon, drive, events, state, tray,
+    auth, cache, config, daemon, drive, events, pending, state, tray,
     sync::{self, CycleOpts, Report},
     tree,
 };
@@ -255,6 +255,28 @@ enum Cmd {
         after_long_help = "Examples:\n  gdsync config set tray on     show the icon (installs and starts the service)\n  gdsync config set tray off    hide it\n  gdsync tray                   run in this terminal (needs `gdsync config set tray on` first)"
     )]
     Tray,
+    /// List conflicts waiting for your decision (setting `conflict=ask`)
+    #[command(
+        long_about = "With `gdsync config set conflict ask` a file changed on both sides is left alone until you decide. \
+                      This lists such files with both versions' size and time. Decide with `gdsync resolve` or in the web \
+                      interface (page Journal)."
+    )]
+    Conflicts,
+    /// Decide a waiting conflict: keep the cloud version, this computer's, or both
+    #[command(
+        long_about = "Pick the winner for one file that waits for a decision (see `gdsync conflicts`). The losing version is \
+                      saved first in ~/.local/share/gdsync/conflicts/, as always. `both` keeps this computer's file under a new \
+                      name `... (conflict N)` and downloads the cloud version under the original name. The choice is applied \
+                      at once if the daemon runs, otherwise at the next pass.",
+        after_long_help = "Examples:\n  gdsync conflicts\n  gdsync resolve \"1.Project/report.docx\" --keep local"
+    )]
+    Resolve {
+        /// The file, as Drive path (as shown by `gdsync conflicts`)
+        drive_path: String,
+        /// Which version to keep
+        #[arg(long, value_enum)]
+        keep: Keep,
+    },
     /// Show what was synced recently (the activity log)
     #[command(
         long_about = "Show the most recent events: what was downloaded, uploaded, trashed, renamed, which conflicts were \
@@ -344,8 +366,10 @@ enum Cmd {
         long_about = "Show or change settings. `config get` without a key lists all of them.",
         after_long_help = "\
 SETTINGS
-  conflict        cloud (default) | local   who wins when the same file changed on both sides;
-                                            the losing copy is saved first
+  conflict        cloud (default) | local | ask
+                                            who wins when the same file changed on both sides; the losing
+                                            copy is saved first. ask: the file is left alone until you
+                                            decide (`gdsync conflicts`, `gdsync resolve`, or the web interface)
   poll-interval   5..3600, default 30       seconds between Drive polls (changes on disk are seen at once)
   quiet-period    0..600, default 30        seconds a Google Doc must be quiet in the cloud before we
                                             act on it (it may still be saving)
@@ -373,6 +397,14 @@ Examples:
         #[command(subcommand)]
         action: ConfigCmd,
     },
+}
+
+#[derive(Subcommand)]
+#[derive(clap::ValueEnum, Clone, Copy)]
+enum Keep {
+    Cloud,
+    Local,
+    Both,
 }
 
 #[derive(Subcommand)]
@@ -559,6 +591,7 @@ fn report_from_json(v: &Value) -> Report {
         skipped: strs("skipped"),
         errors: strs("errors"),
         conflicts: v["conflicts"].as_u64().unwrap_or(0) as usize,
+        pending: v["pending"].as_u64().unwrap_or(0) as usize,
         unsupported: v["unsupported"].as_u64().unwrap_or(0) as usize,
         hot: v["hot"].as_u64().unwrap_or(0) as usize,
         adopted: v["adopted"].as_u64().unwrap_or(0) as usize,
@@ -608,6 +641,45 @@ fn run(cli: Cli) -> Result<u8, String> {
         Cmd::Stop => {
             daemon::request(&json!({"cmd": "stop"}), Duration::from_secs(30))?;
             println!("daemon stopped");
+            Ok(0)
+        }
+        Cmd::Conflicts => {
+            let conn = db()?;
+            let rows = pending::list(&conn)?;
+            if json {
+                println!("{}", json!({"conflicts": rows}));
+            } else if rows.is_empty() {
+                println!("no conflicts are waiting for a decision");
+            } else {
+                for r in &rows {
+                    let t = |k: &str| r[k].as_i64().map_or("-".to_string(), fmt_local);
+                    let sz = |k: &str| r[k].as_i64().map_or("-".to_string(), |n| format!("{n} B"));
+                    println!(
+                        "{}\n    this computer: {} {}   cloud: {} {}{}",
+                        r["drive_path"].as_str().unwrap_or(""),
+                        sz("local_size"),
+                        t("local_mtime"),
+                        sz("cloud_size"),
+                        t("cloud_modified"),
+                        r["choice"].as_str().map_or(String::new(), |c| format!("   decided: {c}, applied at the next pass"))
+                    );
+                }
+            }
+            Ok(0)
+        }
+        Cmd::Resolve { drive_path, keep } => {
+            let conn = db()?;
+            let (link_id, path) = pending::locate(&conn, &drive_path)?;
+            let choice = match keep {
+                Keep::Cloud => "cloud",
+                Keep::Local => "local",
+                Keep::Both => "both",
+            };
+            pending::set_choice(&conn, link_id, &path, choice)?;
+            if daemon::is_running() {
+                let _ = daemon::request(&json!({"cmd": "sync"}), Duration::from_secs(3600));
+            }
+            out(json, || format!("{drive_path}: keeping {choice}"), || json!({"drive_path": drive_path, "keep": choice}));
             Ok(0)
         }
         Cmd::Tray => tray::run().map(|_| 0),

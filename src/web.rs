@@ -327,6 +327,7 @@ fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     st["ok"] = json!(true);
     st["links_list"] = json!(rows);
     st["totals"] = json!({"links": links.len(), "items": items_total, "size": size_total, "disk_free": free});
+    st["pending_conflicts"] = json!(crate::pending::count(&conn));
     st["root_files"] = json!({"enabled": config::root_files_link(&conn).ok().flatten().map(|l| l.local_dir)});
     st["account"] = json!({"signed_in": signed_in, "email": email, "client": ctx.dir.join("client.json").exists()});
     st["settings"] = json!({"conflict": config::get(&conn, "conflict").ok(), "poll_interval": config::get(&conn, "poll-interval").ok(),
@@ -694,7 +695,19 @@ fn conflict_copies(root: &std::path::Path, limit: usize) -> Vec<Value> {
 
 fn api_conflicts(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let root = ctx.data.join("conflicts");
-    Ok(json!({"ok": true, "dir": root.to_string_lossy(), "copies": conflict_copies(&root, 30)}))
+    let pending = crate::pending::list(&db(ctx)?).map_err(|e| (500, e))?;
+    Ok(json!({"ok": true, "dir": root.to_string_lossy(), "copies": conflict_copies(&root, 30), "pending": pending}))
+}
+
+/// Решение по конфликту (`conflict=ask`): запоминаем выбор и ставим проход в очередь.
+fn api_conflict_resolve(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let (dp, choice) = (b["drive_path"].as_str().unwrap_or(""), b["choice"].as_str().unwrap_or(""));
+    let conn = db(ctx)?;
+    let (link_id, path) = crate::pending::locate(&conn, dp).map_err(|e| (404, e))?;
+    crate::pending::set_choice(&conn, link_id, &path, choice).map_err(|e| (400, e))?;
+    let queued = queue_sync(ctx, None, false)?;
+    Ok(json!({"ok": true, "choice": choice, "queued": queued}))
 }
 
 /// Копии проигравших версий уходят в корзину целиком (по папке конфликта); это файлы пользователя.
@@ -878,6 +891,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
         ("GET", "/api/ignore/check") => api_ignore_check(ctx, req),
         ("GET", "/api/conflicts") => api_conflicts(ctx),
         ("POST", "/api/conflicts/clear") => api_conflicts_clear(ctx),
+        ("POST", "/api/conflicts/resolve") => api_conflict_resolve(ctx, req),
         ("POST", "/api/log/clear") => api_log_clear(ctx, req),
         ("GET", "/api/fs") => api_fs(req),
         ("POST", "/api/fs/mkdir") => api_fs_mkdir(req),
@@ -1132,7 +1146,7 @@ mod tests {
         let mut set = req("POST", "/api/settings", &hdr);
         set.body = br#"{"key":"conflict","value":"local"}"#.to_vec();
         assert_eq!(handle(&c, &set).0.status, 200);
-        set.body = br#"{"key":"conflict","value":"ask"}"#.to_vec();
+        set.body = br#"{"key":"conflict","value":"both"}"#.to_vec();
         assert_eq!(handle(&c, &set).0.status, 400);
         let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
         assert_eq!(config::get(&conn, "conflict").unwrap(), "local");
@@ -1259,6 +1273,21 @@ mod tests {
         assert_eq!(call(&c, "POST", "/api/log/clear", "{}").1["cleared"], 1);
         assert_eq!(call(&c, "GET", "/api/log", "").1["events"].as_array().unwrap().len(), 0);
         assert_eq!(call(&c, "POST", "/api/conflicts/clear", "").1["removed"], 0, "копий нет");
+
+        // конфликты, ждущие решения
+        config::add_link(&conn, "A", "/tmp/gdsync-web6-link/A").unwrap();
+        let lid = config::links(&conn).unwrap()[0].id;
+        crate::pending::upsert(&conn, lid, "dir/f.txt", "LocalEditCloudEdit", 100, None, None).unwrap();
+        let (_, v) = call(&c, "GET", "/api/conflicts", "");
+        assert_eq!(v["pending"].as_array().unwrap().len(), 1);
+        assert_eq!(v["pending"][0]["drive_path"], "A/dir/f.txt");
+        assert_eq!(call(&c, "GET", "/api/status", "").1["pending_conflicts"], 1);
+        assert_eq!(call(&c, "POST", "/api/conflicts/resolve", r#"{"drive_path":"A/dir/f.txt","choice":"nope"}"#).0, 400);
+        assert_eq!(call(&c, "POST", "/api/conflicts/resolve", r#"{"drive_path":"A/none","choice":"cloud"}"#).0, 404);
+        let (st, v) = call(&c, "POST", "/api/conflicts/resolve", r#"{"drive_path":"A/dir/f.txt","choice":"local"}"#);
+        assert_eq!((st, v["queued"].as_bool()), (200, Some(true)));
+        assert_eq!(crate::pending::choice(&conn, lid, "dir/f.txt").as_deref(), Some("local"));
+        assert!(matches!(_rx.try_recv(), Ok(Msg::Sync(..))), "решение запускает проход");
 
         // обзор папок
         let base = d.join("fs");

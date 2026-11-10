@@ -38,8 +38,9 @@ pub fn cl_of(i: &Item) -> Cl {
 
 /// Версия схемы: 1 = первая; 2 = fs_items.ino и cl_items.rev_ms (переименования и ревизии документов);
 /// 3 = таблица links и nodes.link_id (несколько связей); 4 = таблица exclusions (исключённые подпапки);
-/// 5 = таблица ignore_rules (игнор-правила); 6 = таблица events (журнал событий).
-const SCHEMA_VERSION: i64 = 6;
+/// 5 = таблица ignore_rules (игнор-правила); 6 = таблица events (журнал событий);
+/// 7 = таблица pending_conflicts (конфликты, ожидающие решения).
+const SCHEMA_VERSION: i64 = 7;
 
 pub fn open_db(path: &str) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(e)?;
@@ -76,6 +77,14 @@ pub fn open_db(path: &str) -> Result<Connection, String> {
                 "CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, link TEXT NOT NULL,
                    kind TEXT NOT NULL, path TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'ok');
                  CREATE INDEX events_ts ON events(ts);",
+            )
+            .map_err(e)?;
+        }
+        if v < 7 {
+            c.execute_batch(
+                "CREATE TABLE pending_conflicts(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE, path TEXT NOT NULL,
+                   kind TEXT NOT NULL, detected_at INTEGER NOT NULL, local_size INTEGER, local_mtime_ns INTEGER, cloud_size INTEGER,
+                   cloud_modified_ms INTEGER, choice TEXT, PRIMARY KEY(link_id, path));",
             )
             .map_err(e)?;
         }

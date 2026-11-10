@@ -9,12 +9,12 @@ use crate::{
     db, drive,
     engine::{Action, Kind},
     events::{self, Ev},
-    push, scan, state, tree,
+    pending, push, scan, state, tree,
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -128,6 +128,8 @@ pub struct Report {
     pub skipped: Vec<String>,
     pub errors: Vec<String>,
     pub conflicts: usize,
+    /// Конфликты, ждущие решения пользователя (`conflict=ask`).
+    pub pending: usize,
     /// Google Drawings, Forms, ярлыки и т. п.: в стадии 1 пропускаются.
     pub unsupported: usize,
     /// Файлов на диске, загрузку которых отложили: их ещё пишут. Демон повторит проход вскоре.
@@ -148,7 +150,7 @@ impl Report {
         json!({
             "link": self.link, "counts": self.counts, "lines": self.lines, "moves": self.moves,
             "applied": self.applied, "recorded": self.recorded, "deleted": self.deleted,
-            "skipped": self.skipped, "errors": self.errors, "conflicts": self.conflicts,
+            "skipped": self.skipped, "errors": self.errors, "conflicts": self.conflicts, "pending": self.pending,
             "unsupported": self.unsupported, "hot": self.hot, "adopted": self.adopted, "ignored": self.ignored, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
         })
     }
@@ -181,7 +183,8 @@ impl Report {
         let adopted = if self.adopted > 0 { format!(", adopted {} identical", self.adopted) } else { String::new() };
         let ign = if self.ignored > 0 { format!(", {} ignored", self.ignored) } else { String::new() };
         let uns = if self.unsupported > 0 { format!(", {} unsupported skipped", self.unsupported) } else { String::new() };
-        format!("{}: {what}{tail}{errs}{skip}{adopted}{ign}{uns}", self.link)
+        let pend = if self.pending > 0 { format!(", {} conflict(s) waiting for your decision", self.pending) } else { String::new() };
+        format!("{}: {what}{tail}{errs}{skip}{adopted}{ign}{uns}{pend}", self.link)
     }
 }
 
@@ -498,6 +501,7 @@ pub fn run_link(
     let now_ns = now_ms * 1_000_000;
     let mut skipped: Vec<String> = vec![];
     let mut jobs: Vec<(String, String, Vec<Step>)> = vec![];
+    let mut ask_paths: HashSet<String> = HashSet::new(); // файлы, спор по которым ждёт решения или уже решён
     for (p, a) in &plan {
         if matches!(a, Action::Nothing) {
             continue;
@@ -516,9 +520,33 @@ pub fn run_link(
             Action::TrashLocal => vec![Step::TrashLocal],
             Action::Forget => vec![Step::Forget],
             Action::Conflict(Kind::LocalEditUnsync) => vec![],
-            Action::Conflict(_) => conflict::steps(o.policy, local.contains_key(p), cloud.contains_key(p)),
+            Action::Conflict(_) => {
+                // «спрашивать»: решение пользователя по этому файлу, если оно уже есть, иначе файл не трогаем
+                let pol = if o.policy == Policy::Ask {
+                    match pending::choice(conn, link.id, p).as_deref() {
+                        Some("local") => Policy::KeepLocal,
+                        Some("cloud") => Policy::KeepCloud,
+                        Some("both") => Policy::KeepBoth,
+                        _ => Policy::Ask,
+                    }
+                } else {
+                    o.policy
+                };
+                conflict::steps(pol, local.contains_key(p), cloud.contains_key(p))
+            }
         };
         let st = if quiet || hot { vec![] } else { st };
+        if let (Policy::Ask, Action::Conflict(k)) = (o.policy, a) {
+            if !matches!(k, Kind::LocalEditUnsync) {
+                ask_paths.insert(p.clone());
+                if st.is_empty() && !quiet && !hot && o.apply {
+                    rep.pending += 1;
+                    if pending::upsert(conn, link.id, p, &format!("{k:?}"), t_now, local.get(p), cloud.get(p))? {
+                        evs.push(Ev::new(t_now, &rep.link, "conflict", p, "waiting for your decision: keep the cloud version, this computer's, or both", "warn"));
+                    }
+                }
+            }
+        }
         if hot {
             rep.hot += 1;
         }
@@ -567,6 +595,9 @@ pub fn run_link(
         .partition(|(_, _, st)| st.iter().any(|s| matches!(s, Step::TrashCloud | Step::TrashLocal)));
     deletes.sort_by(|a, b| b.0.cmp(&a.0));
     let jobs: Vec<_> = rest.into_iter().chain(deletes).collect();
+    if o.apply {
+        pending::retain_only(conn, link.id, &ask_paths)?; // конфликт ушёл (правка вручную, совпало): строку убираем
+    }
 
     live.phase("applying", &link.drive_path);
     live.total(jobs.len());
@@ -589,10 +620,12 @@ pub fn run_link(
         let dest = Path::new(local_dir).join(p);
         if a.starts_with("Conflict") && !steps.is_empty() {
             rep.conflicts += 1;
-            let winner = match o.policy {
-                Policy::KeepLocal => "this computer wins",
-                Policy::KeepBoth => "both kept",
-                _ => "the cloud wins",
+            let winner = if steps.contains(&Step::RenameLocal) {
+                "both kept"
+            } else if steps.contains(&Step::Upload) || steps.contains(&Step::TrashCloud) {
+                "this computer wins"
+            } else {
+                "the cloud wins"
             };
             evs.push(Ev::new(t_now, &rep.link, "conflict", p, &format!("{a}: {winner}; the losing copy is saved first"), "warn"));
         }
@@ -646,7 +679,18 @@ pub fn run_link(
                             push::create_folder(access, name, &parent_id)?
                         } else {
                             match cloud.get(p).cloned() {
-                                Some(e) => push::update_content(access, &e.id, &dest)?,
+                                Some(e) => {
+                                    // список Drive мог отстать: если файл в облаке только что правили, поверх него не пишем
+                                    // (обычная загрузка; при «оставить моё» копию облака уже сохранили шагом SaveCloud)
+                                    if !steps.contains(&Step::SaveCloud) {
+                                        let now_item = push::get_item(access, &e.id)?;
+                                        if (now_item.modified_ms - e.modified_ms).abs() >= db::TIME_TOLERANCE_MS {
+                                            skipped.push(format!("{p}: the cloud copy changed meanwhile, next pass decides"));
+                                            return Ok(());
+                                        }
+                                    }
+                                    push::update_content(access, &e.id, &dest)?
+                                }
                                 None => {
                                     // облачный файл удалён, база помнит старый узел: заменяем новым
                                     if let Some(b) = base.get(p) {
@@ -718,6 +762,13 @@ pub fn run_link(
         live.inc();
     }
 
+    if o.apply && o.policy == Policy::Ask && !live.is_paused() {
+        for (p, a, steps) in &jobs {
+            if a.starts_with("Conflict") && !steps.is_empty() && !errs.iter().any(|x| x.starts_with(&format!("{p}: "))) {
+                pending::clear(conn, link.id, p)?; // решение применено
+            }
+        }
+    }
     if !gone.is_empty() {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute_batch("PRAGMA defer_foreign_keys=ON;").map_err(|e| e.to_string())?;
@@ -785,7 +836,11 @@ pub struct CycleOpts {
 
 pub fn opts_from_settings(conn: &Connection, c: &CycleOpts) -> Result<Opts, String> {
     Ok(Opts {
-        policy: if config::get(conn, "conflict")? == "local" { Policy::KeepLocal } else { Policy::KeepCloud },
+        policy: match config::get(conn, "conflict")?.as_str() {
+            "local" => Policy::KeepLocal,
+            "ask" => Policy::Ask,
+            _ => Policy::KeepCloud,
+        },
         apply: !c.dry_run,
         allow_deletes: c.allow_deletes,
         quiet_ms: config::get(conn, "quiet-period")?.parse::<i64>().map_err(|e| e.to_string())? * 1000,

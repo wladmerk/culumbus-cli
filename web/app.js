@@ -233,6 +233,7 @@ function pageStatus() {
   if (state === 'needs_reauth') banners.push(h('div', { class: 'note err', role: 'alert' }, h('b', { text: 'Доступ к Google закрыт' }), h('div', null, h('a', { href: '#/connect', text: 'Войти заново' }), '.')));
   const lastErr = st.last_pass && st.last_pass.result && st.last_pass.result.ok === false ? st.last_pass.result.error : null;
   if (lastErr && state !== 'needs_reauth') banners.push(h('div', { class: 'note err', role: 'alert' }, h('b', { text: 'Ошибка прохода' }), h('div', { text: lastErr })));
+  if (st.pending_conflicts > 0) banners.push(h('div', { class: 'note warn', role: 'alert' }, h('b', { text: `Конфликтов ждёт вашего решения: ${st.pending_conflicts}` }), h('div', null, 'Файл изменён и на компьютере, и в облаке; пока вы не выберете версию, он не трогается. ', h('a', { href: '#/journal', text: 'Выбрать версию' }), '.')));
   for (const l of st.links_list) if (l.last && l.last.guard) banners.push(h('div', { class: 'note warn', role: 'note' }, h('b', { text: `Остановлено защитой: ${l.drive_path}` }), h('div', { text: l.last.guard })));
 
   const rfRow = st.root_files && st.root_files.enabled
@@ -520,7 +521,7 @@ function redrawPage(page) {
 const redrawFolders = () => redrawPage('folders');
 
 /* ---------- экран «Журнал» ---------- */
-const J = { filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '', attention: [], top: 0 };
+const J = { pending: [], filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '', attention: [], top: 0 };
 const JPAGE = 10, JMORE = 25; // журнал короткий: десять последних событий, дальше по кнопке
 const JF = [['all', 'Все', {}], ['load', 'Загрузки', { kind: 'download,upload' }], ['del', 'Удаления', { kind: 'trash_cloud,trash_local' }], ['conf', 'Конфликты', { kind: 'conflict,conflict_copy' }], ['err', 'Ошибки', { problems: '1' }]];
 async function loadJournal(more) {
@@ -533,18 +534,19 @@ async function loadJournal(more) {
     J.events = more ? J.events.concat(r.events) : r.events; J.next = r.next;
     if (!more) J.top = r.events.length ? r.events[0].id : 0;
     J.attention = await loadAttention();
-    const c = await api('GET', '/api/conflicts'); J.copies = c.copies; J.cdir = c.dir;
+    const c = await api('GET', '/api/conflicts'); J.copies = c.copies; J.cdir = c.dir; J.pending = c.pending || [];
     J.loaded = true;
   } catch (e) { toast(e.message, true); }
   J.loading = false;
   redrawPage('journal');
 }
 // «Требуют внимания»: проблемы только за последние сутки (старые остаются в журнале, но не висят карточкой)
-const loadAttention = async () => (await api('GET', '/api/log?problems=1&limit=5&since=' + Math.floor(Date.now() / 1000 - 86400))).events;
+const loadAttention = async () => (await api('GET', '/api/log?problems=1&limit=8&since=' + Math.floor(Date.now() / 1000 - 86400))).events.filter((e) => !/^waiting for your decision/.test(e.detail || '')).slice(0, 5); // ждущие решения конфликты показывает своя карточка
 // живое обновление: подтягиваем только новые события и дописываем сверху
 async function freshJournal() {
   if (J.loading || !J.loaded || route() !== 'journal') return;
   try {
+    if (S.st && S.st.pending_conflicts !== J.pending.length) { const c = await api('GET', '/api/conflicts'); J.pending = c.pending || []; redrawPage('journal'); }
     const q = new URLSearchParams({ limit: '50', after: String(J.top), ...JF.find((x) => x[0] === J.filter)[2] });
     const r = await api('GET', '/api/log?' + q);
     if (!r.events.length) return;
@@ -563,6 +565,29 @@ async function clearJournal(id) {
     J.loaded = false; await loadJournal(false); S.logAt = 0; poll(true);
   } catch (e) { toast(e.message, true); }
 }
+const CHOICE_LABEL = { cloud: 'версия из облака', local: 'версия с этого компьютера', both: 'обе версии' };
+async function resolveConflict(dp, choice) {
+  try {
+    await api('POST', '/api/conflicts/resolve', { drive_path: dp, choice });
+    toast(`Выбрано: ${CHOICE_LABEL[choice]}`);
+    J.loaded = false; await loadJournal(false); poll(true);
+  } catch (e) { toast(e.message, true); }
+}
+function pendingCard() {
+  if (!J.pending.length) return null;
+  return h('div', { class: 'note warn', role: 'alert' },
+    h('b', { text: 'Ждут вашего решения' }),
+    h('div', { text: 'Эти файлы изменены и на компьютере, и в облаке. Пока вы не выберете, они не трогаются. Проигравшая версия сохраняется в отдельную папку.' }),
+    J.pending.map((c) => h('div', { class: 'pend' },
+      h('div', { class: 'pt', text: c.drive_path }),
+      h('div', { class: 'ps', text: `на компьютере: ${c.local_size != null ? bytes(c.local_size) : 'нет'}${c.local_mtime ? ', ' + when(c.local_mtime) : ''} · в облаке: ${c.cloud_size != null ? bytes(c.cloud_size) : 'нет'}${c.cloud_modified ? ', ' + when(c.cloud_modified) : ''}` }),
+      c.choice
+        ? h('div', { class: 'ps', text: `Выбрано: ${CHOICE_LABEL[c.choice]}. Применится при ближайшем проходе.` })
+        : h('div', { class: 'pbtns' },
+            h('button', { class: 'btn sm', type: 'button', onclick: () => resolveConflict(c.drive_path, 'cloud'), text: 'Оставить облако' }),
+            h('button', { class: 'btn sm', type: 'button', onclick: () => resolveConflict(c.drive_path, 'local'), text: 'Оставить этот компьютер' }),
+            h('button', { class: 'btn sm', type: 'button', onclick: () => resolveConflict(c.drive_path, 'both'), text: 'Оставить обе' })))));
+}
 async function clearCopies() {
   if (!window.confirm('Сохранённые копии проигравших версий будут перемещены в корзину.\nЭто файлы, которые программа сберегла перед заменой. Продолжить?')) return;
   try { const r = await api('POST', '/api/conflicts/clear'); toast(`Убрано в корзину: ${r.removed}`); J.loaded = false; await loadJournal(false); } catch (e) { toast(e.message, true); }
@@ -577,6 +602,7 @@ function pageJournal() {
     h('div', { class: 'muted', text: when(e.ts) }), h('div', { class: 'b', text: linkName(e.link) }), h('div', { text: eventText(e) }), levelCell(e.level)));
   const main = h('main', { class: 'main' },
     h('div', { class: 'head' }, h('div', null, h('h1', { text: 'Журнал' }), h('div', { class: 'sub', text: 'Что программа сделала с файлами. Удаления идут только в корзину, ничего не стирается насовсем.' }))),
+    pendingCard(),
     (J.filter === 'all' && J.attention.length) ? h('div', { class: 'note warn', role: 'alert' },
       h('b', { text: 'Требуют внимания' }),
       J.attention.slice(0, 5).map((e) => h('div', { text: `${when(e.ts)} · ${linkName(e.link)} · ${eventText(e)}` })),
@@ -597,7 +623,7 @@ function pageJournal() {
     : [h('div', { class: 'muted', style: 'font-size:14px', text: 'Копий пока нет: конфликтов не было.' })];
   const side = h('aside', { class: 'side' }, h('h2', { text: 'Конфликты' }),
     h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Если файл изменён с двух сторон' }),
-      h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, opt('cloud', 'Побеждает облако'), opt('local', 'Побеждает этот компьютер'), opt('ask', 'Спрашивать каждый раз', true)),
+      h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, opt('cloud', 'Побеждает облако'), opt('local', 'Побеждает этот компьютер'), opt('ask', 'Спрашивать каждый раз')),
       h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Проигравшая версия всегда сохраняется в отдельную папку, прежде чем её заменят.' })),
     h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Сохранённые копии' }), copies,
       J.copies.length ? h('div', null, h('button', { class: 'btn sm danger', type: 'button', onclick: clearCopies, text: 'Убрать копии в корзину' })) : null,

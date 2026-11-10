@@ -85,7 +85,7 @@ pub fn ensure_account(conn: &Connection, email: &str) -> Result<(), String> {
 
 /// (ключ, значение по умолчанию, описание)
 pub const KEYS: &[(&str, &str, &str)] = &[
-    ("conflict", "cloud", "who wins a conflict: cloud | local"),
+    ("conflict", "cloud", "who wins a conflict: cloud | local | ask (ask: leave the file alone until you decide)"),
     ("poll-interval", "30", "seconds between daemon passes (5..3600)"),
     ("quiet-period", "30", "seconds a Google doc must be quiet in the cloud before we act on it (0..600)"),
     ("docs-format", "office", "Google docs on disk as: office | opendocument (changeable only while there are no links)"),
@@ -110,8 +110,8 @@ fn int_in(v: &str, lo: i64, hi: i64) -> Result<String, String> {
 /// Проверяет ключ и значение, возвращает значение в каноническом виде.
 pub fn validate(key: &str, value: &str) -> Result<String, String> {
     match key {
-        "conflict" if matches!(value, "cloud" | "local") => Ok(value.into()),
-        "conflict" => Err("conflict must be `cloud` or `local`".into()),
+        "conflict" if matches!(value, "cloud" | "local" | "ask") => Ok(value.into()),
+        "conflict" => Err("conflict must be `cloud`, `local` or `ask`".into()),
         "poll-interval" => int_in(value, 5, 3600),
         "quiet-period" => int_in(value, 0, 600),
         "docs-format" if matches!(value, "office" | "opendocument") => Ok(value.into()),
@@ -415,7 +415,9 @@ mod tests {
         assert_eq!(get(&c, "conflict").unwrap(), "cloud");
         assert_eq!(set(&c, "conflict", "local").unwrap(), "local");
         assert_eq!(get(&c, "conflict").unwrap(), "local");
-        assert!(set(&c, "conflict", "ask").is_err());
+        assert!(set(&c, "conflict", "nope").is_err());
+        assert_eq!(set(&c, "conflict", "ask").unwrap(), "ask");
+        set(&c, "conflict", "local").unwrap();
         assert_eq!(set(&c, "poll-interval", "12").unwrap(), "12");
         assert!(set(&c, "poll-interval", "1").is_err());
         assert!(set(&c, "poll-interval", "x").is_err());
