@@ -209,8 +209,7 @@ function shell(page, main, side) {
     h('div', { class: 'navfoot' },
       h('div', { class: 'account' },
         h('div', { class: 'who' }, h('div', { class: 'avatar', text: initials }), h('div', { class: 'name', text: acc && acc.signed_in ? 'Google Drive' : 'Нет входа' })),
-        h('div', { class: 'mail', text: email || (acc && acc.signed_in ? 'Вход выполнен' : 'Вход в Google не выполнен') })),
-      h('div', { class: 'theme', role: 'group', 'aria-label': 'Тема оформления' }, THEMES.map(([id, label, full]) => h('button', { type: 'button', title: full, 'aria-label': full, 'aria-pressed': String(getTheme() === id), onclick: () => setTheme(id), text: label })))));
+        h('div', { class: 'mail', text: email || (acc && acc.signed_in ? 'Вход выполнен' : 'Вход в Google не выполнен') }))));
   return h('div', { class: 'wrap' }, h('div', { class: 'shell' + (side ? '' : ' noside') }, nav, main, side));
 }
 
@@ -707,6 +706,10 @@ function pageSettings() {
       h('div', { class: 'field' }, h('div', { class: 'lab', text: 'Google-документы на диске' }),
         h('div', { class: 'two' }, choice('office', 'Microsoft Office', '.docx, .xlsx, .pptx'), choice('opendocument', 'OpenDocument', '.odt, .ods, .odp')),
         h('div', { class: 'hint', text: linksN ? 'Сменить формат можно только пока нет подключённых папок.' : 'Ярлыки вместо файлов не создаются.' }))),
+    h('section', { class: 'card sec' },
+      h('div', { class: 'section-head' }, h('h2', { text: 'Оформление' })),
+      h('div', { class: 'theme', role: 'group', 'aria-label': 'Тема оформления', style: 'max-width:360px' }, THEMES.map(([id, label, full]) => h('button', { type: 'button', title: full, 'aria-label': full, 'aria-pressed': String(getTheme() === id), onclick: () => setTheme(id), text: label }))),
+      h('div', { class: 'muted', style: 'font-size:13px', text: 'Авто берёт тему из системы. Выбор запоминается в этом браузере.' })),
     h('section', { class: 'card sec' },
       h('div', { class: 'section-head' }, h('h2', { text: 'Значок в трее' }),
         h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: ST.cfg.tray.value === 'on', onchange: (e) => saveSetting('tray', e.target.checked ? 'on' : 'off', e.target.checked ? 'Значок включён' : 'Значок выключен') }), h('b', { text: 'Показывать значок' }))),
