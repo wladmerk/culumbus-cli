@@ -69,7 +69,7 @@ h1, h2, h3 { margin: 0; }
 .side { grid-area: side; min-width: 0; padding: 32px; background: var(--side); display: flex; flex-direction: column; gap: 24px; align-content: start; }
 .head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .head h1 { font-size: 32px; font-weight: 800; }
-.head .sub { font-size: 14px; color: var(--muted); margin-top: 4px; }
+.head .sub { font-size: 14px; line-height: 1.45; color: var(--muted); margin-top: 4px; min-height: 2.9em; } /* две строки зарезервированы: смена подписи не двигает страницу */
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; flex: 0 0 auto; }
 .head > div:first-child { flex: 1 1 300px; min-width: 0; } /* раскладка не зависит от длины подписи */
 @keyframes spin { to { transform: rotate(360deg); } }
