@@ -868,7 +868,7 @@ fn api_google_start(ctx: &Ctx) -> Result<Value, (u16, String)> {
 }
 
 /// code и state из адреса, на который Google вернул пользователя (целиком или только строка запроса).
-pub(crate) fn parse_redirect(url: &str) -> Result<(String, String), String> {
+pub fn parse_redirect(url: &str) -> Result<(String, String), String> {
     let q = url.trim().split_once('?').map_or(url.trim(), |(_, q)| q);
     let q = q.split('#').next().unwrap_or("");
     let m = parse_query(q);

@@ -112,7 +112,8 @@ enum Cmd {
                       Credentials). Pass its JSON file once with --client-file; it is copied to \
                       ~/.config/gdsync/client.json. If Google returns no refresh token, remove the app in your Google \
                       account permissions and sign in again.",
-        after_long_help = "Examples:\n  gdsync login --client-file ~/Downloads/client_secret_123.json\n  gdsync login                       later, with the client already saved"
+        after_long_help = "Examples:\n  gdsync login --client-file ~/Downloads/client_secret_123.json\n  gdsync login                       later, with the client already saved\n  gdsync login --manual              on a server without a browser (see below)\n\nWith --manual nothing is opened and no port is listened on: the address of the Google page is printed, you open it in a browser on any computer, \
+sign in and agree, and Google sends that browser to an address that does not load (http://127.0.0.1:1/?code=...). Copy that whole address from the browser bar and paste it into the terminal."
     )]
     Login {
         /// Desktop OAuth client file from Google Cloud Console (copied to the config dir)
@@ -121,6 +122,9 @@ enum Cmd {
         /// Only save --client-file, do not sign in now (used by the installer)
         #[arg(long, requires = "client_file")]
         no_login: bool,
+        /// No browser here (server): print the sign-in address, open it on any computer, paste the final address back
+        #[arg(long)]
+        manual: bool,
     },
     /// Update gdsync from its git clone and restart the service
     #[command(
@@ -714,7 +718,7 @@ fn run(cli: Cli) -> Result<u8, String> {
         Cmd::Tray => tray::run().map(|_| 0),
         Cmd::Service { action } => service(action).map(|_| 0),
         Cmd::SelfUpdate { check } => self_update(check).map(|_| 0),
-        Cmd::Login { client_file, no_login } => {
+        Cmd::Login { client_file, no_login, manual } => {
             let conn = db()?;
             if let Some(f) = client_file {
                 let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
@@ -733,7 +737,22 @@ fn run(cli: Cli) -> Result<u8, String> {
                 )
             })?;
             let c = auth::load_client(&text)?;
-            let t = auth::login(&c)?;
+            let t = if manual {
+                let redirect = "http://127.0.0.1:1";
+                let (url, verifier, state) = auth::begin(&c, redirect)?;
+                println!("1. Open this address in a browser on any computer and sign in:\n\n{url}\n");
+                println!("2. Google then sends the browser to an address that does not load (it starts with {redirect}/?code=). Copy the WHOLE address from the browser bar.");
+                eprint!("3. Paste it here and press Enter: ");
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+                let (code, st) = gdsync::web::parse_redirect(&line)?;
+                if st != state {
+                    return Err("this address belongs to another sign-in attempt: run `gdsync login --manual` again and use the new address".into());
+                }
+                auth::finish(&c, &code, redirect, &verifier)?
+            } else {
+                auth::login(&c)?
+            };
             let rt = t
                 .refresh
                 .ok_or("Google returned no refresh token: remove the app in your Google account permissions and retry")?;
