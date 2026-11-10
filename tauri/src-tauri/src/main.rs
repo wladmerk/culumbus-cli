@@ -128,6 +128,9 @@ fn integrate_desktop(exe: &PathBuf) {
         exe.display()
     );
     write(&entry, text.as_bytes());
+    // кэш значков иначе не знает о новой иконке до перезагрузки сеанса
+    let _ = Command::new("gtk-update-icon-cache").args(["-f", "-t"]).arg(home.join(".local/share/icons/hicolor")).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = Command::new("update-desktop-database").arg(home.join(".local/share/applications")).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 /// Записывает путь к этому приложению: значок в трее открывает окно через него.
