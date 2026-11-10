@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gdsync</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 system-ui, sans-serif; background: #F3F4FB; color: #1B1E3A; }
+  @media (prefers-color-scheme: dark) { body { background: #16181F; color: #E7E9F2; } }
+  .box { text-align: center; max-width: 30rem; padding: 24px; }
+  .logo { width: 64px; height: 64px; border-radius: 18px; background: #4B50D6; color: #fff; font-size: 34px; font-weight: 800; display: grid; place-items: center; margin: 0 auto 16px; }
+  .err { color: #C0392B; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="logo">g</div>
+  <div id="msg">Запускаю gdsync…</div>
+</div>
+<script>
+  window.__fail = (m) => { const e = document.getElementById('msg'); e.className = 'err'; e.textContent = m; };
+</script>
+</body>
+</html>

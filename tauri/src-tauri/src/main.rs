@@ -1,0 +1,132 @@
+//! Окно gdsync. Оболочка ничего не синхронизирует: она находит (или запускает) демон `gdsync`,
+//! берёт у него адрес веб-интерфейса с токеном и открывает его в окне.
+//! Демон лежит в комплекте рядом с программой; если он уже работает (служба systemd), используется он.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::{
+    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+
+/// Демон, который запустили мы сами: при закрытии окна останавливаем его.
+struct Started(Mutex<Option<Child>>);
+
+/// Внешние ссылки (вход в Google, GitHub) открываются в обычном браузере, а не в этом окне.
+const INIT_JS: &str = r#"
+(() => {
+  const open = (u) => { try { window.__TAURI_INTERNALS__.invoke('open_external', { url: String(u) }); } catch (e) {} };
+  window.open = (u) => { if (u) open(u); return null; };
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest && e.target.closest('a[href]');
+    if (!a || !/^https?:/.test(a.href)) return;
+    if (new URL(a.href).origin !== location.origin) { e.preventDefault(); open(a.href); }
+  }, true);
+})();
+"#;
+
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("только http и https".into());
+    }
+    Command::new("xdg-open").arg(&url).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// `gdsync` из комплекта (рядом с исполняемым файлом), иначе из PATH.
+fn gdsync_bin() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.join("gdsync")))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("gdsync"))
+}
+
+fn reachable(addr: &SocketAddr) -> bool {
+    TcpStream::connect_timeout(addr, Duration::from_millis(400)).is_ok()
+}
+
+/// Адрес интерфейса с токеном: `gdsync ui --print`.
+fn ui_url(bin: &PathBuf) -> Result<String, String> {
+    let out = Command::new(bin).args(["ui", "--print"]).output().map_err(|e| format!("не удалось запустить gdsync ({}): {e}", bin.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match text.lines().find(|l| l.starts_with("http://")) {
+        Some(u) => Ok(u.trim().to_string()),
+        None => Err(format!("gdsync не выдал адрес интерфейса: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
+}
+
+/// Находит или поднимает демон, возвращает адрес для окна.
+fn connect(started: &Started) -> Result<String, String> {
+    let bin = gdsync_bin();
+    let url = ui_url(&bin)?;
+    let host = url.trim_start_matches("http://").split('/').next().unwrap_or("").to_string();
+    let addr = host.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or("неверный адрес интерфейса")?;
+    if !reachable(&addr) {
+        let child = Command::new(&bin).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("не удалось запустить демон: {e}"))?;
+        *started.0.lock().unwrap() = Some(child);
+        let t = Instant::now();
+        while !reachable(&addr) {
+            if t.elapsed() > Duration::from_secs(20) {
+                return Err("демон не ответил за 20 секунд. Попробуйте запустить в терминале: gdsync daemon".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    Ok(url)
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .manage(Started(Mutex::new(None)))
+        .invoke_handler(tauri::generate_handler![open_external])
+        .setup(|app| {
+            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("gdsync")
+                .inner_size(1280.0, 860.0)
+                .min_inner_size(900.0, 600.0)
+                .initialization_script(INIT_JS)
+                .build()?;
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let started = handle.state::<Started>();
+                let fail = |m: &str| {
+                    let _ = win.eval(&format!("window.__fail({})", serde_json::to_string(m).unwrap_or_default()));
+                };
+                match connect(&started) {
+                    // переход делает само окно, а не страница: куки интерфейса (SameSite=Strict) тогда не отбрасываются
+                    Ok(url) => match url.parse() {
+                        Ok(u) => {
+                            if let Err(e) = win.navigate(u) {
+                                fail(&format!("не удалось открыть интерфейс: {e}"));
+                            }
+                        }
+                        Err(e) => fail(&format!("неверный адрес {url}: {e}")),
+                    },
+                    Err(e) => fail(&e),
+                }
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("не удалось создать окно");
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(mut child) = handle.state::<Started>().0.lock().unwrap().take() {
+                // вежливо: `gdsync stop` даёт демону закончить текущее действие; не вышел за 5 секунд, тогда kill
+                let _ = Command::new(gdsync_bin()).arg("stop").stdout(Stdio::null()).stderr(Stdio::null()).status();
+                let t = Instant::now();
+                while child.try_wait().ok().flatten().is_none() && t.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if child.try_wait().ok().flatten().is_none() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+    });
+}

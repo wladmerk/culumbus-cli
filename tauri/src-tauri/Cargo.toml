@@ -1,0 +1,20 @@
+[package]
+name = "gdsync-app"
+version = "0.2.0"
+description = "Окно gdsync: оболочка Tauri вокруг веб-интерфейса демона"
+edition = "2021"
+
+# отдельный пакет: основной проект собирается без Tauri
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
