@@ -122,6 +122,46 @@ function pickDir(start, title) {
   });
 }
 
+/* ---------- сообщить о проблеме ---------- */
+function reportDialog() {
+  const R = { title: '', note: '', paths: false, res: null };
+  const bg = h('div', { class: 'modal-bg', onclick: (e) => { if (e.target === bg) done(); } });
+  const onkey = (e) => { if (e.key === 'Escape') done(); };
+  const done = () => { document.removeEventListener('keydown', onkey); bg.remove(); };
+  document.addEventListener('keydown', onkey);
+  async function build() {
+    try { R.res = await api('POST', '/api/report', { title: R.title, note: R.note, with_paths: R.paths }); } catch (e) { toast(e.message, true); return; }
+    const pre = bg.querySelector('#rep-text');
+    if (pre) pre.value = `# ${R.res.title}\n\n${R.res.body}`;
+  }
+  const full = () => `# ${R.res.title}\n\n${R.res.body}`;
+  async function copy() {
+    try { await navigator.clipboard.writeText(full()); toast('Отчёт скопирован'); } catch (e) { bg.querySelector('#rep-text').select(); toast('Выделено: нажмите Ctrl+C', true); }
+  }
+  function save() {
+    const a = h('a', { href: URL.createObjectURL(new Blob([full()], { type: 'text/markdown' })), download: 'gdsync-report.md' });
+    document.body.append(a); a.click(); a.remove();
+  }
+  const title = h('input', { class: 'input', type: 'text', id: 'rep-title', placeholder: 'Коротко: что не так (необязательно)', 'aria-label': 'Заголовок', oninput: (e) => { R.title = e.target.value; } });
+  const note = h('textarea', { class: 'input', id: 'rep-note', rows: 3, placeholder: 'Что делали, что ожидали и что получилось', 'aria-label': 'Описание', oninput: (e) => { R.note = e.target.value; } });
+  const rebuild = () => build();
+  title.addEventListener('change', rebuild); note.addEventListener('change', rebuild);
+  const dlg = h('div', { class: 'modal wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Сообщить о проблеме' },
+    h('div', { class: 'mh' }, h('h2', { text: 'Сообщить о проблеме' }),
+      h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Ниже текст, который уйдёт в обращение на GitHub. Токены, ключи, почта и домашняя папка уже вычищены. Ничего не отправляется, пока вы сами не нажмёте кнопку на странице GitHub.' }),
+      title, note,
+      h('label', { class: 'opt', style: 'font-size:13px' }, h('input', { type: 'checkbox', onchange: (e) => { R.paths = e.target.checked; build(); } }), 'Оставить имена файлов и папок (по умолчанию скрыты)')),
+    h('textarea', { class: 'input rep-text', id: 'rep-text', readonly: true, rows: 12, 'aria-label': 'Текст отчёта', value: 'Собираю отчёт…' }),
+    h('div', { class: 'mf' },
+      h('button', { class: 'btn', type: 'button', onclick: done, text: 'Закрыть' }),
+      h('button', { class: 'btn', type: 'button', onclick: save, text: 'Сохранить файлом' }),
+      h('button', { class: 'btn', type: 'button', onclick: copy, text: 'Копировать' }),
+      h('button', { class: 'btn primary', type: 'button', id: 'rep-open', onclick: () => { if (R.res) window.open(R.res.url, '_blank', 'noopener'); }, text: 'Открыть на GitHub' })));
+  bg.append(dlg);
+  document.body.append(bg);
+  build();
+}
+
 /* ---------- API ---------- */
 class AuthError extends Error {}
 async function api(method, path, body) {
@@ -711,6 +751,9 @@ function pageSettings() {
       h('div', { class: 'ok-t' }, h('span', { class: 'dot' }), `${ST.cfg['ui-listen'].value}:${ST.cfg['ui-port'].value}`),
       h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Интерфейс слушает только этот компьютер. Чтобы открыть его с других ваших устройств, опубликуйте его через Tailscale (tailscale serve) и добавьте имя в настройку ui-hosts. В интернет он не выставляется.' }),
       h('div', { class: 'kv' }, h('span', { text: 'Токен доступа' }), h('span', { class: 'mono', text: '~/.config/gdsync/ui-token' }))),
+    h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Что-то не работает?' }),
+      h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Соберём отчёт без паролей, почты и имён файлов. Вы прочитаете его и сами решите, отправлять ли на GitHub.' }),
+      h('button', { class: 'btn', type: 'button', id: 'report-btn', onclick: reportDialog, text: 'Сообщить о проблеме' })),
     h('div', { class: 'note info' }, h('b', { text: 'Облака' }), h('div', { text: 'Позже сюда добавятся WebDAV, Dropbox и OneDrive.' })));
   return [main, side];
 }

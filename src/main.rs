@@ -301,6 +301,35 @@ enum Cmd {
         #[arg(long)]
         clear: bool,
     },
+    /// Prepare a problem report for GitHub (secrets and file names are removed; nothing is sent by itself)
+    #[command(
+        long_about = "Build a report about a problem: version, system, state, settings and the latest warnings, errors and \
+                      events. Tokens, keys, e-mail, host names and your home folder are removed, and file and folder names \
+                      are hidden unless you pass --with-paths. By default the text is only printed, so you can read it. \
+                      With --github it is shown and, after you confirm, sent as an issue to the project on GitHub using \
+                      the `gh` tool (if `gh` is not signed in, the address of the prefilled issue page is printed instead).",
+        after_long_help = "Examples:\n  gdsync report\n  gdsync report --note \"sync stops on a big folder\" --output report.md\n  gdsync report --github"
+    )]
+    Report {
+        /// Short title of the problem (default: taken from the last error)
+        #[arg(long)]
+        title: Option<String>,
+        /// What happened, in your words
+        #[arg(long)]
+        note: Option<String>,
+        /// Keep file and folder names from the log in the report
+        #[arg(long)]
+        with_paths: bool,
+        /// Write the report to this file instead of printing it
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Create the issue on GitHub (asks first; `--yes` skips the question)
+        #[arg(long)]
+        github: bool,
+        /// Do not ask for confirmation
+        #[arg(long)]
+        yes: bool,
+    },
     /// Pause synchronization (the daemon keeps running)
     #[command(
         long_about = "Stop all automatic synchronization: no passes, nothing is uploaded, downloaded or deleted. A pass that \
@@ -884,6 +913,39 @@ fn run(cli: Cli) -> Result<u8, String> {
             out(json, || url.clone(), || json!({"url": url}));
             if !print && !json {
                 let _ = std::process::Command::new("xdg-open").arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            }
+            Ok(0)
+        }
+        Cmd::Report { title, note, with_paths, output, github, yes } => {
+            let conn = db()?;
+            let st = daemon::request(&json!({"cmd": "status"}), std::time::Duration::from_secs(2)).ok();
+            let r = gdsync::report::build(&conn, st.as_ref(), title.as_deref().unwrap_or(""), note.as_deref().unwrap_or(""), with_paths);
+            if json {
+                println!("{}", json!({"title": r.title, "body": r.body, "url": gdsync::report::new_issue_url(&r)}));
+                return Ok(0);
+            }
+            if let Some(f) = &output {
+                write_private(f, format!("# {}\n\n{}", r.title, r.body).as_bytes())?;
+                eprintln!("report saved to {}", f.display());
+            } else {
+                println!("# {}\n\n{}", r.title, r.body);
+            }
+            if github {
+                if !yes {
+                    eprint!("\nSend this as an issue to github.com/{}? [y/N] ", gdsync::report::REPO);
+                    let mut a = String::new();
+                    std::io::stdin().read_line(&mut a).map_err(|e| e.to_string())?;
+                    if !matches!(a.trim().to_lowercase().as_str(), "y" | "yes" | "д" | "да") {
+                        eprintln!("not sent");
+                        return Ok(0);
+                    }
+                }
+                if gdsync::report::gh_ready() {
+                    println!("{}", gdsync::report::submit_gh(&r)?);
+                } else {
+                    eprintln!("`gh` is not installed or not signed in (`gh auth login`); open this address and press \"Submit new issue\":");
+                    println!("{}", gdsync::report::new_issue_url(&r));
+                }
             }
             Ok(0)
         }

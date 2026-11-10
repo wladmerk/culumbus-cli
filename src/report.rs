@@ -1,0 +1,318 @@
+//! Отчёт о проблеме: текст для GitHub issue без секретов и личных данных.
+//! Ничего не отправляется само: текст показывается, человек решает, куда его отдать.
+use crate::{config, events};
+use rusqlite::Connection;
+use serde_json::Value;
+
+/// Куда отправлять отчёты.
+pub const REPO: &str = "wladmerk/gdsync";
+/// Сколько символов тела помещаем в адрес страницы нового issue (длиннее браузеры не берут).
+const URL_BODY_MAX: usize = 5500;
+
+pub struct Report {
+    pub title: String,
+    pub body: String,
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-_.~+/=".contains(c)
+}
+
+/// Заменяет секреты и личные данные: токены Google, ключи клиента, почту, домашнюю папку, имя пользователя.
+pub fn scrub(text: &str, home: &str, user: &str, extra: &[String]) -> String {
+    let mut s = text.to_string();
+    for x in extra.iter().filter(|x| x.len() > 3) {
+        s = s.replace(x.as_str(), "<скрыто>");
+    }
+    if home.len() > 1 {
+        s = s.replace(home, "~");
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut word = String::new();
+    let flush = |w: &mut String, out: &mut String| {
+        if !w.is_empty() {
+            out.push_str(&scrub_word(w, user));
+            w.clear();
+        }
+    };
+    for c in s.chars() {
+        if is_word(c) || c == '@' || c == ':' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+fn scrub_word(w: &str, user: &str) -> String {
+    let lower = w.to_ascii_lowercase();
+    let secret = lower.starts_with("ya29.")
+        || lower.starts_with("1//")
+        || lower.starts_with("gocspx-")
+        || lower.contains(".apps.googleusercontent.com")
+        || lower.starts_with("ghp_")
+        || lower.starts_with("github_pat_")
+        || lower.starts_with("bearer")
+        || lower.starts_with("token=")
+        || lower.starts_with("code=")
+        || (w.len() >= 32 && w.chars().all(|c| c.is_ascii_hexdigit()))
+        || (w.len() >= 40 && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) && w.chars().any(|c| c.is_ascii_digit()));
+    if secret {
+        return "<секрет>".into();
+    }
+    if let Some(at) = w.find('@') {
+        if at > 0 && w[at + 1..].contains('.') {
+            return "<почта>".into();
+        }
+    }
+    if user.len() > 2 && w.contains(user) {
+        return w.replace(user, "<user>");
+    }
+    w.to_string()
+}
+
+/// Имя файла без содержимого: оставляем только расширение.
+fn mask_name(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    let last = path.rsplit('/').next().unwrap_or(path);
+    match last.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 6 && ext.chars().all(|c| c.is_ascii_alphanumeric()) => format!("<файл>.{ext}"),
+        _ => "<файл>".into(),
+    }
+}
+
+fn run(cmd: &str, args: &[&str]) -> String {
+    std::process::Command::new(cmd)
+        .args(args)
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+fn os_name() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string())))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn secret_values(conn: &Connection) -> Vec<String> {
+    let mut v = vec![];
+    if let Ok(e) = conn.query_row("SELECT email FROM accounts WHERE id=1", [], |r| r.get::<_, String>(0)) {
+        v.push(e);
+    }
+    if let Ok(h) = config::get(conn, "ui-hosts") {
+        v.extend(h.split(',').map(|x| x.trim().to_string()));
+    }
+    if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
+        v.push(h.trim().to_string());
+    }
+    v
+}
+
+fn fmt_ts(ts: i64) -> String {
+    // SAFETY: localtime_r пишет только в переданный tm.
+    unsafe {
+        let t: libc::time_t = ts as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+    }
+}
+
+/// Собирает отчёт. `status` — ответ демона (если он запущен), `with_paths` — оставить имена файлов в журнале.
+pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str, with_paths: bool) -> Report {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let user = std::env::var("USER").unwrap_or_default();
+    let extra = secret_values(conn);
+    let mut b = String::new();
+    let push = |b: &mut String, s: &str| {
+        b.push_str(s);
+        b.push('\n');
+    };
+    push(&mut b, "## Что случилось");
+    push(&mut b, if note.trim().is_empty() { "_(опишите: что делали, что ожидали, что получилось)_" } else { note.trim() });
+    push(&mut b, "");
+    push(&mut b, "## Окружение");
+    push(&mut b, &format!("- gdsync: {}", env!("CARGO_PKG_VERSION")));
+    push(&mut b, &format!("- ОС: {} (ядро {})", os_name(), run("uname", &["-r"])));
+    let de = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+    push(&mut b, &format!("- Рабочий стол: {} / {}", if de.is_empty() { "—" } else { &de }, if session.is_empty() { "—" } else { &session }));
+    for unit in ["gdsync.service", "gdsync-tray.service"] {
+        let st = run("systemctl", &["--user", "is-active", unit]);
+        push(&mut b, &format!("- {unit}: {}", if st.is_empty() { "нет данных" } else { &st }));
+    }
+    push(&mut b, "");
+    push(&mut b, "## Состояние");
+    let signed_in = config::dir().map(|d| d.join("token.json").exists()).unwrap_or(false);
+    push(&mut b, &format!("- Вход в Google: {}", if signed_in { "выполнен" } else { "не выполнен" }));
+    push(&mut b, &format!("- Папок подключено: {}", config::links(conn).map(|l| l.len()).unwrap_or(0)));
+    push(&mut b, &format!("- Корень диска: {}", if config::root_files_link(conn).ok().flatten().is_some() { "синхронизируется" } else { "выключен" }));
+    push(&mut b, &format!("- Конфликтов ждёт решения: {}", crate::pending::count(conn)));
+    match status {
+        Some(s) => {
+            push(&mut b, &format!("- Демон: работает, состояние `{}`, проходов {}", s["state"].as_str().unwrap_or("?"), s["passes"]));
+            if let Some(sum) = s["last_pass"]["result"]["summary"].as_str() {
+                push(&mut b, &format!("- Последний проход: {sum}"));
+            }
+        }
+        None => push(&mut b, "- Демон: не отвечает"),
+    }
+    push(&mut b, "");
+    push(&mut b, "## Настройки");
+    for (k, _, _) in config::KEYS {
+        let v = config::get(conn, k).unwrap_or_default();
+        let shown = match *k {
+            "root" | "ui-hosts" => if v.is_empty() { "(пусто)".to_string() } else { "(задано)".to_string() },
+            _ => v,
+        };
+        push(&mut b, &format!("- {k}: {shown}"));
+    }
+    let evs = |problems: bool, n: usize| {
+        events::list(conn, &events::Filter { problems, ..Default::default() }, n).unwrap_or_default()
+    };
+    let line = |e: &events::Ev| {
+        let place = if with_paths { e.path.clone() } else { mask_name(&e.path) };
+        let link = if with_paths || e.link == "/" { e.link.clone() } else { "<папка>".to_string() };
+        let tail = if e.detail.is_empty() { String::new() } else { format!(" — {}", e.detail) };
+        format!("{} {:<6} {:<13} {link} {place}{tail}", fmt_ts(e.ts), e.level, e.kind)
+    };
+    push(&mut b, "");
+    push(&mut b, "## Последние предупреждения и ошибки");
+    push(&mut b, "```");
+    let probs = evs(true, 20);
+    if probs.is_empty() {
+        push(&mut b, "(нет)");
+    }
+    for (_, e) in &probs {
+        push(&mut b, &line(e));
+    }
+    push(&mut b, "```");
+    push(&mut b, "");
+    push(&mut b, "## Последние события");
+    push(&mut b, "```");
+    for (_, e) in &evs(false, 15) {
+        push(&mut b, &line(e));
+    }
+    push(&mut b, "```");
+    push(&mut b, "");
+    push(&mut b, if with_paths { "_Имена файлов оставлены в отчёте._" } else { "_Имена файлов и папок скрыты, токены и почта вычищены._" });
+    let body = scrub(&b, &home, &user, &extra);
+    let title = if title.trim().is_empty() {
+        probs
+            .first()
+            .map(|(_, e)| scrub(&format!("Проблема: {} {}", e.kind, e.detail), &home, &user, &extra).chars().take(90).collect::<String>())
+            .unwrap_or_else(|| "Проблема в gdsync".into())
+    } else {
+        scrub(title.trim(), &home, &user, &extra)
+    };
+    Report { title, body }
+}
+
+fn pct(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+
+/// Адрес страницы нового issue с подставленным текстом (слишком длинное тело обрезается).
+pub fn new_issue_url(r: &Report) -> String {
+    let body: String = if r.body.chars().count() > URL_BODY_MAX {
+        let mut t: String = r.body.chars().take(URL_BODY_MAX).collect();
+        t.push_str("\n\n_(отчёт обрезан, полный текст скопируйте из gdsync)_");
+        t
+    } else {
+        r.body.clone()
+    };
+    format!("https://github.com/{REPO}/issues/new?title={}&body={}", pct(&r.title), pct(&body))
+}
+
+/// Есть ли готовый к работе `gh`.
+pub fn gh_ready() -> bool {
+    std::process::Command::new("gh")
+        .args(["auth", "status"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Создаёт issue через `gh`, возвращает адрес.
+pub fn submit_gh(r: &Report) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("gh")
+        .args(["issue", "create", "--repo", REPO, "--title", &r.title, "--body-file", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("не удалось запустить gh: {e}"))?;
+    child.stdin.take().ok_or("gh: нет stdin")?.write_all(r.body.as_bytes()).map_err(|e| e.to_string())?;
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(format!("gh: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_and_personal_data_are_scrubbed() {
+        let t = "open /home/ann/Docs/план.docx; mail ann.k@gmail.com; ya29.A0AbCdEf_ghij; 1//0gAbCdEfGhIj; \
+                 123-abc.apps.googleusercontent.com GOCSPX-abc123 deadbeefdeadbeefdeadbeefdeadbeef host=mypc";
+        let s = scrub(t, "/home/ann", "ann", &["mypc".to_string()]);
+        assert!(!s.contains("ann.k"), "{s}");
+        assert!(!s.contains("ya29"), "{s}");
+        assert!(!s.contains("1//0g"), "{s}");
+        assert!(!s.contains("googleusercontent"), "{s}");
+        assert!(!s.contains("GOCSPX"), "{s}");
+        assert!(!s.contains("deadbeef"), "{s}");
+        assert!(!s.contains("mypc"), "{s}");
+        assert!(!s.contains("/home/ann"), "{s}");
+        assert!(s.contains("~/Docs/план.docx"), "{s}");
+    }
+
+    #[test]
+    fn names_are_masked_and_url_is_encoded() {
+        assert_eq!(mask_name("a/b/План отпуска.docx"), "<файл>.docx");
+        assert_eq!(mask_name("Makefile"), "<файл>");
+        let r = Report { title: "a b".into(), body: "x&y\n".into() };
+        let u = new_issue_url(&r);
+        assert!(u.ends_with("title=a%20b&body=x%26y%0A"), "{u}");
+    }
+
+    #[test]
+    fn report_has_no_file_names_by_default() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::db::SCHEMA).unwrap();
+        let mut c = c;
+        events::add_many(&mut c, &[events::Ev::new(1, "Секретная папка", "error", "Паспорт.pdf", "boom", "error")]).unwrap();
+        let r = build(&c, None, "", "", false);
+        assert!(!r.body.contains("Паспорт"), "{}", r.body);
+        assert!(!r.body.contains("Секретная"), "{}", r.body);
+        assert!(r.body.contains("<файл>.pdf"));
+        assert!(r.title.starts_with("Проблема: error boom"), "{}", r.title);
+        let r2 = build(&c, None, "", "", true);
+        assert!(r2.body.contains("Паспорт.pdf"));
+    }
+}

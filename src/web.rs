@@ -359,6 +359,20 @@ fn api_log_clear(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true, "cleared": n}))
 }
 
+fn api_report(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let conn = db(ctx)?;
+    let st = daemon::status_json(&daemon::lock(&ctx.shared), &ctx.live);
+    let r = crate::report::build(
+        &conn,
+        Some(&st),
+        b["title"].as_str().unwrap_or(""),
+        b["note"].as_str().unwrap_or(""),
+        b["with_paths"].as_bool().unwrap_or(false),
+    );
+    Ok(json!({"ok": true, "title": r.title, "body": r.body, "url": crate::report::new_issue_url(&r), "repo": crate::report::REPO}))
+}
+
 fn api_settings(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let conn = db(ctx)?;
     let mut m = serde_json::Map::new();
@@ -893,6 +907,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
         ("POST", "/api/conflicts/clear") => api_conflicts_clear(ctx),
         ("POST", "/api/conflicts/resolve") => api_conflict_resolve(ctx, req),
         ("POST", "/api/log/clear") => api_log_clear(ctx, req),
+        ("POST", "/api/report") => api_report(ctx, req),
         ("GET", "/api/fs") => api_fs(req),
         ("POST", "/api/fs/mkdir") => api_fs_mkdir(req),
         ("POST", "/api/ignore") => (|| {
@@ -1288,6 +1303,12 @@ mod tests {
         assert_eq!((st, v["queued"].as_bool()), (200, Some(true)));
         assert_eq!(crate::pending::choice(&conn, lid, "dir/f.txt").as_deref(), Some("local"));
         assert!(matches!(_rx.try_recv(), Ok(Msg::Sync(..))), "решение запускает проход");
+
+        // отчёт о проблеме
+        let (st, v) = call(&c, "POST", "/api/report", r#"{"note":"не качается файл","title":"","with_paths":false}"#);
+        assert_eq!(st, 200);
+        assert!(v["body"].as_str().unwrap().contains("не качается файл"));
+        assert!(v["url"].as_str().unwrap().starts_with("https://github.com/wladmerk/gdsync/issues/new?title="));
 
         // обзор папок
         let base = d.join("fs");

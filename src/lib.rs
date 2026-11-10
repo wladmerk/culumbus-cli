@@ -10,6 +10,7 @@ pub mod engine;
 pub mod events;
 pub mod pending;
 pub mod push;
+pub mod report;
 pub mod rules;
 pub mod scan;
 pub mod state;
