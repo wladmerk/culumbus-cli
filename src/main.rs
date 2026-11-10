@@ -241,12 +241,15 @@ sign in and agree, and Google sends that browser to an address that does not loa
                       The interface is served by the daemon on 127.0.0.1 (settings ui-port and ui-listen); the token in \
                       ~/.config/gdsync/ui-token protects it. To reach it from other devices, publish it through Tailscale: \
                       `tailscale serve --bg <port>`, then allow the name: `gdsync config set ui-hosts <name>`.",
-        after_long_help = "Examples:\n  gdsync ui\n  gdsync ui --print     only print the address"
+        after_long_help = "Examples:\n  gdsync ui\n  gdsync ui --print     only print the address\n  gdsync ui --start     start the daemon if it was stopped, then open (used by the application shortcut)"
     )]
     Ui {
         /// Do not open the browser, only print the address
         #[arg(long)]
         print: bool,
+        /// Start the daemon first if it is not running (for launchers and shortcuts)
+        #[arg(long)]
+        start: bool,
     },
     /// Run the system tray icon (normally started by its own service)
     #[command(
@@ -496,6 +499,36 @@ fn db() -> Result<Connection, String> {
     let dir = config::dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     state::open_db(&config::db_path()?.to_string_lossy())
+}
+
+/// Поднимает остановленный демон: службой systemd, если она установлена, иначе процессом `gdsync daemon`; ждёт до 15 секунд.
+fn start_daemon(conn: &rusqlite::Connection) -> Result<(), String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let unit = |n: &str| Path::new(&home).join(".config/systemd/user").join(n).is_file();
+    let quiet = |c: &mut std::process::Command| c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().ok();
+    if unit("gdsync.service") {
+        quiet(std::process::Command::new("systemctl").args(["--user", "start", "gdsync.service"]));
+    } else {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        std::process::Command::new(exe)
+            .arg("daemon")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("could not start the daemon: {e}"))?;
+    }
+    if unit("gdsync-tray.service") && config::get(conn, "tray").map_or(false, |v| v == "on") {
+        quiet(std::process::Command::new("systemctl").args(["--user", "start", "gdsync-tray.service"]));
+    }
+    let t = std::time::Instant::now();
+    while !daemon::is_running() {
+        if t.elapsed() > Duration::from_secs(15) {
+            return Err("the daemon did not start in 15 seconds: see `journalctl --user -u gdsync`".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
 }
 
 fn out(json: bool, human: impl FnOnce() -> String, v: impl FnOnce() -> Value) {
@@ -921,13 +954,16 @@ fn run(cli: Cli) -> Result<u8, String> {
             do_sync(&mut conn, (link.drive_path != "/").then_some(link.drive_path), false, false, json)
         }
         Cmd::Pause | Cmd::Resume => unreachable!("handled below"),
-        Cmd::Ui { print } => {
+        Cmd::Ui { print, start } => {
             let conn = db()?;
             let port = config::get(&conn, "ui-port")?;
             if port == "0" {
                 return Err("the web interface is off: gdsync config set ui-port 8484, then restart the daemon".into());
             }
             let url = format!("http://127.0.0.1:{port}/?token={}", gdsync::web::ensure_token()?);
+            if start && !daemon::is_running() {
+                start_daemon(&conn)?;
+            }
             if !daemon::is_running() {
                 eprintln!("note: the daemon is not running, start it first (`gdsync daemon` or `gdsync service install`)");
             }

@@ -60,6 +60,7 @@ jobs:
       - name: Демон в комплект
         run: |
           cargo build --release --locked
+          mkdir -p tauri/src-tauri/binaries
           cp target/release/gdsync tauri/src-tauri/binaries/gdsync-x86_64-unknown-linux-gnu
       - name: Версия окна
         run: |
