@@ -11,7 +11,7 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${HOME}/.local"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/gdsync"
 YES=0 UPDATE=0 UNINSTALL=0 PURGE=0 NO_SERVICE=0 RUST=0 FORCE_BUILD=0
-CLIENT_FILE="" ROOT="" CONFLICT="" MODE="" UIHOST=""
+CLIENT_FILE="" ROOT="" CONFLICT="" MODE="" UIHOST="" TRAY=""
 
 say()  { printf '%s\n' "$*"; }
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
@@ -28,6 +28,7 @@ usage() {
   --root КАТАЛОГ      где будут лежать синхронизируемые папки (по умолчанию ~/GoogleDrive)
   --conflict cloud|local   кто побеждает при конфликте (по умолчанию cloud)
   --mode pc|server    куда ставим: pc (компьютер с рабочим столом) или server (домашний сервер, работает без входа в систему)
+  --tray on|off       значок в системном трее (по умолчанию спрашивается на pc с рабочим столом)
   --ui-host ИМЯ       имя, под которым интерфейс открывают по сети (например host.tailnet.ts.net для 'tailscale serve')
   --prefix КАТАЛОГ    куда ставить программу: КАТАЛОГ/bin/gdsync (по умолчанию ~/.local)
   --no-service        не создавать службу systemd
@@ -51,6 +52,7 @@ while [ $# -gt 0 ]; do
     --build) FORCE_BUILD=1 ;;
     --client-file) CLIENT_FILE="${2:?нужен путь к файлу}"; shift ;;
     --mode) MODE="${2:?нужно pc или server}"; shift ;;
+    --tray) TRAY="${2:?нужно on или off}"; shift ;;
     --ui-host) UIHOST="${2:?нужно имя}"; shift ;;
     --root) ROOT="${2:?нужен каталог}"; shift ;;
     --conflict) CONFLICT="${2:?нужно cloud или local}"; shift ;;
@@ -76,6 +78,11 @@ yesno() { # yesno "Вопрос" y|n
 
 if [ "$UNINSTALL" = 1 ]; then
   step "Удаление"
+  TRAYUNIT="$HOME/.config/systemd/user/gdsync-tray.service"
+  if [ -f "$TRAYUNIT" ]; then
+    systemctl --user disable --now gdsync-tray.service 2>/dev/null || true
+    rm -f "$TRAYUNIT"
+  fi
   UNIT="$HOME/.config/systemd/user/gdsync.service"
   if [ -f "$UNIT" ]; then
     systemctl --user disable --now gdsync.service 2>/dev/null || true
@@ -95,6 +102,7 @@ fi
 [ "$(uname -s)" = Linux ] || die "установщик рассчитан на Linux"
 command -v systemctl >/dev/null || { [ "$NO_SERVICE" = 1 ] || die "нужен systemd (или запустите с --no-service и стартуйте 'gdsync daemon' сами)"; }
 [ -f "$SRC/Cargo.toml" ] || die "рядом с install.sh нет Cargo.toml: запускайте его из клона репозитория"
+if [ -n "$TRAY" ]; then case "$TRAY" in on|off) ;; *) die "--tray: on или off" ;; esac; fi
 if [ -n "$MODE" ]; then case "$MODE" in pc|server) ;; *) die "--mode: pc или server" ;; esac; fi
 if [ -n "$CONFLICT" ]; then case "$CONFLICT" in cloud|local) ;; *) die "--conflict: cloud или local" ;; esac; fi
 if [ -n "$CLIENT_FILE" ]; then [ -r "$CLIENT_FILE" ] || die "не читается файл ключей: $CLIENT_FILE"; fi
@@ -207,9 +215,19 @@ if [ "$MODE" = server ]; then
   if [ -n "$UIHOST" ]; then "$BIN" config set ui-hosts "$UIHOST" >/dev/null && say "Интерфейс разрешён для имени $UIHOST"; fi
 fi
 
+if [ -z "$TRAY" ]; then
+  TRAY=off
+  if [ "$MODE" = pc ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && [ "$NO_SERVICE" = 0 ]; then
+    say "Значок в трее показывает состояние (галочка, синхронизация, пауза, красная метка при проблеме) и меню."
+    say "GNOME: нужно расширение AppIndicator. Hyprland и подобные: панель с модулем tray (waybar)."
+    if yesno "Показывать значок в трее?" y; then TRAY=on; fi
+  fi
+fi
+
 if [ "$NO_SERVICE" = 0 ]; then
   step "Служба systemd"
   "$BIN" service install
+  if [ "$TRAY" = on ]; then "$BIN" config set tray on >/dev/null && say "Значок в трее включён."; fi
   if command -v loginctl >/dev/null && [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]; then
     say "Служба работает, пока вы вошли в систему. Чтобы синхронизация шла и без входа (например, на сервере), нужен linger."
     if yesno "Включить linger (loginctl enable-linger)?" "$([ "$MODE" = server ] && echo y || echo n)"; then loginctl enable-linger "$USER" && say "Linger включён."; fi

@@ -1,7 +1,7 @@
 //! gdsync: двусторонняя синхронизация папок Google Drive (демон + CLI). Описание: docs/CLI-SPEC.md.
 use clap::{Parser, Subcommand};
 use gdsync::{
-    auth, cache, config, daemon, drive, events, state,
+    auth, cache, config, daemon, drive, events, state, tray,
     sync::{self, CycleOpts, Report},
     tree,
 };
@@ -229,6 +229,17 @@ enum Cmd {
         #[arg(long)]
         print: bool,
     },
+    /// Run the system tray icon (normally started by its own service)
+    #[command(
+        long_about = "Show a status icon in the system tray (StatusNotifierItem: GNOME with the AppIndicator extension, KDE, \
+                      waybar and other panels with a tray module). Blue check: all synced; arrows: syncing; grey pause: paused; \
+                      red mark: a problem, a conflict or no sign-in. Click opens the web interface, the menu has sync now and \
+                      pause. Normally started by the user service gdsync-tray, which `gdsync config set tray on` installs and \
+                      starts; the process ends by itself when the setting is switched off. On a bar without systemd integration \
+                      (e.g. Hyprland) start it from the compositor config: `exec-once = gdsync tray`.",
+        after_long_help = "Examples:\n  gdsync config set tray on     show the icon (installs and starts the service)\n  gdsync config set tray off    hide it\n  gdsync tray                   run in this terminal (needs `gdsync config set tray on` first)"
+    )]
+    Tray,
     /// Show what was synced recently (the activity log)
     #[command(
         long_about = "Show the most recent events: what was downloaded, uploaded, trashed, renamed, which conflicts were \
@@ -329,6 +340,7 @@ SETTINGS
   root            a path                    local root for `gdsync add` without --to
   ignore-defaults on (default) | off        the built-in ignore list (lock and temp files);
                                             your own rules: `gdsync ignore`
+  tray            off (default) | on        icon in the system tray (own service; `gdsync tray` runs it by hand)
   ui-port         8484 (default); 0 = off   port of the web interface (restart the daemon to apply)
   ui-listen       127.0.0.1 (default)       address of the web interface; keep it local
   ui-hosts        host names, comma separated
@@ -580,6 +592,7 @@ fn run(cli: Cli) -> Result<u8, String> {
             println!("daemon stopped");
             Ok(0)
         }
+        Cmd::Tray => tray::run().map(|_| 0),
         Cmd::Service { action } => service(action).map(|_| 0),
         Cmd::SelfUpdate { check } => self_update(check).map(|_| 0),
         Cmd::Login { client_file, no_login } => {
@@ -905,6 +918,9 @@ fn run(cli: Cli) -> Result<u8, String> {
                 }
                 ConfigCmd::Set { key, value } => {
                     let v = config::set(&conn, &key, &value)?;
+                    if key == "tray" {
+                        tray::apply(v == "on");
+                    }
                     out(json, || format!("{key} = {v}"), || json!({key.clone(): v}));
                 }
             }
@@ -1117,8 +1133,12 @@ fn service(action: ServiceCmd) -> Result<(), String> {
             ctl(&["enable", "gdsync.service"])?;
             ctl(&["restart", "gdsync.service"])?; // уже работающая служба должна подхватить новый бинарник
             println!("installed and started: {} (logs: journalctl --user -u gdsync)", unit.display());
+            if db().ok().map_or(false, |c| config::get(&c, "tray").map_or(false, |v| v == "on")) {
+                tray::apply(true); // значок на новом бинарнике
+            }
         }
         ServiceCmd::Uninstall => {
+            tray::remove_unit();
             let _ = ctl(&["disable", "--now", "gdsync.service"]);
             let _ = std::fs::remove_file(&unit);
             ctl(&["daemon-reload"])?;

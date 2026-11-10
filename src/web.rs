@@ -886,6 +886,9 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
             let (k, v) = (b["key"].as_str().unwrap_or(""), b["value"].as_str().unwrap_or(""));
             let conn = db(ctx)?;
             let v = config::set(&conn, k, v).map_err(|e| (400, e))?;
+            if k == "tray" {
+                crate::tray::apply(v == "on");
+            }
             Ok(json!({"ok": true, "key": k, "value": v}))
         })(),
         ("POST", "/api/pause") | ("POST", "/api/resume") => {
