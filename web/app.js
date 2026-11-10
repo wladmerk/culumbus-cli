@@ -312,6 +312,9 @@ function pageStatus() {
     h('div', { class: 'kv' }, h('span', { text: 'Побеждает при конфликте' }), h('span', { text: st.settings.conflict === 'local' ? 'этот компьютер' : 'облако' })));
 
   const parts = [h('h2', { text: 'Сводка' }), summary];
+  const big2 = [...st.links_list].sort((a, b) => b.size - a.size).slice(0, 2);
+  if (big2.length) parts.push(h('section', { class: 'feed' }, h('h3', { style: 'font-size:18px;font-weight:800', text: 'Крупнейшие папки' }),
+    h('div', { class: 'tiles' }, big2.map((l, i) => h('div', { class: i ? 'g' : 'y' }, h('div', { style: 'font-weight:800;font-size:15px;overflow-wrap:anywhere', text: l.drive_path }), h('div', { style: 'font-size:13px', text: `${bytes(l.size)} · ${nf.format(l.items)} эл.` }))))));
   if (p.active) {
     const frac = p.total ? p.done / p.total : 0, R = 34, C = 2 * Math.PI * R;
     const ring = document.createElementNS(SVGNS, 'svg');
@@ -328,9 +331,6 @@ function pageStatus() {
         h('div', { style: 'min-width:0' }, h('div', { style: 'font-weight:800;overflow-wrap:anywhere', text: p.link || 'Drive' }), h('div', { class: 'muted', text: p.total ? `${nf.format(p.done)} из ${nf.format(p.total)}` : '' }))),
       p.current ? h('div', { class: 'muted', style: 'font-size:13px;overflow-wrap:anywhere', text: p.current }) : null));
   }
-  const big2 = [...st.links_list].sort((a, b) => b.size - a.size).slice(0, 2);
-  if (big2.length) parts.push(h('section', { class: 'feed' }, h('h3', { style: 'font-size:18px;font-weight:800', text: 'Крупнейшие папки' }),
-    h('div', { class: 'tiles' }, big2.map((l, i) => h('div', { class: i ? 'g' : 'y' }, h('div', { style: 'font-weight:800;font-size:15px;overflow-wrap:anywhere', text: l.drive_path }), h('div', { style: 'font-size:13px', text: `${bytes(l.size)} · ${nf.format(l.items)} эл.` }))))));
   return [main, h('aside', { class: 'side' }, parts)];
 }
 
