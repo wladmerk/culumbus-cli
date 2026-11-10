@@ -3,6 +3,7 @@ pub mod auth;
 pub mod cache;
 pub mod config;
 pub mod conflict;
+pub mod crash;
 pub mod daemon;
 pub mod db;
 pub mod drive;

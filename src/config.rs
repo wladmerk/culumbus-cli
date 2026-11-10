@@ -285,6 +285,12 @@ pub fn locate(conn: &Connection, drive_path: &str) -> Result<(Link, String), Str
             return Err(format!("`{dp}` is the root of a link: use `gdsync remove` to stop syncing it"));
         }
     }
+    // файл прямо в корне Drive: он принадлежит связи «файлы корня», если она включена
+    if !dp.trim_start_matches('/').contains('/') {
+        if let Some(l) = root_files_link(conn)? {
+            return Ok((l, dp.trim_start_matches('/').to_string()));
+        }
+    }
     Err(format!("`{dp}` is not inside any link (see `gdsync list`)"))
 }
 
@@ -550,9 +556,17 @@ mod tests {
         assert_eq!(links(&c).unwrap().len(), 1, "папочные связи не видят связь файлов корня");
         // папочная связь рядом с корнем не конфликтует с ней
         add_link(&c, "B", "/tmp/gdsync-rf-root/B").unwrap();
+        // отдельный файл корня принадлежит связи файлов корня и исключается отдельно
+        let (lk, rel) = locate(&c, "Server.docx").unwrap();
+        assert_eq!((lk.drive_path.as_str(), rel.as_str()), ("/", "Server.docx"));
+        assert_eq!(locate(&c, "A/x.txt").unwrap().0.drive_path, "A", "папочная связь важнее");
+        add_exclusion(&c, &lk, &rel).unwrap();
+        assert!(is_excluded("Server.docx", &exclusions(&c, lk.id).unwrap()));
+        assert!(!is_excluded("Other.docx", &exclusions(&c, lk.id).unwrap()));
         assert!(remove_link(&c, "/").is_err(), "обычным удалением её не убрать");
         set_root_files(&c, false).unwrap();
         assert!(root_files_link(&c).unwrap().is_none());
+        assert!(locate(&c, "Server.docx").is_err(), "без связи файлов корня файл ничей");
         assert_eq!(links(&c).unwrap().len(), 2);
     }
 }

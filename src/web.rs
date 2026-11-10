@@ -373,6 +373,11 @@ fn api_report(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true, "title": r.title, "body": r.body, "url": crate::report::new_issue_url(&r), "repo": crate::report::REPO}))
 }
 
+fn api_crash_dismiss() -> Result<Value, (u16, String)> {
+    crate::crash::dismiss();
+    Ok(json!({"ok": true}))
+}
+
 fn api_settings(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let conn = db(ctx)?;
     let mut m = serde_json::Map::new();
@@ -528,7 +533,15 @@ fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         // файлы прямо в корне Drive синхронизируются отдельной галочкой
         let (count, size) = t.nodes.iter().filter(|n| !n.folder && !n.path.contains('/')).fold((0i64, 0i64), |a, n| (a.0 + 1, a.1 + n.size));
         let link = config::root_files_link(&conn).map_err(|e| (500, e))?;
-        out["root_files"] = json!({"enabled": link.is_some(), "local_dir": link.map(|l| l.local_dir), "count": count, "size": size});
+        let excluded = link.as_ref().map(|l| config::exclusions(&conn, l.id).unwrap_or_default()).unwrap_or_default();
+        let mut files: Vec<Value> = t
+            .nodes
+            .iter()
+            .filter(|n| !n.folder && !n.path.contains('/'))
+            .map(|n| json!({"name": n.name, "path": n.path, "size": n.size, "excluded": config::is_excluded(&n.path, &excluded)}))
+            .collect();
+        files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        out["root_files"] = json!({"enabled": link.is_some(), "local_dir": link.map(|l| l.local_dir), "count": count, "size": size, "files": files});
     }
     Ok(out)
 }
@@ -644,7 +657,7 @@ fn api_include(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
             },
         ));
     }
-    let queued = queue_sync(ctx, Some(link.drive_path.clone()), false)?;
+    let queued = queue_sync(ctx, (link.drive_path != "/").then(|| link.drive_path.clone()), false)?;
     Ok(json!({"ok": true, "included": rel, "queued": queued}))
 }
 
@@ -944,6 +957,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
         ("POST", "/api/conflicts/resolve") => api_conflict_resolve(ctx, req),
         ("POST", "/api/log/clear") => api_log_clear(ctx, req),
         ("POST", "/api/report") => api_report(ctx, req),
+        ("POST", "/api/crash/dismiss") => api_crash_dismiss(),
         ("GET", "/api/fs") => api_fs(req),
         ("POST", "/api/fs/mkdir") => api_fs_mkdir(req),
         ("POST", "/api/ignore") => (|| {

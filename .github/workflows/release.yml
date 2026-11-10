@@ -1,6 +1,7 @@
 name: release
-# Выпуск: git tag v0.1.0 && git push origin v0.1.0  ->  бинарник x86_64 Linux в Releases.
-# Собирается на Ubuntu 22.04 (glibc 2.35), чтобы запускаться на Arch, Fedora и Debian 12+.
+# Выпуск: git tag vX.Y.Z && git push origin vX.Y.Z  ->  бинарники x86_64 и aarch64 (Raspberry Pi 64-bit) в Releases.
+# Собирается на Ubuntu 22.04 (glibc 2.35), чтобы запускаться на Arch, Fedora, Debian 12+ и Raspberry Pi OS bookworm.
+# aarch64 собирается кросс-компилятором на том же сервере; тесты идут на x86_64.
 on:
   push:
     tags: ["v*"]
@@ -19,13 +20,28 @@ jobs:
         run: cargo test --release --locked
       - name: Сборка
         run: cargo build --release --locked
-      - name: Пакет
+      - name: Кросс-сборка aarch64
+        id: arm
+        continue-on-error: true
         run: |
-          name="gdsync-$GITHUB_REF_NAME-x86_64-linux"
-          mkdir "$name"
-          cp target/release/gdsync "$name/"
-          tar czf "$name.tar.gz" "$name"
-          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          rustup target add aarch64-unknown-linux-gnu
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+          cargo build --release --locked --target aarch64-unknown-linux-gnu
+          file target/aarch64-unknown-linux-gnu/release/gdsync
+      - name: Пакеты
+        run: |
+          pack() {
+            name="gdsync-$GITHUB_REF_NAME-$1-linux"
+            mkdir "$name"
+            cp "$2" "$name/gdsync"
+            tar czf "$name.tar.gz" "$name"
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          }
+          pack x86_64 target/release/gdsync
+          if [ "${{ steps.arm.outcome }}" = success ]; then pack aarch64 target/aarch64-unknown-linux-gnu/release/gdsync; else echo "::warning::сборка aarch64 не удалась, выпуск только для x86_64"; fi
       - name: Релиз
         env:
           GH_TOKEN: ${{ github.token }}

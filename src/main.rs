@@ -481,6 +481,7 @@ fn main() -> ExitCode {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    gdsync::crash::install_hook();
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => ExitCode::from(code),
@@ -885,10 +886,11 @@ fn run(cli: Cli) -> Result<u8, String> {
             // путь должен существовать на Диске или в локальной папке связи: опечатка не должна тихо ничего не значить
             if !Path::new(&link.local_dir).join(&rel).exists() {
                 need_login(&conn)?;
-                check_drive_path(&mut conn, &format!("{}/{rel}", link.drive_path), false)?;
+                check_drive_path(&mut conn, &if link.drive_path == "/" { rel.clone() } else { format!("{}/{rel}", link.drive_path) }, false)?;
             }
             config::add_exclusion(&conn, &link, &rel)?;
             let n = state::forget_under(&mut conn, link.id, &rel)?;
+            let link = config::Link { drive_path: if link.drive_path == "/" { String::new() } else { link.drive_path.clone() }, ..link };
             out(
                 json,
                 || {
@@ -914,9 +916,9 @@ fn run(cli: Cli) -> Result<u8, String> {
                 });
             }
             if !json {
-                println!("included {}/{rel}; syncing it now...", link.drive_path);
+                println!("included {}/{rel}; syncing it now...", if link.drive_path == "/" { "" } else { &link.drive_path });
             }
-            do_sync(&mut conn, Some(link.drive_path), false, false, json)
+            do_sync(&mut conn, (link.drive_path != "/").then_some(link.drive_path), false, false, json)
         }
         Cmd::Pause | Cmd::Resume => unreachable!("handled below"),
         Cmd::Ui { print } => {

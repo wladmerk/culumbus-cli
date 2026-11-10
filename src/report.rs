@@ -168,6 +168,18 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
         None => push(&mut b, "- Демон: не отвечает"),
     }
     push(&mut b, "");
+    if let Some(c) = crate::crash::read() {
+        push(&mut b, "");
+        push(&mut b, "## Авария");
+        push(&mut b, &format!("- {} (версия {}, поток `{}`) в {}", fmt_ts(c["ts"].as_i64().unwrap_or(0)), c["version"].as_str().unwrap_or("?"), c["thread"].as_str().unwrap_or("?"), c["location"].as_str().unwrap_or("?")));
+        push(&mut b, &format!("- Сообщение: {}", c["message"].as_str().unwrap_or("?")));
+        push(&mut b, "```");
+        for l in c["backtrace"].as_str().unwrap_or("").lines().take(60) {
+            push(&mut b, l);
+        }
+        push(&mut b, "```");
+    }
+    push(&mut b, "");
     push(&mut b, "## Настройки");
     for (k, _, _) in config::KEYS {
         let v = config::get(conn, k).unwrap_or_default();
@@ -207,7 +219,9 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
     push(&mut b, "");
     push(&mut b, if with_paths { "_Имена файлов оставлены в отчёте._" } else { "_Имена файлов и папок скрыты, токены и почта вычищены._" });
     let body = scrub(&b, &home, &user, &extra);
-    let title = if title.trim().is_empty() {
+    let title = if title.trim().is_empty() && crate::crash::read().is_some() {
+        scrub(&format!("Авария: {}", crate::crash::read().map(|c| c["message"].as_str().unwrap_or("").to_string()).unwrap_or_default()), &home, &user, &extra).chars().take(90).collect::<String>()
+    } else if title.trim().is_empty() {
         probs
             .first()
             .map(|(_, e)| scrub(&format!("Проблема: {} {}", e.kind, e.detail), &home, &user, &extra).chars().take(90).collect::<String>())

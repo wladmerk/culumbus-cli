@@ -123,8 +123,8 @@ function pickDir(start, title) {
 }
 
 /* ---------- сообщить о проблеме ---------- */
-function reportDialog() {
-  const R = { title: '', note: '', paths: false, res: null };
+function reportDialog(title0) {
+  const R = { title: title0 || '', note: '', paths: false, res: null };
   const bg = h('div', { class: 'modal-bg', onclick: (e) => { if (e.target === bg) done(); } });
   const onkey = (e) => { if (e.key === 'Escape') done(); };
   const done = () => { document.removeEventListener('keydown', onkey); bg.remove(); };
@@ -142,7 +142,7 @@ function reportDialog() {
     const a = h('a', { href: URL.createObjectURL(new Blob([full()], { type: 'text/markdown' })), download: 'gdsync-report.md' });
     document.body.append(a); a.click(); a.remove();
   }
-  const title = h('input', { class: 'input', type: 'text', id: 'rep-title', placeholder: 'Коротко: что не так (необязательно)', 'aria-label': 'Заголовок', oninput: (e) => { R.title = e.target.value; } });
+  const title = h('input', { class: 'input', type: 'text', id: 'rep-title', placeholder: 'Коротко: что не так (необязательно)', 'aria-label': 'Заголовок', value: title0 || '', oninput: (e) => { R.title = e.target.value; } });
   const note = h('textarea', { class: 'input', id: 'rep-note', rows: 3, placeholder: 'Что делали, что ожидали и что получилось', 'aria-label': 'Описание', oninput: (e) => { R.note = e.target.value; } });
   const rebuild = () => build();
   title.addEventListener('change', rebuild); note.addEventListener('change', rebuild);
@@ -262,6 +262,11 @@ function pageStatus() {
 
   const banners = [];
   if (!acc.signed_in) banners.push(h('div', { class: 'note info', role: 'note' }, h('b', { text: 'Вход в Google не выполнен' }), h('div', null, 'Без входа синхронизация не работает. ', h('a', { href: '#/connect', text: 'Подключить Google' }), '.')));
+  if (st.crash) banners.push(h('div', { class: 'note err', role: 'alert' }, h('b', { text: 'Программа аварийно остановила проход' }),
+    h('div', { text: `${when(st.crash.ts)} (версия ${st.crash.version}): ${st.crash.message}. Демон продолжает работать. Отчёт поможет это исправить.` }),
+    h('div', { style: 'display:flex;gap:8px;margin-top:8px' },
+      h('button', { class: 'btn sm primary', type: 'button', onclick: () => reportDialog('Авария: ' + st.crash.message), text: 'Сообщить о проблеме' }),
+      h('button', { class: 'btn sm', type: 'button', onclick: async () => { try { await api('POST', '/api/crash/dismiss'); poll(true); } catch (e) { toast(e.message, true); } }, text: 'Скрыть' }))));
   if (state === 'needs_reauth') banners.push(h('div', { class: 'note err', role: 'alert' }, h('b', { text: 'Доступ к Google закрыт' }), h('div', null, h('a', { href: '#/connect', text: 'Войти заново' }), '.')));
   const lastErr = st.last_pass && st.last_pass.result && st.last_pass.result.ok === false ? st.last_pass.result.error : null;
   if (lastErr && state !== 'needs_reauth') banners.push(h('div', { class: 'note err', role: 'alert' }, h('b', { text: 'Ошибка прохода' }), h('div', { text: lastErr })));
@@ -501,16 +506,34 @@ async function toggleRootFiles(on) {
   } catch (e) { toast(e.message, true); }
   redrawFolders();
 }
+async function toggleRootFile(f, on) {
+  try {
+    await api('POST', on ? '/api/include' : '/api/exclude', { drive_path: f.path });
+    toast(on ? `Файл «${f.name}» снова синхронизируется` : `Файл «${f.name}» исключён: на компьютере и в Drive он остаётся как есть`);
+    await reloadTree(); poll(true);
+  } catch (e) { toast(e.message, true); }
+  redrawFolders();
+}
 function rootFilesCard() {
   const rf = F.rootFiles;
   if (!rf) return null;
   const noRoot = !F.root;
   const cb = h('input', { type: 'checkbox', checked: rf.enabled, disabled: noRoot && !rf.enabled, onchange: (e) => toggleRootFiles(e.target.checked) });
-  return h('label', { class: 'card rootfiles' }, cb,
-    h('div', { class: 'grow' }, h('b', { text: 'Файлы из корня диска' }),
-      h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: noRoot && !rf.enabled
-        ? 'Сначала задайте корневую папку (вверху справа): файлы корня будут лежать в ней.'
-        : `Файлы, которые лежат прямо в корне Google Drive, вне папок: ${nf.format(rf.count)} шт., ${bytes(rf.size)}. На компьютере они появятся прямо в ${rf.local_dir || F.root}, подпапки корня эта галочка не трогает.` })));
+  const files = rf.files || [];
+  const off = files.filter((f) => f.excluded).length;
+  const list = rf.enabled && F.rfOpen && files.length
+    ? h('div', { class: 'rflist' }, files.map((f) => h('label', { class: 'rffile' },
+        h('input', { type: 'checkbox', checked: !f.excluded, onchange: (e) => toggleRootFile(f, e.target.checked) }),
+        h('span', { class: 'n', text: f.name }), h('span', { class: 'muted', text: bytes(f.size) }))))
+    : null;
+  return h('div', { class: 'card rootcard' },
+    h('label', { class: 'rootfiles' }, cb,
+      h('div', { class: 'grow' }, h('b', { text: 'Файлы из корня диска' }),
+        h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: noRoot && !rf.enabled
+          ? 'Сначала задайте корневую папку (вверху справа): файлы корня будут лежать в ней.'
+          : `Файлы, которые лежат прямо в корне Google Drive, вне папок: ${nf.format(rf.count)} шт., ${bytes(rf.size)}. На компьютере они появятся прямо в ${rf.local_dir || F.root}, подпапки корня эта галочка не трогает.` + (off ? ` Исключено файлов: ${off}.` : '') }))),
+    rf.enabled && files.length ? h('button', { class: 'linkbtn', type: 'button', style: 'margin:0 0 4px 52px', onclick: () => { F.rfOpen = !F.rfOpen; redrawFolders(); }, text: F.rfOpen ? 'Скрыть список файлов' : 'Выбрать файлы…' }) : null,
+    list);
 }
 function pageFolders() {
   if (!F.loaded) { F.loaded = true; loadKids('').then(redrawFolders); }

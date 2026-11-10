@@ -113,6 +113,7 @@ pub(crate) fn status_json(st: &Status, live: &Live) -> Value {
         "watch_failed": st.watch_failed,
         "progress": live.snapshot(),
         "last_pass": st.last,
+        "crash": crate::crash::brief(),
     })
 }
 
@@ -198,7 +199,24 @@ fn passed(result: &Result<Vec<Report>, String>) -> Value {
 
 /// Запускает проход, обновляет состояние и журнал. Второй результат: нужен ли быстрый повтор
 /// (файл на диске ещё пишут, загрузку отложили).
+/// Проход, который не роняет демон: паника записывается (`crash.json`), демон отвечает ошибкой и живёт дальше.
 fn run_cycle(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live, c: &CycleOpts) -> (Value, bool) {
+    match crate::crash::guarded(|| run_cycle_inner(conn, shared, live, c)) {
+        Ok(r) => r,
+        Err(msg) => {
+            log(&format!("the pass crashed: {msg} (see the web interface, `gdsync report`)"));
+            {
+                let mut st = lock(shared);
+                st.state = "error";
+                st.failures = st.failures.saturating_add(1);
+            }
+            live.end();
+            (json!({"ok": false, "error": format!("internal error: {msg}")}), false)
+        }
+    }
+}
+
+fn run_cycle_inner(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live, c: &CycleOpts) -> (Value, bool) {
     if c.dry_run {
         // пробный проход ничего не меняет: не считается проходом, не трогает состояние демона и расписание
         let result = sync::cycle(conn, c, live);

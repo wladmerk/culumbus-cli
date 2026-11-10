@@ -111,11 +111,16 @@ if [ -n "$CLIENT_FILE" ]; then [ -r "$CLIENT_FILE" ] || die "не читаетс
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$SRC/Cargo.toml" | head -1)"
 SLUG="$(git -C "$SRC" remote get-url origin 2>/dev/null | sed -E 's#^(git@github.com:|https://github.com/)##; s#\.git$##')"
 SLUG="${SLUG:-wladmerk/gdsync}"
-ASSET="gdsync-v$VERSION-x86_64-linux.tar.gz"
+case "$(uname -m)" in
+  x86_64) ARCH=x86_64 ;;
+  aarch64|arm64) ARCH=aarch64 ;;
+  *) ARCH="" ;;
+esac
+ASSET="gdsync-v$VERSION-$ARCH-linux.tar.gz"
 NEWBIN=""
 
 download() {
-  [ "$(uname -m)" = x86_64 ] || return 1
+  [ -n "$ARCH" ] || return 1
   local tmp; tmp="$(mktemp -d)"
   if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
     gh release download "v$VERSION" -R "$SLUG" -p "$ASSET" -p "$ASSET.sha256" -D "$tmp" >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }

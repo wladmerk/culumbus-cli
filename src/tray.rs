@@ -32,6 +32,9 @@ pub fn classify(status: Option<&Value>, signed_in: bool) -> (Look, String) {
         let (done, total) = (p["done"].as_i64().unwrap_or(0), p["total"].as_i64().unwrap_or(0));
         return (Look::Syncing, if total > 0 { format!("Синхронизация: {done} из {total}") } else { "Синхронизация…".into() });
     }
+    if !s["crash"].is_null() {
+        return (Look::Problem, "Была авария: откройте интерфейс и отправьте отчёт".into());
+    }
     if s["state"] == "error" {
         return (Look::Problem, "Ошибка последнего прохода".into());
     }
@@ -416,6 +419,9 @@ mod tests {
         let ok = json!({"state": "idle", "paused": false, "progress": {"active": false}, "last_pass": {"result": {"reports": [{"error": null, "errors": [], "guard": null, "conflicts": 0}]}}});
         assert_eq!(classify(Some(&ok), true).0, Look::Ok);
         assert_eq!(classify(None, true).0, Look::Offline);
+        let mut crashed = ok.clone();
+        crashed["crash"] = json!({"message": "boom"});
+        assert_eq!(classify(Some(&crashed), true).0, Look::Problem, "была авария");
         assert_eq!(classify(Some(&ok), false).0, Look::Problem, "нет входа");
         let mut p = ok.clone();
         p["paused"] = json!(true);
