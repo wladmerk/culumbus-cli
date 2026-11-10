@@ -192,8 +192,12 @@ pub struct Link {
     pub local_dir: String,
 }
 
+/// Служебное имя связи «файлы корня Drive» (папкой Drive быть не может: обычные пути никогда не равны "/").
+pub const ROOT_FILES: &str = "/";
+
+/// Связи с папками Drive. Связь «файлы корня» сюда не входит: см. `root_files_link`.
 pub fn links(conn: &Connection) -> Result<Vec<Link>, String> {
-    let mut st = conn.prepare("SELECT id,drive_path,local_dir FROM links ORDER BY id").map_err(e)?;
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir FROM links WHERE drive_path<>'/' ORDER BY id").map_err(e)?;
     let rows = st
         .query_map([], |r| Ok(Link { id: r.get(0)?, drive_path: r.get(1)?, local_dir: r.get(2)? }))
         .map_err(e)?;
@@ -327,6 +331,52 @@ pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<
         0
     };
     Ok((Link { id, drive_path, local_dir }, adopted))
+}
+
+/// Связь «файлы корня Drive»: синхронизирует только файлы (не папки), лежащие прямо в корне Drive, с файлами
+/// прямо в корневой папке программы (настройка `root`, без подпапок).
+pub fn root_files_link(conn: &Connection) -> Result<Option<Link>, String> {
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir FROM links WHERE drive_path='/'").map_err(e)?;
+    let mut rows = st
+        .query_map([], |r| Ok(Link { id: r.get(0)?, drive_path: r.get(1)?, local_dir: r.get(2)? }))
+        .map_err(e)?;
+    rows.next().transpose().map_err(e)
+}
+
+/// Включает или выключает синхронизацию файлов корня. При включении нужна корневая папка (`root`).
+pub fn set_root_files(conn: &Connection, enable: bool) -> Result<(), String> {
+    let cur = root_files_link(conn)?;
+    match (enable, cur) {
+        (true, Some(_)) | (false, None) => Ok(()),
+        (true, None) => {
+            let root = get(conn, "root")?;
+            if root.is_empty() || !Path::new(&root).is_absolute() {
+                return Err("set the root folder first: `gdsync root set <dir>` (files of the Drive root are kept there)".into());
+            }
+            if links(conn)?.iter().any(|l| l.local_dir == root) {
+                return Err(format!("`{root}` is already the local folder of a link"));
+            }
+            conn.execute(
+                "INSERT INTO links(drive_path,local_dir,added_at) VALUES('/',?1,strftime('%s','now'))",
+                params![root],
+            )
+            .map_err(e)?;
+            Ok(())
+        }
+        (false, Some(l)) => {
+            conn.execute_batch("BEGIN; PRAGMA defer_foreign_keys=ON;").map_err(e)?;
+            let r = conn
+                .execute("DELETE FROM nodes WHERE link_id=?1", [l.id])
+                .and_then(|_| conn.execute("DELETE FROM links WHERE id=?1", [l.id]));
+            match r {
+                Ok(_) => conn.execute_batch("COMMIT;").map_err(e),
+                Err(x) => {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    Err(e(x))
+                }
+            }
+        }
+    }
 }
 
 /// Удаляет связь и её базу. Файлы на диске и в облаке не трогаются.
@@ -481,5 +531,26 @@ mod tests {
         remove_link(&c, "sync-test").unwrap();
         let left: i64 = c.query_row("SELECT count(*) FROM nodes", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn root_files_link_is_separate_from_folder_links() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::db::SCHEMA).unwrap();
+        assert!(root_files_link(&c).unwrap().is_none());
+        assert!(set_root_files(&c, true).is_err(), "без корневой папки нельзя");
+        put_raw(&c, "root", "/tmp/gdsync-rf-root").unwrap();
+        add_link(&c, "A", "/tmp/gdsync-rf-root/A").unwrap();
+        set_root_files(&c, true).unwrap();
+        set_root_files(&c, true).unwrap(); // повторно: ничего
+        let l = root_files_link(&c).unwrap().unwrap();
+        assert_eq!((l.drive_path.as_str(), l.local_dir.as_str()), (ROOT_FILES, "/tmp/gdsync-rf-root"));
+        assert_eq!(links(&c).unwrap().len(), 1, "папочные связи не видят связь файлов корня");
+        // папочная связь рядом с корнем не конфликтует с ней
+        add_link(&c, "B", "/tmp/gdsync-rf-root/B").unwrap();
+        assert!(remove_link(&c, "/").is_err(), "обычным удалением её не убрать");
+        set_root_files(&c, false).unwrap();
+        assert!(root_files_link(&c).unwrap().is_none());
+        assert_eq!(links(&c).unwrap().len(), 2);
     }
 }

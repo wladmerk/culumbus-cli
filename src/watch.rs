@@ -33,6 +33,8 @@ pub fn relevant(ev: &Event, ignored: &dyn Fn(&Path) -> bool) -> bool {
 pub struct Watch {
     w: RecommendedWatcher,
     dirs: HashSet<String>,
+    /// Папки без подпапок (корневая папка для связи «файлы корня»).
+    flat: HashSet<String>,
     /// Папки, за которыми следить не удалось (например, исчерпан лимит inotify): для них остаётся опрос.
     pub failed: Vec<String>,
 }
@@ -46,7 +48,7 @@ impl Watch {
             Err(_) => wake(), // ошибка слежения: на всякий случай проверим сами
         })
         .map_err(|e| e.to_string())?;
-        Ok(Watch { w, dirs: HashSet::new(), failed: vec![] })
+        Ok(Watch { w, dirs: HashSet::new(), flat: HashSet::new(), failed: vec![] })
     }
 
     /// Привести набор наблюдаемых папок к `dirs`: новые добавить, убранные снять. Возвращает сообщения для журнала.
@@ -78,8 +80,37 @@ impl Watch {
         msgs
     }
 
+    /// То же для папок, за которыми следим только на одном уровне (без подпапок).
+    pub fn sync_flat(&mut self, dirs: &[String]) -> Vec<String> {
+        let mut msgs = vec![];
+        let want: HashSet<&String> = dirs.iter().collect();
+        let gone: Vec<String> = self.flat.iter().filter(|d| !want.contains(d)).cloned().collect();
+        for d in gone {
+            let _ = self.w.unwatch(Path::new(&d));
+            self.flat.remove(&d);
+            self.failed.retain(|f| *f != d);
+            msgs.push(format!("stopped watching {d} (files only)"));
+        }
+        for d in dirs {
+            if self.flat.contains(d) || self.failed.contains(d) {
+                continue;
+            }
+            match self.w.watch(Path::new(d), RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    self.flat.insert(d.clone());
+                    msgs.push(format!("watching {d} (files only)"));
+                }
+                Err(e) => {
+                    self.failed.push(d.clone());
+                    msgs.push(format!("cannot watch {d} ({e}); polling only for it"));
+                }
+            }
+        }
+        msgs
+    }
+
     pub fn count(&self) -> usize {
-        self.dirs.len()
+        self.dirs.len() + self.flat.len()
     }
 }
 

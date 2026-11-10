@@ -107,6 +107,8 @@ pub struct Filter {
     pub before_id: Option<i64>,
     /// Только события новее этого id (живое обновление страницы).
     pub after_id: Option<i64>,
+    /// Только события не старше этого времени (секунды Unix).
+    pub since_ts: Option<i64>,
 }
 
 /// Удалить события (все, либо только указанных видов, либо только предупреждения и ошибки); возвращает число удалённых.
@@ -125,12 +127,12 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<(i64, Ev)
         .prepare(
             "SELECT id,ts,link,kind,path,detail,level FROM events
              WHERE (?1 IS NULL OR link=?1) AND (?2 IS NULL OR instr(',' || ?2 || ',', ',' || kind || ',') > 0) AND (?3=0 OR level<>'ok')
-               AND (?4 IS NULL OR id<?4) AND (?6 IS NULL OR id>?6)
+               AND (?4 IS NULL OR id<?4) AND (?6 IS NULL OR id>?6) AND (?7 IS NULL OR ts>=?7)
              ORDER BY id DESC LIMIT ?5",
         )
         .map_err(e)?;
     let rows = st
-        .query_map(params![f.link, f.kind, f.problems as i64, f.before_id, limit as i64, f.after_id], |r| {
+        .query_map(params![f.link, f.kind, f.problems as i64, f.before_id, limit as i64, f.after_id, f.since_ts], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 Ev { ts: r.get(1)?, link: r.get(2)?, kind: r.get(3)?, path: r.get(4)?, detail: r.get(5)?, level: r.get(6)? },
@@ -200,6 +202,9 @@ mod tests {
         let fresh = list(&c, &Filter { after_id: Some(top), ..Default::default() }, 10).unwrap();
         assert_eq!(fresh.len(), 1);
         assert_eq!(fresh[0].1.path, "new.txt");
+        // свежие: только не старше границы времени
+        assert_eq!(list(&c, &Filter { since_ts: Some(102), problems: true, ..Default::default() }, 10).unwrap().len(), 2);
+        assert_eq!(list(&c, &Filter { since_ts: Some(103), problems: true, ..Default::default() }, 10).unwrap().len(), 1);
         // очистка: по видам, только проблемы, всё
         assert_eq!(clear(&c, Some("download,upload"), false).unwrap(), 3);
         assert_eq!(clear(&c, None, true).unwrap(), 2, "предупреждения и ошибки");

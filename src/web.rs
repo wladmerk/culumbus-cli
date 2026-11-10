@@ -327,6 +327,7 @@ fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     st["ok"] = json!(true);
     st["links_list"] = json!(rows);
     st["totals"] = json!({"links": links.len(), "items": items_total, "size": size_total, "disk_free": free});
+    st["root_files"] = json!({"enabled": config::root_files_link(&conn).ok().flatten().map(|l| l.local_dir)});
     st["account"] = json!({"signed_in": signed_in, "email": email, "client": ctx.dir.join("client.json").exists()});
     st["settings"] = json!({"conflict": config::get(&conn, "conflict").ok(), "poll_interval": config::get(&conn, "poll-interval").ok(),
                             "root": config::get(&conn, "root").ok()});
@@ -341,6 +342,7 @@ fn api_log(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         problems: req.query.get("problems").map_or(false, |v| v == "1"),
         before_id: req.query.get("before").and_then(|v| v.parse().ok()),
         after_id: req.query.get("after").and_then(|v| v.parse().ok()),
+        since_ts: req.query.get("since").and_then(|v| v.parse().ok()),
     };
     let limit = req.query.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 500);
     let rows = events::list(&conn, &f, limit).map_err(|e| (500, e))?;
@@ -506,7 +508,21 @@ fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         })
         .collect();
     let free = links.first().and_then(|l| disk_free(&l.local)).or_else(|| config::get(&conn, "root").ok().and_then(|r| disk_free(&r)));
-    Ok(json!({"ok": true, "path": path, "children": rows, "disk_free": free, "root": config::get(&conn, "root").unwrap_or_default()}))
+    let mut out = json!({"ok": true, "path": path, "children": rows, "disk_free": free, "root": config::get(&conn, "root").unwrap_or_default()});
+    if path.is_empty() {
+        // файлы прямо в корне Drive синхронизируются отдельной галочкой
+        let (count, size) = t.nodes.iter().filter(|n| !n.folder && !n.path.contains('/')).fold((0i64, 0i64), |a, n| (a.0 + 1, a.1 + n.size));
+        let link = config::root_files_link(&conn).map_err(|e| (500, e))?;
+        out["root_files"] = json!({"enabled": link.is_some(), "local_dir": link.map(|l| l.local_dir), "count": count, "size": size});
+    }
+    Ok(out)
+}
+
+fn api_root_files(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let on = body_json(req)?["enabled"].as_bool().ok_or((400, "enabled: true or false".to_string()))?;
+    config::set_root_files(&db(ctx)?, on).map_err(|e| (400, e))?;
+    let queued = if on { queue_sync(ctx, None, false)? } else { false };
+    Ok(json!({"ok": true, "enabled": on, "queued": queued}))
 }
 
 /// Поставить проход в очередь (если не пауза); ответа не ждём, ход виден в `progress`.
@@ -877,6 +893,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
             }
             Ok(json!({"ok": true, "removed": p.trim()}))
         })(),
+        ("POST", "/api/rootfiles") => api_root_files(ctx, req),
         ("POST", "/api/links") => api_link_add(ctx, req),
         ("POST", "/api/links/remove") => api_link_remove(ctx, req),
         ("POST", "/api/exclude") => api_exclude(ctx, req),
@@ -1235,6 +1252,8 @@ mod tests {
         assert_eq!(call(&c, "GET", &format!("/api/log?after={top}"), "").1["events"].as_array().unwrap().len(), 0);
         events::add_many(&mut conn, &[events::Ev::new(4, "A", "upload", "d", "", "ok")]).unwrap();
         assert_eq!(call(&c, "GET", &format!("/api/log?after={top}"), "").1["events"].as_array().unwrap().len(), 1, "живое обновление");
+        assert_eq!(call(&c, "GET", "/api/log?problems=1&since=3", "").1["events"].as_array().unwrap().len(), 1, "свежие проблемы");
+        assert_eq!(call(&c, "GET", "/api/log?problems=1&since=9", "").1["events"].as_array().unwrap().len(), 0, "старые не показываются");
         assert_eq!(call(&c, "POST", "/api/log/clear", r#"{"problems":true}"#).1["cleared"], 2);
         assert_eq!(call(&c, "POST", "/api/log/clear", r#"{"kind":"download"}"#).1["cleared"], 1);
         assert_eq!(call(&c, "POST", "/api/log/clear", "{}").1["cleared"], 1);

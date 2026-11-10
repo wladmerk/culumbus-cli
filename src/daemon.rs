@@ -361,6 +361,10 @@ pub fn run() -> Result<(), String> {
                 for m in w.sync_dirs(&dirs) {
                     log(&m);
                 }
+                let flat: Vec<String> = config::root_files_link(&conn).ok().flatten().map(|l| vec![l.local_dir]).unwrap_or_default();
+                for m in w.sync_flat(&flat) {
+                    log(&m);
+                }
                 let mut st = lock(&shared);
                 st.watching = w.count();
                 st.watch_failed = w.failed.clone();

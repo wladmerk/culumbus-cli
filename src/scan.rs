@@ -11,6 +11,28 @@ pub struct Local {
     pub ino: u64,
 }
 
+/// Только файлы прямо в папке (без подпапок): для связи «файлы корня».
+pub fn scan_flat(root: &Path) -> io::Result<(HashMap<String, Local>, usize)> {
+    let mut out = HashMap::new();
+    let mut skipped = 0;
+    for e in fs::read_dir(root)? {
+        let e = e?;
+        let ft = e.file_type()?;
+        if ft.is_symlink() {
+            skipped += 1;
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !ft.is_file() || name.starts_with(".gdsync-tmp-") {
+            continue;
+        }
+        let m = e.metadata()?;
+        let mtime_ns = m.modified()?.duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0);
+        out.insert(name, Local { mtime_ns, size: m.len() as i64, dir: false, ino: m.ino() });
+    }
+    Ok((out, skipped))
+}
+
 pub fn scan(root: &Path) -> io::Result<(HashMap<String, Local>, usize)> {
     let mut out = HashMap::new();
     let mut skipped = 0;
@@ -61,5 +83,24 @@ mod tests {
         assert_eq!(k, ["a", "a/b.txt"]);
         assert_eq!((m["a/b.txt"].size, m["a/b.txt"].dir, m["a"].dir), (2, false, true));
         assert_eq!(skipped, 1);
+    }
+}
+
+#[cfg(test)]
+mod flat_tests {
+    use super::*;
+
+    #[test]
+    fn flat_scan_takes_only_files_of_the_folder() {
+        let d = std::env::temp_dir().join(format!("gdsync-flat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(d.join("a.txt"), "a").unwrap();
+        fs::write(d.join("sub/b.txt"), "b").unwrap();
+        fs::write(d.join(".gdsync-tmp-x"), "t").unwrap();
+        let (m, _) = scan_flat(&d).unwrap();
+        assert_eq!(m.keys().collect::<Vec<_>>(), vec!["a.txt"], "ни подпапок, ни их файлов, ни временных");
+        assert_eq!(scan(&d).unwrap().0.len(), 3, "обычный скан видит и подпапки");
+        let _ = fs::remove_dir_all(&d);
     }
 }

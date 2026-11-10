@@ -387,17 +387,24 @@ pub fn run_link(
     }
     let tr = tree::build(items, root, mode);
     let pre = format!("{sub}/");
-    let sub_id = tr
-        .list
-        .iter()
-        .find(|(i, p)| *p == sub && i.is_folder())
-        .map(|(i, _)| i.id.clone())
-        .ok_or_else(|| format!("drive folder not found: {sub}"))?;
-    let mut cloud: HashMap<String, drive::Item> = tr
-        .list
-        .iter()
-        .filter_map(|(i, p)| p.strip_prefix(pre.as_str()).map(|r| (r.to_string(), (*i).clone())))
-        .collect();
+    let flat = link.drive_path == config::ROOT_FILES; // «файлы корня»: только файлы прямо в корне Drive
+    let (sub_id, mut cloud): (String, HashMap<String, drive::Item>) = if flat {
+        (
+            root.to_string(),
+            tr.list.iter().filter(|(i, p)| !i.is_folder() && !p.contains('/')).map(|(i, p)| (p.clone(), (*i).clone())).collect(),
+        )
+    } else {
+        let sub_id = tr
+            .list
+            .iter()
+            .find(|(i, p)| *p == sub && i.is_folder())
+            .map(|(i, _)| i.id.clone())
+            .ok_or_else(|| format!("drive folder not found: {sub}"))?;
+        (
+            sub_id,
+            tr.list.iter().filter_map(|(i, p)| p.strip_prefix(pre.as_str()).map(|r| (r.to_string(), (*i).clone()))).collect(),
+        )
+    };
     // Drawings, Forms, ярлыки: ни скачать, ни выгрузить; в план не берём, чтобы не повторять пропуск на каждом проходе
     let before = cloud.len();
     cloud.retain(|_, it| it.is_folder() || it.is_gdoc() || !it.mime.starts_with("application/vnd.google-apps."));
@@ -412,7 +419,7 @@ pub fn run_link(
     let n0 = cloud.len();
     cloud.retain(|k, it| !o.rules.is_ignored(k, it.is_folder()));
     rep.ignored = n0 - cloud.len();
-    let (mut local, _) = scan::scan(Path::new(local_dir)).map_err(|e| e.to_string())?;
+    let (mut local, _) = if flat { scan::scan_flat(Path::new(local_dir)) } else { scan::scan(Path::new(local_dir)) }.map_err(|e| e.to_string())?;
     let mut base = state::load_base_in(conn, Some(link.id))?;
     if !ex.is_empty() {
         local.retain(|k, _| !config::is_excluded(k, &ex));
@@ -804,6 +811,8 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
         if links.is_empty() {
             return Err(format!("no link for `{only}`"));
         }
+    } else {
+        links.extend(config::root_files_link(conn)?); // файлы корня идут последними
     }
     if links.is_empty() {
         // связей ещё нет, но вход выполнен: загрузить список Drive, на нём строится дерево в интерфейсе

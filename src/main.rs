@@ -24,6 +24,7 @@ QUICK START
   gdsync add sync-test --to ~/GDriveTest          or choose the local folder yourself
   gdsync exclude \"1.Project/Archive\"             leave a subfolder out of a link
   gdsync ignore add \"*.log\"                       never sync files matching a pattern
+  gdsync root-files on                            also sync files lying directly in the Drive root
   gdsync service install                          start the daemon at login (or run `gdsync daemon`)
   gdsync ui                                       open the web interface
   gdsync status                                   check on it (also: gdsync log, gdsync pause / resume)
@@ -167,6 +168,20 @@ enum Cmd {
     Root {
         #[command(subcommand)]
         action: RootCmd,
+    },
+    /// Sync the files that lie directly in the Drive root (not in a folder)
+    #[command(
+        name = "root-files",
+        long_about = "Files that lie directly in the root of My Drive (outside any folder) cannot be a link of their own. \
+                      `gdsync root-files on` syncs all of them with the files that lie directly in your root folder \
+                      (`gdsync root set`); subfolders of the root folder are not touched by this. `off` stops it: \
+                      files stay where they are. `status` shows the state. Ignore rules and the conflict policy apply as usual.",
+        after_long_help = "Examples:\n  gdsync root-files on\n  gdsync root-files status\n  gdsync root-files off"
+    )]
+    RootFiles {
+        /// on | off | status
+        #[arg(value_parser = ["on", "off", "status"])]
+        action: String,
     },
     /// Start syncing a Drive folder (does the first sync)
     #[command(
@@ -654,6 +669,31 @@ fn run(cli: Cli) -> Result<u8, String> {
             tree_cmd(&mut conn, path, depth, files, json)?;
             Ok(0)
         }
+        Cmd::RootFiles { action } => {
+            let mut conn = db()?;
+            if action == "status" {
+                let l = config::root_files_link(&conn)?;
+                out(
+                    json,
+                    || match &l {
+                        Some(l) => format!("on: files of the Drive root <-> {}", l.local_dir),
+                        None => "off".into(),
+                    },
+                    || json!({"enabled": l.is_some(), "local_dir": l.as_ref().map(|l| l.local_dir.clone())}),
+                );
+                return Ok(0);
+            }
+            need_login(&conn)?;
+            config::set_root_files(&conn, action == "on")?;
+            if action == "on" {
+                if !json {
+                    println!("files of the Drive root are now synced; syncing now...");
+                }
+                return do_sync(&mut conn, None, false, false, json);
+            }
+            out(json, || "stopped: the files stay where they are".into(), || json!({"enabled": false}));
+            Ok(0)
+        }
         Cmd::Root { action } => {
             let conn = db()?;
             match action {
@@ -786,7 +826,7 @@ fn run(cli: Cli) -> Result<u8, String> {
                 out(json, || format!("cleared {n} event(s)"), || json!({"cleared": n}));
                 return Ok(0);
             }
-            let rows = events::list(&conn, &events::Filter { link, kind, problems, before_id: None, after_id: None }, limit)?;
+            let rows = events::list(&conn, &events::Filter { link, kind, problems, before_id: None, after_id: None, since_ts: None }, limit)?;
             if json {
                 println!("{}", json!({"events": rows.iter().map(|(id, e)| e.to_json(*id)).collect::<Vec<_>>()}));
             } else if rows.is_empty() {
