@@ -48,10 +48,58 @@ pub fn classify(status: Option<&Value>, signed_in: bool) -> (Look, String) {
 
 // ---- рисование значка ----
 
-const BLUE: [u8; 3] = [0x45, 0x72, 0xB8];
-const GRAY: [u8; 3] = [0x7A, 0x82, 0x8C];
 const WHITE: [u8; 3] = [255, 255, 255];
 const RED: [u8; 3] = [0xE5, 0x48, 0x4D];
+
+/// Цвета значка: основной фон, фон «неактивных» состояний (пауза, нет демона) и рисунок поверх фона.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Palette {
+    pub base: [u8; 3],
+    pub idle: [u8; 3],
+    pub glyph: [u8; 3],
+}
+
+impl Palette {
+    /// Цветной значок (синий).
+    pub const COLOR: Palette = Palette { base: [0x45, 0x72, 0xB8], idle: [0x7A, 0x82, 0x8C], glyph: WHITE };
+    /// Тёмный монохромный значок (для светлой панели).
+    pub const DARK: Palette = Palette { base: [0x23, 0x27, 0x2C], idle: [0x7A, 0x82, 0x8C], glyph: WHITE };
+    /// Светлый монохромный значок (для тёмной панели).
+    pub const LIGHT: Palette = Palette { base: [0xF0, 0xF2, 0xF5], idle: [0xA4, 0xAB, 0xB4], glyph: [0x1B, 0x1E, 0x22] };
+}
+
+/// Палитра по настройке `tray-style` (auto | light | dark | color); `dark_desktop`: у рабочего стола тёмная тема.
+pub fn palette(style: &str, dark_desktop: bool) -> Palette {
+    match style {
+        "color" => Palette::COLOR,
+        "light" => Palette::LIGHT,
+        "dark" => Palette::DARK,
+        _ => {
+            if dark_desktop {
+                Palette::LIGHT
+            } else {
+                Palette::DARK
+            }
+        }
+    }
+}
+
+/// Тёмная ли тема рабочего стола: портал freedesktop (GNOME, KDE и др.), затем gsettings. Неизвестно: считаем тёмной.
+pub fn desktop_is_dark() -> bool {
+    let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    if let Some(o) = run(
+        "gdbus",
+        &["call", "--session", "--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.ReadOne", "org.freedesktop.appearance", "color-scheme"],
+    ) {
+        if let Some(n) = o.split("uint32").nth(1).and_then(|t| t.trim_start().chars().next()) {
+            return n == '1';
+        }
+    }
+    if let Some(o) = run("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"]) {
+        return o.contains("dark");
+    }
+    true
+}
 
 fn seg_dist(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -77,11 +125,11 @@ fn ring_point(deg: f32, r: f32) -> (f32, f32) {
 }
 
 /// Цвет точки значка (прямой RGBA) или None, если прозрачная.
-fn sample(look: Look, x: f32, y: f32) -> Option<[u8; 4]> {
+fn sample(look: Look, pal: Palette, x: f32, y: f32) -> Option<[u8; 4]> {
     if !in_rrect(x, y) {
         return None;
     }
-    let base = if matches!(look, Look::Paused | Look::Offline) { GRAY } else { BLUE };
+    let base = if matches!(look, Look::Paused | Look::Offline) { pal.idle } else { pal.base };
     let mut c = base;
     let stroke = 0.045f32;
     let glyph = match look {
@@ -108,7 +156,7 @@ fn sample(look: Look, x: f32, y: f32) -> Option<[u8; 4]> {
         Look::Offline => seg_dist(x, y, (0.32, 0.32), (0.68, 0.68)) <= stroke * 1.2 || seg_dist(x, y, (0.68, 0.32), (0.32, 0.68)) <= stroke * 1.2,
     };
     if glyph {
-        c = WHITE;
+        c = pal.glyph;
     }
     if look == Look::Problem {
         let (bx, by) = (0.73f32, 0.73f32);
@@ -123,7 +171,7 @@ fn sample(look: Look, x: f32, y: f32) -> Option<[u8; 4]> {
 }
 
 /// Значок нужного размера в ARGB32 (порядок байт сети), с 4×4 сглаживанием.
-pub fn render(look: Look, size: u32) -> ksni::Icon {
+pub fn render(look: Look, pal: Palette, size: u32) -> ksni::Icon {
     const N: u32 = 4;
     let mut data = Vec::with_capacity((size * size * 4) as usize);
     for py in 0..size {
@@ -133,7 +181,7 @@ pub fn render(look: Look, size: u32) -> ksni::Icon {
                 for sx in 0..N {
                     let x = (px as f32 + (sx as f32 + 0.5) / N as f32) / size as f32;
                     let y = (py as f32 + (sy as f32 + 0.5) / N as f32) / size as f32;
-                    if let Some(c) = sample(look, x, y) {
+                    if let Some(c) = sample(look, pal, x, y) {
                         r += c[0] as u32;
                         g += c[1] as u32;
                         b += c[2] as u32;
@@ -154,6 +202,7 @@ pub fn render(look: Look, size: u32) -> ksni::Icon {
 struct GdTray {
     look: Look,
     text: String,
+    pal: Palette,
 }
 
 fn open_ui() {
@@ -198,7 +247,7 @@ impl ksni::Tray for GdTray {
         }
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        [22, 32, 48, 64].iter().map(|&s| render(self.look, s)).collect()
+        [22, 32, 48, 64].iter().map(|&s| render(self.look, self.pal, s)).collect()
     }
     fn attention_icon_pixmap(&self) -> Vec<ksni::Icon> {
         self.icon_pixmap()
@@ -258,6 +307,10 @@ impl ksni::Tray for GdTray {
     }
 }
 
+fn tray_pal(handle: &ksni::blocking::Handle<GdTray>) -> Palette {
+    handle.update(|t| t.pal).unwrap_or(Palette::DARK)
+}
+
 fn tray_enabled(conn: &rusqlite::Connection) -> bool {
     config::get(conn, "tray").map_or(false, |v| v == "on")
 }
@@ -265,20 +318,30 @@ fn tray_enabled(conn: &rusqlite::Connection) -> bool {
 /// `gdsync tray`: работает, пока настройка `tray` равна `on`; сам завершается, когда её выключают.
 pub fn run() -> Result<(), String> {
     let conn = state::open_db(&config::db_path()?.to_string_lossy())?;
-    let tray = GdTray { look: Look::Offline, text: "Запуск…".into() };
+    let mut dark = desktop_is_dark();
+    let style_now = |conn: &rusqlite::Connection| config::get(conn, "tray-style").unwrap_or_else(|_| "auto".into());
+    let tray = GdTray { look: Look::Offline, text: "Запуск…".into(), pal: palette(&style_now(&conn), dark) };
     let handle = tray
         .spawn()
         .map_err(|e| format!("cannot show the tray icon: {e} (a StatusNotifier host is needed: GNOME requires the AppIndicator extension)"))?;
-    let mut last = (Look::Offline, String::new());
+    let mut last = (Look::Offline, String::new(), tray_pal(&handle));
+    let mut tick = 0u32;
     loop {
+        tick += 1;
+        if tick % 3 == 0 {
+            dark = desktop_is_dark(); // тему проверяем реже: это внешний вызов
+        }
+        let pal = palette(&style_now(&conn), dark);
         let status = daemon::request(&json!({"cmd": "status"}), Duration::from_secs(2)).ok();
         let signed_in = config::token_path().map_or(false, |p| p.exists());
-        let now = classify(status.as_ref(), signed_in);
+        let (look0, text0) = classify(status.as_ref(), signed_in);
+        let now = (look0, text0, pal);
         if now != last {
-            let (look, text) = now.clone();
+            let (look, text, pal) = now.clone();
             if handle.update(|t| {
                 t.look = look;
                 t.text = text;
+                t.pal = pal;
             })
             .is_none()
             {
@@ -373,18 +436,26 @@ mod tests {
     #[test]
     fn icons_are_drawn() {
         for look in [Look::Ok, Look::Syncing, Look::Paused, Look::Offline, Look::Problem] {
-            let i = render(look, 32);
+            let i = render(look, Palette::COLOR, 32);
             assert_eq!(i.data.len(), 32 * 32 * 4);
             assert_eq!(i.data[0], 0, "угол прозрачный");
             let centre = &i.data[((16 * 32 + 16) * 4) as usize..][..4];
             assert_eq!(centre[0], 255, "центр непрозрачный ({look:?})");
         }
         // у проблемы в правом нижнем углу красная точка
-        let p = render(Look::Problem, 64);
+        let p = render(Look::Problem, Palette::COLOR, 64);
         let px = &p.data[((50 * 64 + 50) * 4) as usize..][..4];
         assert!(px[1] > 200 && px[2] < 120, "красный бейдж: {px:?}");
         // разные состояния выглядят по-разному
-        assert_ne!(render(Look::Ok, 32).data, render(Look::Paused, 32).data);
-        assert_ne!(render(Look::Ok, 32).data, render(Look::Syncing, 32).data);
+        assert_ne!(render(Look::Ok, Palette::COLOR, 32).data, render(Look::Paused, Palette::COLOR, 32).data);
+        assert_ne!(render(Look::Ok, Palette::COLOR, 32).data, render(Look::Syncing, Palette::COLOR, 32).data);
+        // светлая и тёмная палитры различаются, фон светлого значка светлый, тёмного тёмный
+        let (l, d) = (render(Look::Ok, Palette::LIGHT, 32), render(Look::Ok, Palette::DARK, 32));
+        let corner = |i: &ksni::Icon| i.data[((4 * 32 + 8) * 4 + 1) as usize];
+        assert!(corner(&l) > 200 && corner(&d) < 80, "{} {}", corner(&l), corner(&d));
+        assert_eq!(palette("auto", true), Palette::LIGHT);
+        assert_eq!(palette("auto", false), Palette::DARK);
+        assert_eq!(palette("color", true), Palette::COLOR);
+        assert_eq!(palette("dark", true), Palette::DARK);
     }
 }

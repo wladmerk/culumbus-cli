@@ -341,6 +341,9 @@ SETTINGS
   ignore-defaults on (default) | off        the built-in ignore list (lock and temp files);
                                             your own rules: `gdsync ignore`
   tray            off (default) | on        icon in the system tray (own service; `gdsync tray` runs it by hand)
+  tray-style      auto (default) | light | dark | color
+                                            icon colours: auto follows the desktop theme (white icon on a dark
+                                            panel, black on a light one); light = for dark panels, dark = for light panels
   ui-port         8484 (default); 0 = off   port of the web interface (restart the daemon to apply)
   ui-listen       127.0.0.1 (default)       address of the web interface; keep it local
   ui-hosts        host names, comma separated
