@@ -273,15 +273,17 @@ function pageStatus() {
         h('div', { class: 'grow' }, h('div', { class: 't', text: 'Файлы корня Drive' }), h('div', { class: 's', text: st.root_files.enabled })),
         h('div', { class: 'size', text: '' }), h('span', { class: 'chip ok', text: 'Включено' }))
     : null;
+  const topLinks = st.links_list.filter((l) => !l.drive_path.includes('/')); // только папки из корня Drive, без вложенных
+  const nested = st.links_list.length - topLinks.length;
   const folders = (st.links_list.length || rfRow)
-    ? h('div', { class: 'rows' }, st.links_list.slice(0, 6).map((l) => {
+    ? h('div', { class: 'rows' }, topLinks.map((l) => {
         const [cls, label] = linkState(l);
         return h('div', { class: 'row' },
           h('div', { class: 'tile' }, icon('folder', 22)),
           h('div', { class: 'grow' }, h('div', { class: 't', text: l.drive_path }), h('div', { class: 's', text: l.local_dir + (l.excluded.length ? ` · исключено: ${l.excluded.length}` : '') })),
           h('div', { class: 'size', text: bytes(l.size) }),
           h('span', { class: 'chip ' + cls, text: label }));
-      }), rfRow)
+      }), rfRow, nested ? h('a', { class: 'muted', style: 'padding:6px 4px;font-size:13px', href: '#/folders', text: `и ещё вложенных: ${nested} (на странице «Папки»)` }) : null)
     : h('div', { class: 'empty' }, 'Папки ещё не добавлены. ', h('a', { href: '#/folders', text: 'Добавить папку' }));
 
   const main = h('main', { class: 'main' },
