@@ -107,11 +107,37 @@ fn tray_on() -> bool {
     Command::new(gdsync_bin()).args(["config", "get", "tray"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "on").unwrap_or(false)
 }
 
+/// AppImage сам в меню не встраивается: без `.desktop` и иконки оболочка не знает значка окна. Добавляем их при запуске.
+fn integrate_desktop(exe: &PathBuf) {
+    let Ok(home) = std::env::var("HOME") else { return };
+    let home = PathBuf::from(home);
+    let id = "io.github.wladmerk.gdsync";
+    let icon = home.join(".local/share/icons/hicolor/256x256/apps").join(format!("{id}.png"));
+    let entry = home.join(".local/share/applications").join(format!("{id}.desktop"));
+    let write = |p: &PathBuf, data: &[u8]| {
+        if std::fs::read(p).ok().as_deref() != Some(data) {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(p, data);
+        }
+    };
+    write(&icon, include_bytes!("../icons/128x128@2x.png"));
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName=gdsync (окно)\nComment=Синхронизация Google Drive\nExec=\"{}\"\nIcon={id}\nCategories=Network;FileTransfer;\nStartupWMClass=gdsync-app\nTerminal=false\n",
+        exe.display()
+    );
+    write(&entry, text.as_bytes());
+}
+
 /// Записывает путь к этому приложению: значок в трее открывает окно через него.
 fn remember_self() {
     let me = std::env::var("APPIMAGE").ok().map(PathBuf::from).or_else(|| std::env::current_exe().ok());
     let dir = std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config/gdsync"));
     if let (Some(me), Some(dir)) = (me, dir) {
+        if std::env::var("APPIMAGE").is_ok() {
+            integrate_desktop(&me);
+        }
         if dir.is_dir() {
             let _ = std::fs::write(dir.join("window-cmd"), me.to_string_lossy().as_bytes());
         }
