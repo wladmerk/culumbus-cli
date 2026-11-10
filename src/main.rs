@@ -921,6 +921,7 @@ fn tree_cmd(conn: &mut Connection, path: Option<String>, depth: usize, files: bo
     let access = config::access_token()?;
     let mode = config::get(conn, "docs-format")?;
     let root = tree::root_id(&access)?;
+    let _ = config::put_raw(conn, "drive_root", &root); // интерфейс строит дерево по этому корню
     let (items, _) = cache::refresh(conn, &access, 1, false)?;
     let tr = tree::build(&items, &root, &mode);
     let base = match &path {

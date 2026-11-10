@@ -806,6 +806,14 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
         }
     }
     if links.is_empty() {
+        // связей ещё нет, но вход выполнен: загрузить список Drive, на нём строится дерево в интерфейсе
+        if !c.dry_run && config::token_path().map_or(false, |p| p.exists()) {
+            live.phase("listing", "");
+            let access = config::access_token()?;
+            let root = tree::root_id(&access)?;
+            let _ = config::put_raw(conn, "drive_root", &root);
+            cache::refresh(conn, &access, 1, false)?;
+        }
         return Ok(vec![]);
     }
     let o = opts_from_settings(conn, c)?;

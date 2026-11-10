@@ -390,7 +390,10 @@ fn load_tree(ctx: &Ctx, conn: &rusqlite::Connection) -> Result<Arc<TreeData>, (u
     }
     let root = config::get_raw(conn, "drive_root")
         .map_err(|e| (500, e))?
-        .ok_or((503, "the Drive list is not loaded yet: wait for the first pass".to_string()))?;
+        .ok_or_else(|| {
+            let _ = queue_sync(ctx, None, false); // список Drive ещё не загружен: запустить загрузку
+            (503, "the Drive list is loading, this can take a minute on the first run".to_string())
+        })?;
     let items = cache::load(conn).map_err(|e| (500, e))?;
     let tr = tree::build(&items, &root, &mode);
     let mut nodes: Vec<TNode> = tr
@@ -1085,6 +1088,10 @@ mod tests {
         let (c, rx) = ctx(&d);
         // пока список Drive не загружен: понятная ошибка
         assert_eq!(call(&c, "GET", "/api/tree", "").0, 503);
+        match rx.try_recv() {
+            Ok(Msg::Sync(o, _)) => assert!(o.only.is_none() && !o.dry_run, "запрос дерева запускает загрузку списка Drive"),
+            _ => panic!("ожидался Sync"),
+        }
         fixture(&c);
         let (st, v) = call(&c, "GET", "/api/tree", "");
         assert_eq!(st, 200);

@@ -281,7 +281,10 @@ async function loadKids(path) {
     const r = await api('GET', '/api/tree?path=' + encodeURIComponent(path));
     F.root = r.root || ''; F.disk = r.disk_free; F.err = null;
     F.kids.set(path, r.children.map((c) => { F.nodes.set(c.path, c); return c.path; }));
-  } catch (e) { F.err = e.message; }
+  } catch (e) {
+    F.err = e.message;
+    if (/loading/.test(e.message)) { F.err = null; clearTimeout(F.retry); F.retry = setTimeout(async () => { if (route() === 'folders') { await reloadTree(); redrawPage('folders'); } }, 3000); }
+  }
 }
 async function reloadTree() {
   const open = ['', ...F.open];
