@@ -271,3 +271,16 @@ details.how ol { margin: 10px 0 0; padding-left: 20px; line-height: 1.6; font-si
 .modal.wide .mh textarea.input { height: auto; padding: 10px 14px; }
 .modal .rep-text { margin: 0 22px; width: calc(100% - 44px); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.5; resize: vertical; min-height: 160px; height: 200px; flex: none; padding: 10px 14px; }
 .modal textarea.input { font: inherit; resize: vertical; }
+
+/* широкий экран: рамка занимает окно, прокручиваются только средняя и правая колонки; левая с аккаунтом стоит на месте */
+@media (min-width: 1201px) {
+  .shell { height: calc(100vh - 48px); min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .nav, .main, .side { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .main, .side { scrollbar-width: thin; }
+}
+
+/* средняя ширина: колонки друг под другом, рамка прокручивается целиком, левая колонка с аккаунтом остаётся на экране */
+@media (min-width: 901px) and (max-width: 1200px) {
+  .shell { height: calc(100vh - 48px); min-height: 0; overflow-y: auto; overscroll-behavior: contain; align-items: start; }
+  .nav { position: sticky; top: 0; height: calc(100vh - 48px); }
+}
