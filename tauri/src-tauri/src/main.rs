@@ -65,6 +65,14 @@ fn ui_url(bin: &PathBuf) -> Result<String, String> {
     }
 }
 
+fn unit_exists(name: &str) -> bool {
+    std::env::var("HOME").map(|h| PathBuf::from(h).join(".config/systemd/user").join(name).is_file()).unwrap_or(false)
+}
+
+fn systemctl(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
+    Command::new("systemctl").arg("--user").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()
+}
+
 /// Находит или поднимает демон, возвращает адрес для окна.
 fn connect(started: &Started) -> Result<(String, SocketAddr), String> {
     let bin = gdsync_bin();
@@ -72,8 +80,13 @@ fn connect(started: &Started) -> Result<(String, SocketAddr), String> {
     let host = url.trim_start_matches("http://").split('/').next().unwrap_or("").to_string();
     let addr = host.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or("неверный адрес интерфейса")?;
     if !reachable(&addr) {
-        let child = Command::new(&bin).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("не удалось запустить демон: {e}"))?;
-        *started.0.lock().unwrap() = Some(child);
+        if unit_exists("gdsync.service") {
+            // служба переживёт закрытие окна: синхронизация в фоне продолжается
+            let _ = systemctl(&["start", "gdsync.service"]);
+        } else {
+            let child = Command::new(&bin).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("не удалось запустить демон: {e}"))?;
+            *started.0.lock().unwrap() = Some(child);
+        }
         let t = Instant::now();
         while !reachable(&addr) {
             if t.elapsed() > Duration::from_secs(20) {
@@ -81,6 +94,10 @@ fn connect(started: &Started) -> Result<(String, SocketAddr), String> {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
+    }
+    // значок в трее: после «Выйти из gdsync» его служба остановлена, поднимаем её снова
+    if tray_on() && unit_exists("gdsync-tray.service") {
+        let _ = systemctl(&["start", "gdsync-tray.service"]);
     }
     Ok((url, addr))
 }
