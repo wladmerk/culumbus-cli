@@ -105,6 +105,18 @@ pub struct Filter {
     pub problems: bool,
     /// Только события старше этого id (для постраничной выдачи).
     pub before_id: Option<i64>,
+    /// Только события новее этого id (живое обновление страницы).
+    pub after_id: Option<i64>,
+}
+
+/// Удалить события (все, либо только указанных видов, либо только предупреждения и ошибки); возвращает число удалённых.
+/// Файлы на диске и синхронизация не затрагиваются.
+pub fn clear(conn: &Connection, kind: Option<&str>, problems: bool) -> Result<usize, String> {
+    conn.execute(
+        "DELETE FROM events WHERE (?1 IS NULL OR instr(',' || ?1 || ',', ',' || kind || ',') > 0) AND (?2=0 OR level<>'ok')",
+        params![kind, problems as i64],
+    )
+    .map_err(e)
 }
 
 /// Последние события, новые первыми: (id, событие).
@@ -113,12 +125,12 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<(i64, Ev)
         .prepare(
             "SELECT id,ts,link,kind,path,detail,level FROM events
              WHERE (?1 IS NULL OR link=?1) AND (?2 IS NULL OR instr(',' || ?2 || ',', ',' || kind || ',') > 0) AND (?3=0 OR level<>'ok')
-               AND (?4 IS NULL OR id<?4)
+               AND (?4 IS NULL OR id<?4) AND (?6 IS NULL OR id>?6)
              ORDER BY id DESC LIMIT ?5",
         )
         .map_err(e)?;
     let rows = st
-        .query_map(params![f.link, f.kind, f.problems as i64, f.before_id, limit as i64], |r| {
+        .query_map(params![f.link, f.kind, f.problems as i64, f.before_id, limit as i64, f.after_id], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 Ev { ts: r.get(1)?, link: r.get(2)?, kind: r.get(3)?, path: r.get(4)?, detail: r.get(5)?, level: r.get(6)? },
@@ -182,6 +194,16 @@ mod tests {
         let page2 = list(&c, &Filter { before_id: Some(page1[1].0), ..Default::default() }, 2).unwrap();
         assert_eq!((page1.len(), page2.len()), (2, 2));
         assert_eq!(page2[1].1.path, "x.txt");
+        // живое обновление: только новее
+        let top = page1[0].0;
+        add_many(&mut c, &[Ev::new(200, "A", "download", "new.txt", "", "ok")]).unwrap();
+        let fresh = list(&c, &Filter { after_id: Some(top), ..Default::default() }, 10).unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].1.path, "new.txt");
+        // очистка: по видам, только проблемы, всё
+        assert_eq!(clear(&c, Some("download,upload"), false).unwrap(), 3);
+        assert_eq!(clear(&c, None, true).unwrap(), 2, "предупреждения и ошибки");
+        assert_eq!(list(&c, &Filter::default(), 10).unwrap().len(), 0);
         // обрезка до KEEP
         let many: Vec<Ev> = (0..(KEEP + 50)).map(|i| Ev::new(i, "A", "download", &format!("f{i}"), "", "ok")).collect();
         add_many(&mut c, &many).unwrap();

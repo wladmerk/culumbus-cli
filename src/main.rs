@@ -234,7 +234,7 @@ enum Cmd {
         long_about = "Show the most recent events: what was downloaded, uploaded, trashed, renamed, which conflicts were \
                       settled (and where the losing copy was saved), what was adopted without a transfer, and errors. \
                       Newest first. The log keeps the last 5000 events; many similar events of one pass are folded into one.",
-        after_long_help = "Examples:\n  gdsync log\n  gdsync log --limit 100 --kind download\n  gdsync log --problems          warnings and errors only\n  gdsync log --link \"2.Thema\" --json"
+        after_long_help = "Examples:\n  gdsync log --problems --clear   delete warnings and errors from the log\n  gdsync log\n  gdsync log --limit 100 --kind download\n  gdsync log --problems          warnings and errors only\n  gdsync log --link \"2.Thema\" --json"
     )]
     Log {
         /// How many events
@@ -249,6 +249,9 @@ enum Cmd {
         /// Only warnings and errors
         #[arg(long)]
         problems: bool,
+        /// Delete the matching events instead of showing them (files and synchronization are not affected)
+        #[arg(long)]
+        clear: bool,
     },
     /// Pause synchronization (the daemon keeps running)
     #[command(
@@ -756,10 +759,18 @@ fn run(cli: Cli) -> Result<u8, String> {
             }
             Ok(0)
         }
-        Cmd::Log { limit, link, kind, problems } => {
+        Cmd::Log { limit, link, kind, problems, clear } => {
             let conn = db()?;
             let link = link.map(|l| config::normalize_drive_path(&l)).transpose()?;
-            let rows = events::list(&conn, &events::Filter { link, kind, problems, before_id: None }, limit)?;
+            if clear {
+                if link.is_some() {
+                    return Err("--clear does not take --link".into());
+                }
+                let n = events::clear(&conn, kind.as_deref(), problems)?;
+                out(json, || format!("cleared {n} event(s)"), || json!({"cleared": n}));
+                return Ok(0);
+            }
+            let rows = events::list(&conn, &events::Filter { link, kind, problems, before_id: None, after_id: None }, limit)?;
             if json {
                 println!("{}", json!({"events": rows.iter().map(|(id, e)| e.to_json(*id)).collect::<Vec<_>>()}));
             } else if rows.is_empty() {

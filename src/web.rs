@@ -340,11 +340,20 @@ fn api_log(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         kind: req.query.get("kind").filter(|s| !s.is_empty()).cloned(),
         problems: req.query.get("problems").map_or(false, |v| v == "1"),
         before_id: req.query.get("before").and_then(|v| v.parse().ok()),
+        after_id: req.query.get("after").and_then(|v| v.parse().ok()),
     };
     let limit = req.query.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 500);
     let rows = events::list(&conn, &f, limit).map_err(|e| (500, e))?;
     let next = if rows.len() == limit { rows.last().map(|(id, _)| *id) } else { None };
     Ok(json!({"ok": true, "events": rows.iter().map(|(id, e)| e.to_json(*id)).collect::<Vec<_>>(), "next": next}))
+}
+
+fn api_log_clear(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let kind = b["kind"].as_str().filter(|s| !s.is_empty());
+    let problems = b["problems"].as_bool().unwrap_or(false);
+    let n = events::clear(&db(ctx)?, kind, problems).map_err(|e| (500, e))?;
+    Ok(json!({"ok": true, "cleared": n}))
 }
 
 fn api_settings(ctx: &Ctx) -> Result<Value, (u16, String)> {
@@ -672,6 +681,61 @@ fn api_conflicts(ctx: &Ctx) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true, "dir": root.to_string_lossy(), "copies": conflict_copies(&root, 30)}))
 }
 
+/// Копии проигравших версий уходят в корзину целиком (по папке конфликта); это файлы пользователя.
+fn api_conflicts_clear(ctx: &Ctx) -> Result<Value, (u16, String)> {
+    let root = ctx.data.join("conflicts");
+    let mut n = 0;
+    for e in std::fs::read_dir(&root).map(|r| r.flatten().collect::<Vec<_>>()).unwrap_or_default() {
+        if !e.file_name().to_string_lossy().starts_with("conflict-") {
+            continue;
+        }
+        trash::delete(e.path()).map_err(|er| (500, format!("{}: {er}", e.path().display())))?;
+        n += 1;
+    }
+    Ok(json!({"ok": true, "removed": n}))
+}
+
+// ---- выбор папки на диске ----
+
+fn api_fs(req: &Req) -> Result<Value, (u16, String)> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+    let want = req.query.get("path").filter(|p| !p.is_empty()).cloned().unwrap_or_else(|| home.clone());
+    let p = std::fs::canonicalize(&want).map_err(|e| (404, format!("{want}: {e}")))?;
+    if !p.is_dir() {
+        return Err((400, format!("{} is not a folder", p.display())));
+    }
+    let hidden = req.query.get("hidden").map_or(false, |v| v == "1");
+    let mut dirs: Vec<(String, String)> = vec![];
+    for e in std::fs::read_dir(&p).map_err(|e| (403, format!("{}: {e}", p.display())))?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if (!hidden && name.starts_with('.')) || !e.path().is_dir() {
+            continue;
+        }
+        dirs.push((name, e.path().to_string_lossy().into_owned()));
+    }
+    dirs.sort_by_key(|(n, _)| n.to_lowercase());
+    let writable = std::fs::metadata(&p).map(|m| !m.permissions().readonly()).unwrap_or(false);
+    Ok(json!({
+        "ok": true, "path": p.to_string_lossy(), "home": home, "writable": writable,
+        "parent": p.parent().map(|x| x.to_string_lossy().into_owned()),
+        "dirs": dirs.iter().map(|(n, d)| json!({"name": n, "path": d})).collect::<Vec<_>>(),
+    }))
+}
+
+fn api_fs_mkdir(req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let (parent, name) = (b["path"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("").trim());
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err((400, "folder name: no slashes, not empty".to_string()));
+    }
+    let dir = std::path::Path::new(parent).join(name);
+    if !std::path::Path::new(parent).is_dir() {
+        return Err((400, format!("{parent} is not a folder")));
+    }
+    std::fs::create_dir(&dir).map_err(|e| (400, format!("{}: {e}", dir.display())))?;
+    Ok(json!({"ok": true, "path": dir.to_string_lossy()}))
+}
+
 // ---- вход в Google ----
 
 fn load_client(ctx: &Ctx) -> Result<crate::auth::Client, (u16, String)> {
@@ -797,6 +861,10 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
         ("GET", "/api/ignore") => api_ignore(ctx),
         ("GET", "/api/ignore/check") => api_ignore_check(ctx, req),
         ("GET", "/api/conflicts") => api_conflicts(ctx),
+        ("POST", "/api/conflicts/clear") => api_conflicts_clear(ctx),
+        ("POST", "/api/log/clear") => api_log_clear(ctx, req),
+        ("GET", "/api/fs") => api_fs(req),
+        ("POST", "/api/fs/mkdir") => api_fs_mkdir(req),
         ("POST", "/api/ignore") => (|| {
             let p = body_json(req)?["pattern"].as_str().unwrap_or("").to_string();
             let added = config::add_ignore(&db(ctx)?, &p).map_err(|e| (400, e))?;
@@ -1141,6 +1209,54 @@ mod tests {
         let (st, v) = call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#);
         assert_eq!((st, v["removed"].as_str()), (200, Some("c folder")));
         assert_eq!(call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#).0, 404);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn journal_clear_live_and_fs_api() {
+        let d = std::env::temp_dir().join(format!("gdsync-web6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (c, _rx) = ctx(&d);
+        let mut conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        events::add_many(
+            &mut conn,
+            &[
+                events::Ev::new(1, "A", "download", "a", "", "ok"),
+                events::Ev::new(2, "A", "conflict", "b", "", "warn"),
+                events::Ev::new(3, "A", "error", "c", "boom", "error"),
+            ],
+        )
+        .unwrap();
+        let (_, v) = call(&c, "GET", "/api/log?limit=10", "");
+        let top = v["events"][0]["id"].as_i64().unwrap();
+        assert_eq!(call(&c, "GET", &format!("/api/log?after={top}"), "").1["events"].as_array().unwrap().len(), 0);
+        events::add_many(&mut conn, &[events::Ev::new(4, "A", "upload", "d", "", "ok")]).unwrap();
+        assert_eq!(call(&c, "GET", &format!("/api/log?after={top}"), "").1["events"].as_array().unwrap().len(), 1, "живое обновление");
+        assert_eq!(call(&c, "POST", "/api/log/clear", r#"{"problems":true}"#).1["cleared"], 2);
+        assert_eq!(call(&c, "POST", "/api/log/clear", r#"{"kind":"download"}"#).1["cleared"], 1);
+        assert_eq!(call(&c, "POST", "/api/log/clear", "{}").1["cleared"], 1);
+        assert_eq!(call(&c, "GET", "/api/log", "").1["events"].as_array().unwrap().len(), 0);
+        assert_eq!(call(&c, "POST", "/api/conflicts/clear", "").1["removed"], 0, "копий нет");
+
+        // обзор папок
+        let base = d.join("fs");
+        std::fs::create_dir_all(base.join("alpha/inner")).unwrap();
+        std::fs::create_dir_all(base.join(".hidden")).unwrap();
+        std::fs::write(base.join("file.txt"), "x").unwrap();
+        let enc = pct_encode(&base.to_string_lossy());
+        let (st, v) = call(&c, "GET", &format!("/api/fs?path={enc}"), "");
+        assert_eq!(st, 200);
+        let names: Vec<&str> = v["dirs"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["alpha"], "только папки, скрытые не показываются");
+        let (_, v) = call(&c, "GET", &format!("/api/fs?path={enc}&hidden=1"), "");
+        assert_eq!(v["dirs"].as_array().unwrap().len(), 2);
+        assert_eq!(call(&c, "GET", &format!("/api/fs?path={}", pct_encode(&base.join("file.txt").to_string_lossy())), "").0, 400, "файл не папка");
+        assert_eq!(call(&c, "GET", "/api/fs?path=%2Fnope%2Fnothing", "").0, 404);
+        let body = format!(r#"{{"path":{},"name":"new one"}}"#, serde_json::to_string(&base.to_string_lossy()).unwrap());
+        assert_eq!(call(&c, "POST", "/api/fs/mkdir", &body).0, 200);
+        assert!(base.join("new one").is_dir());
+        let bad = format!(r#"{{"path":{},"name":"a/b"}}"#, serde_json::to_string(&base.to_string_lossy()).unwrap());
+        assert_eq!(call(&c, "POST", "/api/fs/mkdir", &bad).0, 400);
         let _ = std::fs::remove_dir_all(&d);
     }
 

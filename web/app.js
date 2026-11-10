@@ -83,6 +83,45 @@ function toast(msg, isErr) {
   toastTimer = setTimeout(() => t.remove(), 4500);
 }
 
+/* ---------- выбор папки на диске ---------- */
+function pickDir(start, title) {
+  return new Promise((resolve) => {
+    let data = null, hidden = false;
+    const bg = h('div', { class: 'modal-bg', onclick: (e) => { if (e.target === bg) done(null); } });
+    const onkey = (e) => { if (e.key === 'Escape') done(null); };
+    const done = (v) => { document.removeEventListener('keydown', onkey); bg.remove(); resolve(v); };
+    document.addEventListener('keydown', onkey);
+    async function load(path) {
+      try { data = await api('GET', '/api/fs?' + new URLSearchParams({ path: path || '', hidden: hidden ? '1' : '' })); } catch (e) { toast(e.message, true); if (!data) { done(null); return; } }
+      draw();
+    }
+    async function mkdir() {
+      const name = window.prompt('Название новой папки');
+      if (!name || !name.trim()) return;
+      try { const r = await api('POST', '/api/fs/mkdir', { path: data.path, name }); await load(r.path); } catch (e) { toast(e.message, true); }
+    }
+    function draw() {
+      const list = h('div', { class: 'list', role: 'list' },
+        data.dirs.length ? data.dirs.map((d) => h('button', { class: 'dir', type: 'button', role: 'listitem', onclick: () => load(d.path) }, icon('folder', 18), d.name))
+          : h('div', { class: 'muted', style: 'padding:14px', text: 'Подпапок нет. Можно выбрать эту папку или создать новую.' }));
+      const dlg = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        h('div', { class: 'mh' }, h('h2', { text: title }), h('div', { class: 'crumb', text: data.path }),
+          h('div', { class: 'tools' },
+            h('button', { class: 'btn sm', type: 'button', disabled: !data.parent, onclick: () => load(data.parent), text: '↑ Вверх' }),
+            h('button', { class: 'btn sm', type: 'button', onclick: () => load(data.home), text: 'Домой' }),
+            h('button', { class: 'btn sm', type: 'button', onclick: mkdir, text: 'Новая папка' }),
+            h('label', null, h('input', { type: 'checkbox', checked: hidden, onchange: (e) => { hidden = e.target.checked; load(data.path); } }), 'скрытые'))),
+        list,
+        h('div', { class: 'mf' }, data.writable ? null : h('span', { class: 'warn', text: 'В эту папку нельзя писать' }),
+          h('button', { class: 'btn', type: 'button', onclick: () => done(null), text: 'Отмена' }),
+          h('button', { class: 'btn primary', type: 'button', id: 'pick-ok', disabled: !data.writable, onclick: () => done(data.path), text: 'Выбрать эту папку' })));
+      bg.replaceChildren(dlg);
+    }
+    document.body.append(bg);
+    load(start && start.startsWith('/') ? start : '');
+  });
+}
+
 /* ---------- API ---------- */
 class AuthError extends Error {}
 async function api(method, path, body) {
@@ -220,7 +259,7 @@ function pageStatus() {
       h('div', null, h('h1', { text: 'Состояние' }), h('div', { class: 'sub', text: sub })),
       h('div', { class: 'actions' },
         h('button', { class: 'btn', type: 'button', onclick: () => doPause(st.paused) }, icon(st.paused ? 'play' : 'pause', 18), st.paused ? 'Продолжить' : 'Пауза'),
-        h('button', { class: 'btn primary', type: 'button', disabled: st.paused || p.active || !acc.signed_in, onclick: doSync }, icon('sync', 18), 'Синхронизировать сейчас'))),
+        h('button', { class: 'btn primary' + (p.active ? ' busy' : ''), type: 'button', disabled: st.paused || p.active || !acc.signed_in, 'aria-busy': p.active ? 'true' : null, onclick: doSync }, icon('sync', 18), 'Синхронизировать сейчас'))),
     banners,
     h('div', { class: 'cards' },
       h('div', { class: 'stat' }, h('div', { class: 'l', text: 'Папок' }), h('div', { class: 'v', text: nf.format(t.links) })),
@@ -421,7 +460,7 @@ function foldersSide() {
         h('span', null, h('b', { text: 'В корневую папку' }), h('small', { text: rootPath || 'корневая папка не задана: задайте её вверху или выберите свою' }))),
       h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'where-' + n.path, checked: p.mode === 'custom', onchange: () => { p.mode = 'custom'; redrawFolders(); } }),
         h('span', null, h('b', { text: 'В другую папку на диске' }), h('small', { text: 'любая, вне корня; путь начинается с /' }))),
-      h('div', { class: 'pathrow' }, inp),
+      h('div', { class: 'pathrow' }, inp, h('button', { class: 'btn sm', type: 'button', onclick: async () => { const v = await pickDir(p.local || F.root, `Куда сохранить «${n.name}»`); if (v) { p.mode = 'custom'; p.local = v; redrawFolders(); } }, text: 'Выбрать…' })),
       h('div', { class: 'muted', style: 'font-size:12px;line-height:1.5', text: 'Папка не должна лежать внутри другой синхронизируемой. Если в ней уже есть такие же файлы, они принимаются без скачивания.' })));
   });
   return h('aside', { class: 'side' }, parts);
@@ -431,7 +470,7 @@ function pageFolders() {
   const rows = [];
   if (F.kids.has('')) treeRows('', 0, rows);
   const root = F.rootEdit
-    ? (() => { const i = h('input', { class: 'input', type: 'text', value: F.root, 'aria-label': 'Корневая папка', placeholder: '/home/user/GoogleDrive' }); return h('div', { class: 'rootbar' }, h('span', { class: 'k', text: 'Корень' }), i, h('button', { class: 'btn sm primary', type: 'button', onclick: () => saveRoot(i.value.trim()), text: 'Сохранить' }), h('button', { class: 'btn sm', type: 'button', onclick: () => { F.rootEdit = false; redrawFolders(); }, text: 'Отмена' })); })()
+    ? (() => { const i = h('input', { class: 'input', type: 'text', value: F.root, 'aria-label': 'Корневая папка', placeholder: '/home/user/GoogleDrive' }); return h('div', { class: 'rootbar' }, h('span', { class: 'k', text: 'Корень' }), i, h('button', { class: 'btn sm', type: 'button', onclick: async () => { const v = await pickDir(i.value || F.root, 'Корневая папка'); if (v) i.value = v; }, text: 'Выбрать…' }), h('button', { class: 'btn sm primary', type: 'button', onclick: () => saveRoot(i.value.trim()), text: 'Сохранить' }), h('button', { class: 'btn sm', type: 'button', onclick: () => { F.rootEdit = false; redrawFolders(); }, text: 'Отмена' })); })()
     : h('div', { class: 'rootbar' }, h('span', { class: 'k', text: 'Корень' }), h('span', { class: 'v', text: F.root || 'не задан' }), h('button', { class: 'linkbtn', type: 'button', onclick: () => { F.rootEdit = true; redrawFolders(); }, text: F.root ? 'Изменить' : 'Задать' }));
   const main = h('main', { class: 'main' },
     h('div', { class: 'head' }, h('div', null, h('h1', { text: 'Папки' }), h('div', { class: 'sub', text: 'Отметьте папки Google Drive, которые нужно держать на этом компьютере.' })), root),
@@ -454,21 +493,50 @@ function redrawPage(page) {
 const redrawFolders = () => redrawPage('folders');
 
 /* ---------- экран «Журнал» ---------- */
-const J = { filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '' };
+const J = { filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '', attention: [], top: 0 };
+const JPAGE = 10, JMORE = 25; // журнал короткий: десять последних событий, дальше по кнопке
 const JF = [['all', 'Все', {}], ['load', 'Загрузки', { kind: 'download,upload' }], ['del', 'Удаления', { kind: 'trash_cloud,trash_local' }], ['conf', 'Конфликты', { kind: 'conflict,conflict_copy' }], ['err', 'Ошибки', { problems: '1' }]];
 async function loadJournal(more) {
   if (J.loading) return;
   J.loading = true;
   try {
-    const q = new URLSearchParams({ limit: '50', ...JF.find((x) => x[0] === J.filter)[2] });
+    const q = new URLSearchParams({ limit: String(more ? JMORE : JPAGE), ...JF.find((x) => x[0] === J.filter)[2] });
     if (more && J.next) q.set('before', J.next);
     const r = await api('GET', '/api/log?' + q);
     J.events = more ? J.events.concat(r.events) : r.events; J.next = r.next;
+    if (!more) J.top = r.events.length ? r.events[0].id : 0;
+    J.attention = (await api('GET', '/api/log?problems=1&limit=5')).events;
     const c = await api('GET', '/api/conflicts'); J.copies = c.copies; J.cdir = c.dir;
     J.loaded = true;
   } catch (e) { toast(e.message, true); }
   J.loading = false;
   redrawPage('journal');
+}
+// живое обновление: подтягиваем только новые события и дописываем сверху
+async function freshJournal() {
+  if (J.loading || !J.loaded || route() !== 'journal') return;
+  try {
+    const q = new URLSearchParams({ limit: '50', after: String(J.top), ...JF.find((x) => x[0] === J.filter)[2] });
+    const r = await api('GET', '/api/log?' + q);
+    if (!r.events.length) return;
+    J.events = r.events.concat(J.events); J.top = r.events[0].id;
+    if (r.events.some((e) => e.level !== 'ok')) J.attention = (await api('GET', '/api/log?problems=1&limit=5')).events;
+    redrawPage('journal');
+  } catch { /* повторим на следующем опросе */ }
+}
+const JCLEAR = { all: [{}, 'весь журнал'], load: [{ kind: 'download,upload' }, 'загрузки'], del: [{ kind: 'trash_cloud,trash_local' }, 'удаления'], conf: [{ kind: 'conflict,conflict_copy' }, 'записи о конфликтах'], err: [{ problems: true }, 'ошибки и предупреждения'] };
+async function clearJournal(id) {
+  const [params, what] = JCLEAR[id];
+  if (!window.confirm(`Очистить: ${what}?\nУдаляются только записи журнала. Файлы и синхронизация не затрагиваются.`)) return;
+  try {
+    const r = await api('POST', '/api/log/clear', params);
+    toast(`Удалено записей: ${r.cleared}`);
+    J.loaded = false; await loadJournal(false); S.logAt = 0; poll(true);
+  } catch (e) { toast(e.message, true); }
+}
+async function clearCopies() {
+  if (!window.confirm('Сохранённые копии проигравших версий будут перемещены в корзину.\nЭто файлы, которые программа сберегла перед заменой. Продолжить?')) return;
+  try { const r = await api('POST', '/api/conflicts/clear'); toast(`Убрано в корзину: ${r.removed}`); J.loaded = false; await loadJournal(false); } catch (e) { toast(e.message, true); }
 }
 async function setSetting(key, value, msg) {
   try { await api('POST', '/api/settings', { key, value }); toast(msg || 'Сохранено'); await poll(true); return true; } catch (e) { toast(e.message, true); return false; }
@@ -480,7 +548,12 @@ function pageJournal() {
     h('div', { class: 'muted', text: when(e.ts) }), h('div', { class: 'b', text: e.link || '—' }), h('div', { text: eventText(e) }), levelCell(e.level)));
   const main = h('main', { class: 'main' },
     h('div', { class: 'head' }, h('div', null, h('h1', { text: 'Журнал' }), h('div', { class: 'sub', text: 'Что программа сделала с файлами. Удаления идут только в корзину, ничего не стирается насовсем.' }))),
-    h('div', { class: 'chips', role: 'group', 'aria-label': 'Фильтр событий' }, JF.map(([id, label]) => h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.filter === id), onclick: () => { J.filter = id; J.loaded = false; J.next = null; loadJournal(false); }, text: label }))),
+    (J.filter === 'all' && J.attention.length) ? h('div', { class: 'note warn', role: 'alert' },
+      h('b', { text: 'Требуют внимания' }),
+      J.attention.slice(0, 5).map((e) => h('div', { text: `${when(e.ts)} · ${e.link || '—'} · ${eventText(e)}` })),
+      h('div', null, h('button', { class: 'btn sm', type: 'button', onclick: () => clearJournal('err'), text: 'Убрать из списка' }))) : null,
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Фильтр событий' }, JF.map(([id, label]) => h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.filter === id), onclick: () => { J.filter = id; J.loaded = false; J.next = null; loadJournal(false); }, text: label })),
+      J.events.length ? h('button', { class: 'pill', type: 'button', style: 'margin-left:auto', onclick: () => clearJournal(J.filter), text: J.filter === 'all' ? 'Очистить журнал' : `Очистить: ${JF.find((x) => x[0] === J.filter)[1].toLowerCase()}` }) : null),
     h('div', { class: 'card', style: 'padding:8px 8px 8px' }, h('div', { class: 'table' }, h('div', { class: 'in', style: 'min-width:640px' },
       h('div', { class: 'tr h', style: cols }, h('div', { text: 'Когда' }), h('div', { text: 'Папка' }), h('div', { text: 'Событие' }), h('div', { text: 'Статус' })),
       rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: J.loading ? 'Загрузка…' : 'Событий нет.' }))))),
@@ -498,6 +571,7 @@ function pageJournal() {
       h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, opt('cloud', 'Побеждает облако'), opt('local', 'Побеждает этот компьютер'), opt('ask', 'Спрашивать каждый раз', true)),
       h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Проигравшая версия всегда сохраняется в отдельную папку, прежде чем её заменят.' })),
     h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Сохранённые копии' }), copies,
+      J.copies.length ? h('div', null, h('button', { class: 'btn sm danger', type: 'button', onclick: clearCopies, text: 'Убрать копии в корзину' })) : null,
       J.cdir ? h('div', { class: 'muted mono', text: J.cdir }) : null));
   return [main, side];
 }
@@ -718,7 +792,7 @@ async function poll(now) {
     S.nextAt = Date.now() / 1000 + (S.st.next_poll_in_s || 0);
     S.offline = false; S.auth = false;
     const busy = S.st.progress.active;
-    if (route() === 'journal' && S.st.passes !== S.passes && J.loaded && !J.loading && JF.find((x) => x[0] === J.filter)[0] && !J.next) loadJournal(false);
+    if (route() === 'journal' && J.loaded && !J.loading) freshJournal();
     if (S.st.passes !== S.passes || busy || Date.now() - S.logAt > 10000) {
       S.log = (await api('GET', '/api/log?limit=8')).events;
       S.passes = S.st.passes; S.logAt = Date.now();
