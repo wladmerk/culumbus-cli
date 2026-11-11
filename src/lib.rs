@@ -5,6 +5,7 @@ pub mod config;
 pub mod conflict;
 pub mod crash;
 pub mod daemon;
+pub mod desktop;
 pub mod db;
 pub mod drive;
 pub mod engine;

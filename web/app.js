@@ -133,15 +133,20 @@ function reportDialog(title0) {
     try { R.res = await api('POST', '/api/report', { title: R.title, note: R.note, with_paths: R.paths }); } catch (e) { toast(e.message, true); return; }
     const pre = bg.querySelector('#rep-text');
     if (pre) pre.value = `# ${R.res.title}\n\n${R.res.body}`;
+    const gh = bg.querySelector('#rep-gh'); if (gh) gh.hidden = !R.res.gh;
   }
   const full = () => `# ${R.res.title}\n\n${R.res.body}`;
   async function copy() {
     try { await navigator.clipboard.writeText(full()); toast('Отчёт скопирован'); } catch (e) { bg.querySelector('#rep-text').select(); toast('Выделено: нажмите Ctrl+C', true); }
   }
-  function save() {
-    const a = h('a', { href: URL.createObjectURL(new Blob([full()], { type: 'text/markdown' })), download: 'gdsync-report.md' });
-    document.body.append(a); a.click(); a.remove();
+  async function save() {
+    try { const r = await api('POST', '/api/report/save', { text: full() }); toast('Сохранено: ' + r.path); } catch (e) { toast(e.message, true); }
   }
+  async function submit() {
+    if (!R.res || !confirm('Создать обращение в ' + R.res.repo + ' от вашего аккаунта GitHub (через gh) с этим текстом?')) return;
+    try { const r = await api('POST', '/api/report/submit', { title: R.title, note: R.note, with_paths: R.paths }); toast('Обращение создано: ' + r.url); window.open(r.url, '_blank', 'noopener'); } catch (e) { toast(e.message, true); }
+  }
+  function openGh() { if (R.res) window.open(R.res.url, '_blank', 'noopener'); }
   const title = h('input', { class: 'input', type: 'text', id: 'rep-title', placeholder: 'Коротко: что не так (необязательно)', 'aria-label': 'Заголовок', value: title0 || '', oninput: (e) => { R.title = e.target.value; } });
   const note = h('textarea', { class: 'input', id: 'rep-note', rows: 3, placeholder: 'Что делали, что ожидали и что получилось', 'aria-label': 'Описание', oninput: (e) => { R.note = e.target.value; } });
   const rebuild = () => build();
@@ -156,7 +161,8 @@ function reportDialog(title0) {
       h('button', { class: 'btn', type: 'button', onclick: done, text: 'Закрыть' }),
       h('button', { class: 'btn', type: 'button', onclick: save, text: 'Сохранить файлом' }),
       h('button', { class: 'btn', type: 'button', onclick: copy, text: 'Копировать' }),
-      h('button', { class: 'btn primary', type: 'button', id: 'rep-open', onclick: () => { if (R.res) window.open(R.res.url, '_blank', 'noopener'); }, text: 'Открыть на GitHub' })));
+      h('button', { class: 'btn primary', type: 'button', id: 'rep-open', onclick: openGh, text: 'Открыть на GitHub' }),
+      h('button', { class: 'btn', type: 'button', id: 'rep-gh', hidden: true, onclick: submit, text: 'Отправить через gh' })));
   bg.append(dlg);
   document.body.append(bg);
   build();
@@ -696,6 +702,7 @@ async function loadSettings() {
   try {
     ST.cfg = (await api('GET', '/api/settings')).settings;
     ST.ign = await api('GET', '/api/ignore');
+    ST.autostart = (await api('GET', '/api/autostart')).enabled;
     ST.loaded = true;
   } catch (e) { toast(e.message, true); }
   redrawPage('settings');
@@ -746,6 +753,10 @@ function pageSettings() {
       h('div', { class: 'section-head' }, h('h2', { text: 'Оформление' })),
       h('div', { class: 'theme', role: 'group', 'aria-label': 'Тема оформления', style: 'max-width:360px' }, THEMES.map(([id, label, full]) => h('button', { type: 'button', title: full, 'aria-label': full, 'aria-pressed': String(getTheme() === id), onclick: () => setTheme(id), text: label }))),
       h('div', { class: 'muted', style: 'font-size:13px', text: 'Авто берёт тему из системы. Выбор запоминается в этом браузере.' })),
+    h('section', { class: 'card sec' },
+      h('div', { class: 'section-head' }, h('h2', { text: 'Запуск' }),
+        h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: !!ST.autostart, onchange: async (e) => { try { const r = await api('POST', '/api/autostart', { enabled: e.target.checked }); ST.autostart = r.enabled; toast(r.enabled ? 'Будет запускаться при входе в систему' : 'Автозапуск выключен'); } catch (err) { toast(err.message, true); ST.autostart = !e.target.checked; } redrawPage('settings'); } }), h('b', { text: 'Запускать при входе в систему' }))),
+      h('div', { class: 'muted', style: 'line-height:1.5', text: 'Синхронизация стартует сама после входа в сеанс. Если установлена служба systemd, включается она, иначе автозапуск окна приложения в фоне.' })),
     h('section', { class: 'card sec' },
       h('div', { class: 'section-head' }, h('h2', { text: 'Значок в трее' }),
         h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: ST.cfg.tray.value === 'on', onchange: (e) => saveSetting('tray', e.target.checked ? 'on' : 'off', e.target.checked ? 'Значок включён' : 'Значок выключен') }), h('b', { text: 'Показывать значок' }))),

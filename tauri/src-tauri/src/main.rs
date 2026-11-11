@@ -24,7 +24,12 @@ struct Started(Mutex<Option<Child>>);
 /// Внешние ссылки (вход в Google, GitHub) открываются в обычном браузере, а не в этом окне.
 const INIT_JS: &str = r#"
 (() => {
-  const open = (u) => { try { window.__TAURI_INTERNALS__.invoke('open_external', { url: String(u) }); } catch (e) {} };
+  // сначала через оболочку, при сбое через демон: ссылка не должна «молча» не открыться
+  const viaDaemon = (u) => fetch('/api/open-url', { method: 'POST', credentials: 'same-origin', headers: { 'X-GDSync': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ url: u }) }).catch(() => {});
+  const open = (u) => {
+    u = String(u);
+    try { window.__TAURI_INTERNALS__.invoke('open_external', { url: u }).catch(() => viaDaemon(u)); } catch (e) { viaDaemon(u); }
+  };
   window.open = (u) => { if (u) open(u); return null; };
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest && e.target.closest('a[href]');
@@ -39,7 +44,46 @@ fn open_external(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("только http и https".into());
     }
-    Command::new("xdg-open").arg(&url).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
+    // у AppImage своё окружение библиотек: с ним системный xdg-open и браузер не запускаются
+    let mut last = String::new();
+    for (prog, args) in [("xdg-open", &[][..]), ("gio", &["open"][..]), ("omarchy-launch-browser", &[][..]), ("sensible-browser", &[][..]), ("firefox", &[][..]), ("chromium", &[][..]), ("brave", &[][..])] {
+        let mut cmd = Command::new(prog);
+        cmd.args(args).arg(&url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        for k in ["LD_LIBRARY_PATH", "LD_PRELOAD", "GDK_PIXBUF_MODULE_FILE", "GIO_EXTRA_MODULES", "GSETTINGS_SCHEMA_DIR", "GTK_PATH", "GTK_EXE_PREFIX", "GTK_DATA_PREFIX", "GTK_IM_MODULE_FILE", "PERLLIB", "PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH", "WEBKIT_EXEC_PATH"] {
+            cmd.env_remove(k);
+        }
+        if let Ok(app) = std::env::var("APPDIR") {
+            for k in ["PATH", "XDG_DATA_DIRS"] {
+                if let Ok(v) = std::env::var(k) {
+                    cmd.env(k, v.split(':').filter(|d| !d.starts_with(&app)).collect::<Vec<_>>().join(":"));
+                }
+            }
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                last = format!("{prog}: {e}");
+                continue;
+            }
+        };
+        let t = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(st)) if st.success() => return Ok(()),
+                Ok(Some(st)) => {
+                    last = format!("{prog}: {st}");
+                    break;
+                }
+                Ok(None) if t.elapsed() > Duration::from_secs(3) => return Ok(()),
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => {
+                    last = format!("{prog}: {e}");
+                    break;
+                }
+            }
+        }
+    }
+    Err(last)
 }
 
 /// `gdsync` из комплекта (рядом с исполняемым файлом), иначе из PATH.
@@ -174,8 +218,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![open_external])
         .setup(|app| {
+            // автозапуск при входе: окно не показываем, если есть значок, через который его можно открыть
+            let background = std::env::args().any(|a| a == "--background") && tray_on();
+            if background {
+                HIDDEN.store(true, Ordering::SeqCst);
+            }
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("gdsync")
+                .visible(!background)
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(900.0, 600.0)
                 .initialization_script(INIT_JS)

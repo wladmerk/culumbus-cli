@@ -234,7 +234,9 @@ fn open_ui() {
     })();
     match url {
         Ok(u) => {
-            let _ = std::process::Command::new("xdg-open").arg(u).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            if let Err(e) = crate::desktop::open_url(&u) {
+                eprintln!("tray: cannot open the browser: {e}");
+            }
         }
         Err(e) => eprintln!("tray: cannot open the interface: {e}"),
     }
@@ -333,6 +335,32 @@ fn tray_enabled(conn: &rusqlite::Connection) -> bool {
     config::get(conn, "tray").map_or(false, |v| v == "on")
 }
 
+/// Видит ли панель наш значок: наше соединение D-Bus есть в списке StatusNotifierWatcher.
+/// Если `busctl` недоступен или не нашёл наше соединение, считаем, что всё в порядке (лишний перезапуск хуже).
+fn registered() -> bool {
+    let run = |args: &[&str]| {
+        std::process::Command::new("busctl").arg("--user").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output()
+    };
+    let Ok(items) = run(&["get-property", "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems"]) else {
+        return true;
+    };
+    if !items.status.success() {
+        return false; // в панели нет службы значков вообще
+    }
+    let items = String::from_utf8_lossy(&items.stdout).to_string();
+    let Ok(list) = run(&["list", "--no-legend"]) else { return true };
+    let pid = std::process::id().to_string();
+    let text = String::from_utf8_lossy(&list.stdout).to_string();
+    let mine: Vec<&str> = text
+        .lines()
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split_whitespace().collect();
+            (c.get(1) == Some(&pid.as_str()) && c.get(4).map_or(false, |x| x.starts_with(':'))).then(|| c[4])
+        })
+        .collect();
+    mine.is_empty() || mine.iter().any(|c| items.contains(&format!("\"{c}/")))
+}
+
 /// `gdsync tray`: работает, пока настройка `tray` равна `on`; сам завершается, когда её выключают.
 pub fn run() -> Result<(), String> {
     let conn = state::open_db(&config::db_path()?.to_string_lossy())?;
@@ -344,6 +372,7 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("cannot show the tray icon: {e} (a StatusNotifier host is needed: GNOME requires the AppIndicator extension)"))?;
     let mut last = (Look::Offline, String::new(), tray_pal(&handle));
     let mut tick = 0u32;
+    let (started, mut missing) = (std::time::Instant::now(), 0u32);
     loop {
         tick += 1;
         if tick % 3 == 0 {
@@ -370,6 +399,18 @@ pub fn run() -> Result<(), String> {
         if !tray_enabled(&conn) {
             handle.shutdown().wait();
             return Ok(());
+        }
+        // панель (waybar и др.) могла стартовать или перезапуститься уже после нас: тогда значок нигде не показан.
+        // Если несколько проверок подряд нас в панели нет, выходим с ошибкой, служба поднимет значок заново
+        if started.elapsed() > Duration::from_secs(15) {
+            if registered() {
+                missing = 0;
+            } else {
+                missing += 1;
+                if missing >= 3 {
+                    return Err("the icon is not registered in the panel (it started late or restarted): restarting".into());
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(if last.0 == Look::Syncing { 1000 } else { 2000 }));
     }

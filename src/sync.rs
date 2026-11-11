@@ -492,16 +492,20 @@ pub fn run_link(
     let mut adopt: Vec<String> = vec![];
     let plan: Vec<(String, Action)> = plan
         .into_iter()
-        .filter(|(p, a)| {
-            if !matches!(a, Action::Conflict(Kind::LocalEditCloudEdit)) || base.contains_key(p) {
-                return true;
+        .filter_map(|(p, a)| {
+            if !matches!(a, Action::Conflict(Kind::LocalEditCloudEdit)) || base.contains_key(&p) {
+                return Some((p, a));
             }
-            if same_content(local_dir, p, cloud.get(p), local.get(p)) {
-                adopt.push(p.clone());
-                false
-            } else {
-                true
+            if same_content(local_dir, &p, cloud.get(&p), local.get(&p)) {
+                adopt.push(p);
+                return None;
             }
+            // пустой файл без истории (недокачанная заготовка) не правка: облако его просто заменит, копия не нужна
+            let empty_local = local.get(&p).map_or(false, |l| !l.dir && l.size == 0);
+            if empty_local && cloud.get(&p).map_or(false, |c| !c.is_folder()) {
+                return Some((p, Action::Download));
+            }
+            Some((p, a))
         })
         .collect();
     rep.adopted = adopt.len();

@@ -370,7 +370,16 @@ fn api_report(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         b["note"].as_str().unwrap_or(""),
         b["with_paths"].as_bool().unwrap_or(false),
     );
-    Ok(json!({"ok": true, "title": r.title, "body": r.body, "url": crate::report::new_issue_url(&r), "repo": crate::report::REPO}))
+    Ok(json!({"ok": true, "title": r.title, "body": r.body, "url": crate::report::new_issue_url(&r), "repo": crate::report::REPO, "gh": crate::report::gh_ready()}))
+}
+
+/// Создаёт обращение через `gh`: только по нажатию кнопки, текст тот же, что человек видел в окне.
+fn api_report_submit(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let st = daemon::status_json(&daemon::lock(&ctx.shared), &ctx.live);
+    let r = crate::report::build(&db(ctx)?, Some(&st), b["title"].as_str().unwrap_or(""), b["note"].as_str().unwrap_or(""), b["with_paths"].as_bool().unwrap_or(false));
+    let url = crate::report::submit_gh(&r).map_err(|e| (502, e))?;
+    Ok(json!({"ok": true, "url": url}))
 }
 
 fn api_crash_dismiss() -> Result<Value, (u16, String)> {
@@ -958,6 +967,26 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
         ("POST", "/api/log/clear") => api_log_clear(ctx, req),
         ("POST", "/api/report") => api_report(ctx, req),
         ("POST", "/api/crash/dismiss") => api_crash_dismiss(),
+        ("POST", "/api/open-url") => (|| {
+            let u = body_json(req)?["url"].as_str().unwrap_or("").to_string();
+            crate::desktop::open_url(&u).map_err(|e| (502, e))?;
+            Ok(json!({"ok": true}))
+        })(),
+        ("POST", "/api/report/submit") => api_report_submit(ctx, req),
+        ("POST", "/api/report/save") => (|| {
+            let t = body_json(req)?["text"].as_str().unwrap_or("").to_string();
+            if t.trim().is_empty() {
+                return Err((400, "пустой отчёт".to_string()));
+            }
+            let p = crate::desktop::save_report(&t).map_err(|e| (500, e))?;
+            Ok(json!({"ok": true, "path": p.to_string_lossy()}))
+        })(),
+        ("GET", "/api/autostart") => Ok(json!({"ok": true, "enabled": crate::desktop::autostart_enabled()})),
+        ("POST", "/api/autostart") => (|| {
+            let on = body_json(req)?["enabled"].as_bool().ok_or((400, "enabled: true or false".to_string()))?;
+            crate::desktop::set_autostart(on).map_err(|e| (500, e))?;
+            Ok(json!({"ok": true, "enabled": crate::desktop::autostart_enabled()}))
+        })(),
         ("GET", "/api/fs") => api_fs(req),
         ("POST", "/api/fs/mkdir") => api_fs_mkdir(req),
         ("POST", "/api/ignore") => (|| {
@@ -1367,6 +1396,8 @@ mod tests {
         crate::sync::record_dest(&cdir, "cloud", "dir/f.txt", &target);
         assert_eq!(call(&c, "GET", "/api/conflicts", "").1["copies"][0]["restorable"], true);
         assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"../x"}"#).0, 400);
+        assert_eq!(call(&c, "POST", "/api/open-url", r#"{"url":"file:///etc/passwd"}"#).0, 502, "только http и https");
+        assert_eq!(call(&c, "POST", "/api/report/save", r#"{"text":" "}"#).0, 400);
         let (st, v) = call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"dir/f.txt"}"#);
         assert_eq!(st, 200, "{v}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
