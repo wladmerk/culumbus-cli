@@ -239,9 +239,10 @@ sign in and agree, and Google sends that browser to an address that does not loa
     #[command(
         long_about = "Print the address of the web interface (with the access token) and open it in the default browser. \
                       The interface is served by the daemon on 127.0.0.1 (settings ui-port and ui-listen); the token in \
-                      ~/.config/gdsync/ui-token protects it. To reach it from other devices, publish it through Tailscale: \
-                      `tailscale serve --bg <port>`, then allow the name: `gdsync config set ui-hosts <name>`.",
-        after_long_help = "Examples:\n  gdsync ui\n  gdsync ui --print     only print the address\n  gdsync ui --start     start the daemon if it was stopped, then open (used by the application shortcut)"
+                      ~/.config/gdsync/ui-token protects it. To reach it from other devices use `gdsync ui --tailscale`: it publishes the \
+                      port through `tailscale serve` (your Tailscale network only), allows the machine name in ui-hosts and prints \
+                      the https link with the token.",
+        after_long_help = "Examples:\n  gdsync ui\n  gdsync ui --tailscale   the link for your phone or laptop on the same Tailscale network (for a server)\n  gdsync ui --print     only print the address\n  gdsync ui --start     start the daemon if it was stopped, then open (used by the application shortcut)"
     )]
     Ui {
         /// Do not open the browser, only print the address
@@ -250,6 +251,9 @@ sign in and agree, and Google sends that browser to an address that does not loa
         /// Start the daemon first if it is not running (for launchers and shortcuts)
         #[arg(long)]
         start: bool,
+        /// Print the link for other devices on your Tailscale network (sets up `tailscale serve` and `ui-hosts` if needed)
+        #[arg(long)]
+        tailscale: bool,
     },
     /// Run the system tray icon (normally started by its own service)
     #[command(
@@ -502,6 +506,54 @@ fn db() -> Result<Connection, String> {
 }
 
 /// Поднимает остановленный демон: службой systemd, если она установлена, иначе процессом `gdsync daemon`; ждёт до 15 секунд.
+/// Ссылка для доступа через Tailscale: имя этого узла, `tailscale serve` на порт интерфейса, имя в `ui-hosts`.
+/// Интерфейс остаётся на 127.0.0.1: наружу его выставляет только Tailscale, и только для вашей сети.
+fn tailscale_link(conn: &rusqlite::Connection, port: &str) -> Result<String, String> {
+    let ts = |args: &[&str]| std::process::Command::new("tailscale").args(args).stdin(std::process::Stdio::null()).output();
+    let st = ts(&["status", "--json"]).map_err(|e| format!("tailscale is not installed or not in PATH ({e}): https://tailscale.com/download"))?;
+    let v: Value = serde_json::from_slice(&st.stdout).map_err(|_| "tailscale is not running: start it with `sudo tailscale up`".to_string())?;
+    if v["BackendState"].as_str() != Some("Running") {
+        return Err(format!("tailscale is not connected (state: {}): run `sudo tailscale up`", v["BackendState"].as_str().unwrap_or("unknown")));
+    }
+    let name = v["Self"]["DNSName"].as_str().unwrap_or("").trim_end_matches('.').to_string();
+    if name.is_empty() {
+        return Err("tailscale gave no name for this machine: enable MagicDNS and HTTPS in the Tailscale admin console".into());
+    }
+    // публикация порта интерфейса в сети tailnet по https
+    let status = ts(&["serve", "status"]).map(|o| String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr)).unwrap_or_default();
+    if !status.contains(&format!("127.0.0.1:{port}")) && !status.contains(&format!("localhost:{port}")) {
+        if !status.contains("No serve config") {
+            return Err(format!("tailscale serve is already used for something else:\n{status}\nadd it by hand: tailscale serve --bg --https=8443 http://127.0.0.1:{port}"));
+        }
+        let r = ts(&["serve", "--bg", &format!("http://127.0.0.1:{port}")]).map_err(|e| e.to_string())?;
+        if !r.status.success() {
+            return Err(format!(
+                "tailscale serve failed: {}\nIf it asks for permission: sudo tailscale set --operator=$USER; if HTTPS is off, enable it in the Tailscale admin console (DNS, HTTPS Certificates)",
+                String::from_utf8_lossy(&r.stderr).trim()
+            ));
+        }
+    }
+    // имя должно быть в списке разрешённых, иначе демон ответит 421; список он читает при старте
+    let hosts = config::get(conn, "ui-hosts")?;
+    if !hosts.split(',').any(|h| h.trim() == name) {
+        let new = if hosts.is_empty() { name.clone() } else { format!("{hosts},{name}") };
+        config::set(conn, "ui-hosts", &new)?;
+        let unit = std::env::var("HOME").map(|h| Path::new(&h).join(".config/systemd/user/gdsync.service").is_file()).unwrap_or(false);
+        let restarted = unit
+            && std::process::Command::new("systemctl").args(["--user", "restart", "gdsync.service"]).status().map_or(false, |s| s.success());
+        if restarted {
+            let t = std::time::Instant::now();
+            while !daemon::is_running() && t.elapsed() < Duration::from_secs(15) {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            eprintln!("note: the name {name} was added to ui-hosts and the daemon restarted");
+        } else {
+            eprintln!("note: the name {name} was added to ui-hosts: restart the daemon (gdsync stop, then gdsync daemon) so it takes effect");
+        }
+    }
+    Ok(format!("https://{name}/?token={}", gdsync::web::ensure_token()?))
+}
+
 fn start_daemon(conn: &rusqlite::Connection) -> Result<(), String> {
     let home = std::env::var("HOME").unwrap_or_default();
     let unit = |n: &str| Path::new(&home).join(".config/systemd/user").join(n).is_file();
@@ -954,11 +1006,19 @@ fn run(cli: Cli) -> Result<u8, String> {
             do_sync(&mut conn, (link.drive_path != "/").then_some(link.drive_path), false, false, json)
         }
         Cmd::Pause | Cmd::Resume => unreachable!("handled below"),
-        Cmd::Ui { print, start } => {
+        Cmd::Ui { print, start, tailscale } => {
             let conn = db()?;
             let port = config::get(&conn, "ui-port")?;
             if port == "0" {
                 return Err("the web interface is off: gdsync config set ui-port 8484, then restart the daemon".into());
+            }
+            if tailscale {
+                if start && !daemon::is_running() {
+                    start_daemon(&conn)?;
+                }
+                let url = tailscale_link(&conn, &port)?;
+                out(json, || url.clone(), || json!({"url": url}));
+                return Ok(0);
             }
             let url = format!("http://127.0.0.1:{port}/?token={}", gdsync::web::ensure_token()?);
             if start && !daemon::is_running() {
