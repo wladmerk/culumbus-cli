@@ -581,7 +581,7 @@ function redrawPage(page) {
 const redrawFolders = () => redrawPage('folders');
 
 /* ---------- экран «Журнал» ---------- */
-const J = { pending: [], filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '', attention: [], top: 0 };
+const J = { pending: [], filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '', attention: [], top: 0, view: 'events', ncopies: 12 };
 const JPAGE = 10, JMORE = 25; // журнал короткий: десять последних событий, дальше по кнопке
 const JF = [['all', 'Все', {}], ['load', 'Загрузки', { kind: 'download,upload' }], ['del', 'Удаления', { kind: 'trash_cloud,trash_local' }], ['conf', 'Конфликты', { kind: 'conflict,conflict_copy' }], ['err', 'Ошибки', { problems: '1' }]];
 async function loadJournal(more) {
@@ -659,6 +659,32 @@ async function clearCopies() {
 async function setSetting(key, value, msg) {
   try { await api('POST', '/api/settings', { key, value }); toast(msg || 'Сохранено'); await poll(true); return true; } catch (e) { toast(e.message, true); return false; }
 }
+function eventsView(rows, cols) {
+  return h('div', { style: 'display:flex;flex-direction:column;gap:20px' },
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Фильтр событий' }, JF.map(([id, label]) => h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.filter === id), onclick: () => { J.filter = id; J.loaded = false; J.next = null; loadJournal(false); }, text: label })),
+      J.events.length ? h('button', { class: 'pill', type: 'button', style: 'margin-left:auto', onclick: () => clearJournal(J.filter), text: J.filter === 'all' ? 'Очистить журнал' : `Очистить: ${JF.find((x) => x[0] === J.filter)[1].toLowerCase()}` }) : null),
+    h('div', { class: 'card', style: 'padding:8px 8px 8px' }, h('div', { class: 'table' }, h('div', { class: 'in', style: 'min-width:640px' },
+      h('div', { class: 'tr h', style: cols }, h('div', { text: 'Когда' }), h('div', { text: 'Папка' }), h('div', { text: 'Событие' }), h('div', { text: 'Статус' })),
+      rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: J.loading ? 'Загрузка…' : 'Событий нет.' }))))),
+    J.next ? h('div', null, h('button', { class: 'btn', type: 'button', disabled: J.loading, onclick: () => loadJournal(true), text: J.loading ? 'Загрузка…' : 'Показать ещё' })) : null);
+}
+// проигравшие версии, которые программа сберегла перед заменой: та же таблица, что и у журнала
+function copiesView() {
+  const cols = 'grid-template-columns: 130px 2.6fr 1.3fr 90px 130px';
+  const list = J.copies.slice(0, J.ncopies);
+  const rows = list.map((c, i) => h('div', { class: 'tr' + (i === list.length - 1 ? ' last' : ''), style: cols },
+    h('div', { class: 'muted', text: when(c.ts) }), h('div', { class: 'b', style: 'overflow-wrap:anywhere', text: c.path }),
+    h('div', { text: c.side === 'local' ? 'с этого компьютера' : 'из облака' }), h('div', { class: 'muted', text: bytes(c.size) }),
+    c.restorable ? h('button', { class: 'linkbtn', type: 'button', onclick: () => restoreCopy(c), text: 'Восстановить' }) : h('span')));
+  return h('div', { style: 'display:flex;flex-direction:column;gap:20px' },
+    h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Версия, которую программа сохранила перед заменой. Пустые файлы (0 Б) восстанавливать не нужно: они затрут рабочий файл.' + (J.cdir ? ' Папка: ' + J.cdir : '') }),
+    h('div', { class: 'card', style: 'padding:8px 8px 8px' }, h('div', { class: 'table' }, h('div', { class: 'in', style: 'min-width:640px' },
+      h('div', { class: 'tr h', style: cols }, h('div', { text: 'Когда' }), h('div', { text: 'Файл' }), h('div', { text: 'Версия' }), h('div', { text: 'Размер' }), h('div')),
+      rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: 'Копий пока нет: конфликтов не было.' }))))),
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
+      J.copies.length > J.ncopies ? h('button', { class: 'btn', type: 'button', onclick: () => { J.ncopies += 25; redrawPage('journal'); }, text: `Показать ещё (${J.copies.length - J.ncopies})` }) : null,
+      J.copies.length ? h('button', { class: 'btn danger', type: 'button', onclick: clearCopies, text: 'Убрать копии в корзину' }) : null));
+}
 function pageJournal() {
   if (!J.loaded && !J.loading) loadJournal(false);
   const cols = 'grid-template-columns: 130px 1.1fr 2.6fr 120px';
@@ -671,28 +697,18 @@ function pageJournal() {
       h('b', { text: 'Требуют внимания' }),
       J.attention.slice(0, 5).map((e) => h('div', { text: `${when(e.ts)} · ${linkName(e.link)} · ${eventText(e)}` })),
       h('div', null, h('button', { class: 'btn sm', type: 'button', onclick: () => clearJournal('err'), text: 'Убрать из списка' }))) : null,
-    h('div', { class: 'chips', role: 'group', 'aria-label': 'Фильтр событий' }, JF.map(([id, label]) => h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.filter === id), onclick: () => { J.filter = id; J.loaded = false; J.next = null; loadJournal(false); }, text: label })),
-      J.events.length ? h('button', { class: 'pill', type: 'button', style: 'margin-left:auto', onclick: () => clearJournal(J.filter), text: J.filter === 'all' ? 'Очистить журнал' : `Очистить: ${JF.find((x) => x[0] === J.filter)[1].toLowerCase()}` }) : null),
-    h('div', { class: 'card', style: 'padding:8px 8px 8px' }, h('div', { class: 'table' }, h('div', { class: 'in', style: 'min-width:640px' },
-      h('div', { class: 'tr h', style: cols }, h('div', { text: 'Когда' }), h('div', { text: 'Папка' }), h('div', { text: 'Событие' }), h('div', { text: 'Статус' })),
-      rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: J.loading ? 'Загрузка…' : 'Событий нет.' }))))),
-    J.next ? h('div', null, h('button', { class: 'btn', type: 'button', disabled: J.loading, onclick: () => loadJournal(true), text: J.loading ? 'Загрузка…' : 'Показать ещё' })) : null);
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Раздел' },
+      h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.view === 'events'), onclick: () => { J.view = 'events'; redrawPage('journal'); }, text: 'События' }),
+      h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.view === 'copies'), onclick: () => { J.view = 'copies'; redrawPage('journal'); }, text: J.copies.length ? `Сохранённые копии (${J.copies.length})` : 'Сохранённые копии' })),
+    J.view === 'copies' ? copiesView() : eventsView(rows, cols));
   const win = S.st ? S.st.settings.conflict : 'cloud';
   const opt = (v, label, off) => h('label', { class: 'opt', style: off ? 'opacity:.6;cursor:default' : '' },
     h('input', { type: 'radio', name: 'win', checked: win === v, disabled: !!off, onchange: () => setSetting('conflict', v, 'Политика конфликтов сохранена').then(() => redrawPage('journal')) }),
     h('span', null, h('b', { text: label }), off ? h('small', { text: 'скоро' }) : null));
-  const copies = J.copies.length
-    ? J.copies.slice(0, 8).map((c) => h('div', { class: 'copy' }, h('div', { class: 'tile warn', style: 'width:40px;height:40px;border-radius:12px' }, icon('file', 18)),
-        h('div', { class: 'm' }, h('div', { class: 'a', text: c.path }), h('div', { class: 'b', text: `${c.side === 'local' ? 'версия с этого компьютера' : 'версия из облака'} · ${bytes(c.size)} · ${when(c.ts)}` }),
-          c.restorable ? h('button', { class: 'linkbtn', type: 'button', onclick: () => restoreCopy(c), text: 'Восстановить' }) : null)))
-    : [h('div', { class: 'muted', style: 'font-size:14px', text: 'Копий пока нет: конфликтов не было.' })];
   const side = h('aside', { class: 'side' }, h('h2', { text: 'Конфликты' }),
     h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Если файл изменён с двух сторон' }),
       h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, opt('cloud', 'Побеждает облако'), opt('local', 'Побеждает этот компьютер'), opt('ask', 'Спрашивать каждый раз')),
-      h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Проигравшая версия всегда сохраняется в отдельную папку, прежде чем её заменят.' })),
-    h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Сохранённые копии' }), copies,
-      J.copies.length ? h('div', null, h('button', { class: 'btn sm danger', type: 'button', onclick: clearCopies, text: 'Убрать копии в корзину' })) : null,
-      J.cdir ? h('div', { class: 'muted mono', text: J.cdir }) : null));
+      h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Проигравшая версия всегда сохраняется в отдельную папку, прежде чем её заменят.' })));
   return [main, side];
 }
 
