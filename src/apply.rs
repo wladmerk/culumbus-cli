@@ -55,6 +55,8 @@ fn put(dest: &Path, id: &str, mtime_ms: i64, expect_md5: Option<&str>, overwrite
         }
         f.set_modified(UNIX_EPOCH + Duration::from_millis(mtime_ms.max(0) as u64))
             .map_err(|e| e.to_string())?;
+        // без этого при внезапном отключении питания переименование может пережить данные: файл окажется пустым
+        f.sync_all().map_err(|e| e.to_string())?;
         fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
         Ok(n)
     })();
