@@ -82,12 +82,68 @@ fn autostart_file() -> Result<PathBuf, String> {
     Ok(home()?.join(".config/autostart/gdsync.desktop"))
 }
 
+fn daemon_unit_path() -> Result<PathBuf, String> {
+    Ok(home()?.join(".config/systemd/user/gdsync.service"))
+}
+
 fn unit_exists() -> bool {
-    home().map_or(false, |h| h.join(".config/systemd/user/gdsync.service").is_file())
+    daemon_unit_path().map_or(false, |p| p.is_file())
 }
 
 fn systemctl(args: &[&str]) -> bool {
     Command::new("systemctl").arg("--user").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_or(false, |s| s.success())
+}
+
+/// Есть ли рабочий пользовательский systemd (на минимальных системах и в контейнерах его нет).
+fn have_systemd() -> bool {
+    systemctl(&["show-environment"])
+}
+
+/// Записывает юнит демона для постоянного пути к `gdsync` (не к временному монтированию AppImage).
+pub fn write_daemon_unit() -> Result<PathBuf, String> {
+    let exe = crate::config::service_exe()?;
+    let unit = daemon_unit_path()?;
+    std::fs::create_dir_all(unit.parent().unwrap()).map_err(|e| e.to_string())?;
+    let text = format!(
+        "[Unit]\nDescription=gdsync Google Drive sync daemon\nAfter=network-online.target\nWants=network-online.target\n\n\
+         [Service]\nExecStart={} daemon\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
+        exe.display()
+    );
+    std::fs::write(&unit, text).map_err(|e| format!("{}: {e}", unit.display()))?;
+    Ok(unit)
+}
+
+/// Исполняемый файл, записанный в юните (`ExecStart=<путь> …`).
+fn unit_exec(unit: &std::path::Path) -> Option<String> {
+    let t = std::fs::read_to_string(unit).ok()?;
+    let l = t.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
+    Some(l.split_whitespace().next()?.to_string())
+}
+
+/// Юниты, записанные старой версией из AppImage, указывают на исчезнувшее `/tmp/.mount_…`: переписываем их
+/// на постоянный путь. Вызывается при старте демона; без постоянной копии ничего не делает.
+pub fn heal_units(tray_on: bool) {
+    let Ok(exe) = crate::config::service_exe() else { return };
+    let exe = exe.display().to_string();
+    let stale = |u: &std::path::Path| unit_exec(u).map_or(false, |p| p != exe && (p.contains("/.mount_") || !std::path::Path::new(&p).exists()));
+    let mut changed = false;
+    if daemon_unit_path().map_or(false, |u| stale(&u)) && write_daemon_unit().is_ok() {
+        changed = true;
+    }
+    let tray_stale = home().map_or(false, |h| stale(&h.join(".config/systemd/user/gdsync-tray.service")));
+    if tray_stale && crate::tray::write_unit().is_ok() {
+        changed = true;
+        if changed {
+            systemctl(&["daemon-reload"]);
+        }
+        if tray_on {
+            systemctl(&["restart", "gdsync-tray.service"]);
+        }
+        return;
+    }
+    if changed {
+        systemctl(&["daemon-reload"]);
+    }
 }
 
 /// Запускается ли gdsync при входе в систему: службой systemd или ярлыком автозапуска окна.
@@ -95,12 +151,14 @@ pub fn autostart_enabled() -> bool {
     (unit_exists() && systemctl(&["is-enabled", "--quiet", "gdsync.service"])) || autostart_file().map_or(false, |p| p.is_file())
 }
 
-/// Путь к окну (AppImage), записанный самим окном; без него автозапуск возможен только службой.
+/// Путь к окну (AppImage), записанный самим окном.
 fn window_cmd() -> Option<String> {
     let p = home().ok()?.join(".config/gdsync/window-cmd");
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
 }
 
+/// Автозапуск через службу systemd: она работает в любой среде (Hyprland, GNOME, KDE) и не зависит от того, читает ли
+/// среда `~/.config/autostart`. Файл автозапуска окна остаётся запасным вариантом для систем без systemd.
 pub fn set_autostart(on: bool) -> Result<(), String> {
     let file = autostart_file()?;
     if !on {
@@ -110,13 +168,16 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         let _ = std::fs::remove_file(&file);
         return Ok(());
     }
-    if unit_exists() {
+    if have_systemd() {
+        write_daemon_unit()?;
+        systemctl(&["daemon-reload"]);
         if !systemctl(&["enable", "gdsync.service"]) {
             return Err("systemctl --user enable gdsync.service не удалось".into());
         }
+        let _ = std::fs::remove_file(&file); // файл от версии 0.2.7: среда его часто не читает
         return Ok(());
     }
-    let app = window_cmd().ok_or("нечего запускать: установите службу (gdsync service install) или запустите окно AppImage")?;
+    let app = window_cmd().ok_or("нет systemd и нечего запускать: запустите окно AppImage")?;
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = format!(
         "[Desktop Entry]\nType=Application\nName=gdsync\nComment=Синхронизация Google Drive\nExec=\"{app}\" --background\nIcon=io.github.wladmerk.gdsync\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"

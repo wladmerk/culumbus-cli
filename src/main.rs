@@ -1415,14 +1415,7 @@ fn service(action: ServiceCmd) -> Result<(), String> {
     };
     match action {
         ServiceCmd::Install => {
-            let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(&unit_dir).map_err(|e| e.to_string())?;
-            let text = format!(
-                "[Unit]\nDescription=gdsync Google Drive sync daemon\nAfter=network-online.target\nWants=network-online.target\n\n\
-                 [Service]\nExecStart={} daemon\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
-                exe.display()
-            );
-            std::fs::write(&unit, text).map_err(|e| format!("{}: {e}", unit.display()))?;
+            gdsync::desktop::write_daemon_unit()?;
             ctl(&["daemon-reload"])?;
             ctl(&["enable", "gdsync.service"])?;
             ctl(&["restart", "gdsync.service"])?; // уже работающая служба должна подхватить новый бинарник

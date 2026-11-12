@@ -335,6 +335,11 @@ pub fn run() -> Result<(), String> {
             }
         });
     }
+    // службы, записанные старой версией из AppImage, указывают на исчезнувшее временное монтирование
+    {
+        let tray_on = config::get(&conn, "tray").map_or(false, |v| v == "on");
+        std::thread::spawn(move || crate::desktop::heal_units(tray_on));
+    }
     // веб-интерфейс (порт 0 в настройке `ui-port`: выключен); сбой запуска демону не мешает
     match config::get(&conn, "ui-port").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(8484) {
         0 => {}

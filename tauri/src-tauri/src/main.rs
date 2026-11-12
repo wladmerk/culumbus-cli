@@ -87,12 +87,43 @@ fn open_external(url: String) -> Result<(), String> {
 }
 
 /// `gdsync` из комплекта (рядом с исполняемым файлом), иначе из PATH.
+fn bundled_bin() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("gdsync"))).filter(|p| p.is_file())
+}
+
+/// В AppImage комплектный `gdsync` лежит во временном монтировании, которое исчезает при выходе. Службы systemd (демон,
+/// значок) запоминают путь запущенного `gdsync`, поэтому кладём постоянную копию в `~/.local/share/gdsync/bin/gdsync`
+/// и запускаем демон оттуда. Копия обновляется, только если отличается (временный файл и rename: работающий файл не ломается).
+fn stable_bin() -> Option<PathBuf> {
+    static CACHE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let src = bundled_bin()?;
+            let dst = PathBuf::from(std::env::var("HOME").ok()?).join(".local/share/gdsync/bin/gdsync");
+            let same = std::fs::metadata(&src).ok()?.len() == std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0)
+                && std::fs::read(&src).ok()? == std::fs::read(&dst).unwrap_or_default();
+            if !same {
+                std::fs::create_dir_all(dst.parent()?).ok()?;
+                let tmp = dst.with_extension("new");
+                std::fs::copy(&src, &tmp).ok()?;
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).ok()?;
+                }
+                std::fs::rename(&tmp, &dst).ok()?;
+            }
+            Some(dst)
+        })
+        .clone()
+}
+
 fn gdsync_bin() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|p| p.join("gdsync")))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("gdsync"))
+    if std::env::var_os("APPIMAGE").is_some() {
+        if let Some(b) = stable_bin() {
+            return b;
+        }
+    }
+    bundled_bin().unwrap_or_else(|| PathBuf::from("gdsync"))
 }
 
 fn reachable(addr: &SocketAddr) -> bool {

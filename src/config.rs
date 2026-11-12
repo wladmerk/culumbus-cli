@@ -20,6 +20,21 @@ pub fn dir() -> Result<PathBuf, String> {
 }
 
 /// Копии проигравшей стороны конфликтов.
+/// Путь к `gdsync`, который записывается в службы systemd. Из AppImage запущенный `gdsync` лежит во временном
+/// монтировании (`/tmp/.mount_…`), которое исчезает при выходе: служба тогда не стартует. Окно кладёт постоянную копию
+/// в `<data>/bin/gdsync`, её и берём.
+pub fn service_exe() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| e.to_string())?;
+    if exe.to_string_lossy().contains("/.mount_") {
+        let stable = data_dir()?.join("bin/gdsync");
+        if stable.is_file() {
+            return Ok(stable);
+        }
+        return Err("gdsync runs from a temporary AppImage mount and there is no permanent copy: start the gdsync window once".into());
+    }
+    Ok(exe)
+}
+
 pub fn data_dir() -> Result<PathBuf, String> {
     match std::env::var_os("GDSYNC_DATA") {
         Some(d) => Ok(PathBuf::from(d)),

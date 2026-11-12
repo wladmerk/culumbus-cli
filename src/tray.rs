@@ -335,30 +335,16 @@ fn tray_enabled(conn: &rusqlite::Connection) -> bool {
     config::get(conn, "tray").map_or(false, |v| v == "on")
 }
 
-/// Видит ли панель наш значок: наше соединение D-Bus есть в списке StatusNotifierWatcher.
-/// Если `busctl` недоступен или не нашёл наше соединение, считаем, что всё в порядке (лишний перезапуск хуже).
-fn registered() -> bool {
-    let run = |args: &[&str]| {
-        std::process::Command::new("busctl").arg("--user").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output()
-    };
-    let Ok(items) = run(&["get-property", "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems"]) else {
-        return true;
-    };
-    if !items.status.success() {
-        return false; // в панели нет службы значков вообще
-    }
-    let items = String::from_utf8_lossy(&items.stdout).to_string();
-    let Ok(list) = run(&["list", "--no-legend"]) else { return true };
-    let pid = std::process::id().to_string();
-    let text = String::from_utf8_lossy(&list.stdout).to_string();
-    let mine: Vec<&str> = text
-        .lines()
-        .filter_map(|l| {
-            let c: Vec<&str> = l.split_whitespace().collect();
-            (c.get(1) == Some(&pid.as_str()) && c.get(4).map_or(false, |x| x.starts_with(':'))).then(|| c[4])
-        })
-        .collect();
-    mine.is_empty() || mine.iter().any(|c| items.contains(&format!("\"{c}/")))
+/// Соединение D-Bus, которому сейчас принадлежит StatusNotifierWatcher (его держит панель: waybar, расширение GNOME и т.д.).
+/// Формат списка значков у панелей разный, поэтому по нему не судим: следим только за сменой владельца.
+fn watcher_owner() -> Option<String> {
+    let o = std::process::Command::new("busctl")
+        .args(["--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s", "org.kde.StatusNotifierWatcher"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// `gdsync tray`: работает, пока настройка `tray` равна `on`; сам завершается, когда её выключают.
@@ -372,7 +358,8 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("cannot show the tray icon: {e} (a StatusNotifier host is needed: GNOME requires the AppIndicator extension)"))?;
     let mut last = (Look::Offline, String::new(), tray_pal(&handle));
     let mut tick = 0u32;
-    let (started, mut missing) = (std::time::Instant::now(), 0u32);
+    let started = std::time::Instant::now();
+    let watcher0 = watcher_owner();
     loop {
         tick += 1;
         if tick % 3 == 0 {
@@ -400,16 +387,12 @@ pub fn run() -> Result<(), String> {
             handle.shutdown().wait();
             return Ok(());
         }
-        // панель (waybar и др.) могла стартовать или перезапуститься уже после нас: тогда значок нигде не показан.
-        // Если несколько проверок подряд нас в панели нет, выходим с ошибкой, служба поднимет значок заново
-        if started.elapsed() > Duration::from_secs(15) {
-            if registered() {
-                missing = 0;
-            } else {
-                missing += 1;
-                if missing >= 3 {
-                    return Err("the icon is not registered in the panel (it started late or restarted): restarting".into());
-                }
+        // панель (waybar и др.) могла стартовать или перезапуститься уже после нас: наш значок остался у прежнего
+        // владельца и нигде не виден. Владелец watcher сменился: выходим с ошибкой, служба поднимет значок заново
+        let owner = watcher_owner();
+        if owner.is_some() && owner != watcher0 {
+            if watcher0.is_some() || started.elapsed() > Duration::from_secs(3) {
+                return Err("the panel restarted its tray host: restarting the icon".into());
             }
         }
         std::thread::sleep(Duration::from_millis(if last.0 == Look::Syncing { 1000 } else { 2000 }));
@@ -425,7 +408,7 @@ fn unit_path() -> Result<std::path::PathBuf, String> {
 
 /// Записывает юнит службы значка для ЭТОГО бинарника (пользовательская служба systemd, стартует с графическим сеансом).
 pub fn write_unit() -> Result<(), String> {
-    let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| e.to_string())?;
+    let exe = config::service_exe()?;
     let unit = unit_path()?;
     std::fs::create_dir_all(unit.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = format!(
