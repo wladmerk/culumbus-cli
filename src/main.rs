@@ -16,6 +16,10 @@ use std::{
 };
 
 const TOP_HELP: &str = "\
+SERVER OVER TAILSCALE (no screen, e.g. a Raspberry Pi)
+  gdsync ui --tailscale                           the link to open the interface from your laptop or phone
+  gdsync login --manual                           sign in without a browser on the server (paste the address back)
+
 QUICK START
   gdsync login --client-file client_secret.json   sign in (once; see `gdsync login --help`)
   gdsync tree --depth 2                           look at your Drive
@@ -235,7 +239,7 @@ sign in and agree, and Google sends that browser to an address that does not loa
         after_long_help = "Example:\n  gdsync include \"4.Archive/2015\""
     )]
     Include { drive_path: String },
-    /// Open the web interface in the browser
+    /// Open the web interface in the browser (--tailscale: the link for other devices)
     #[command(
         long_about = "Print the address of the web interface (with the access token) and open it in the default browser. \
                       The interface is served by the daemon on 127.0.0.1 (settings ui-port and ui-listen); the token in \
