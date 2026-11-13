@@ -144,8 +144,7 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
     push(&mut b, "## Окружение");
     push(&mut b, &format!("- gdsync: {}", env!("CARGO_PKG_VERSION")));
     push(&mut b, &format!("- ОС: {} (ядро {})", os_name(), run("uname", &["-r"])));
-    let de = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+    let (de, session) = desktop_session();
     push(&mut b, &format!("- Рабочий стол: {} / {}", if de.is_empty() { "—" } else { &de }, if session.is_empty() { "—" } else { &session }));
     for unit in ["gdsync.service", "gdsync-tray.service"] {
         let st = run("systemctl", &["--user", "is-active", unit]);
@@ -257,6 +256,24 @@ pub fn new_issue_url(r: &Report) -> String {
 }
 
 /// Есть ли готовый к работе `gh`.
+/// Рабочий стол и тип сеанса. Демон запущен службой systemd и часто не видит `XDG_*`: берём их из окружения
+/// пользовательского systemd (туда их кладёт сеанс), а при отсутствии угадываем по `HYPRLAND_*`, `WAYLAND_DISPLAY`, `DISPLAY`.
+fn desktop_session() -> (String, String) {
+    let sys = std::process::Command::new("systemctl").args(["--user", "show-environment"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let get = |k: &str| {
+        std::env::var(k).ok().filter(|v| !v.is_empty()).or_else(|| sys.lines().find_map(|l| l.strip_prefix(&format!("{k}=")).map(|v| v.trim().to_string()))).unwrap_or_default()
+    };
+    let mut de = get("XDG_CURRENT_DESKTOP");
+    if de.is_empty() && !get("HYPRLAND_INSTANCE_SIGNATURE").is_empty() {
+        de = "Hyprland".into();
+    }
+    let mut session = get("XDG_SESSION_TYPE");
+    if session.is_empty() {
+        session = if !get("WAYLAND_DISPLAY").is_empty() { "wayland" } else if !get("DISPLAY").is_empty() { "x11" } else { "" }.into();
+    }
+    (de, session)
+}
+
 pub fn gh_ready() -> bool {
     std::process::Command::new("gh")
         .args(["auth", "status"])

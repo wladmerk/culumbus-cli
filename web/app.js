@@ -351,14 +351,15 @@ function pageSoon(title) {
 }
 
 /* ---------- экран «Папки» ---------- */
-const F = { rootFiles: null, nodes: new Map(), kids: new Map(), open: new Set(), pending: new Map(), root: '', disk: null, err: null, loaded: false, busy: false, rootEdit: false };
+const F = { rootFiles: null, nodes: new Map(), kids: new Map(), files: new Map(), fileLimit: new Map(), open: new Set(), pending: new Map(), root: '', disk: null, err: null, loaded: false, busy: false, rootEdit: false };
 const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 async function loadKids(path) {
   try {
-    const r = await api('GET', '/api/tree?path=' + encodeURIComponent(path));
+    const r = await api('GET', '/api/tree?files=1&path=' + encodeURIComponent(path));
     F.root = r.root || ''; F.disk = r.disk_free; F.err = null;
     if (path === '' && r.root_files) F.rootFiles = r.root_files;
-    F.kids.set(path, r.children.map((c) => { F.nodes.set(c.path, c); return c.path; }));
+    F.kids.set(path, r.children.filter((c) => c.folder).map((c) => { F.nodes.set(c.path, c); return c.path; }));
+    F.files.set(path, r.children.filter((c) => !c.folder).map((c) => { F.nodes.set(c.path, c); return c.path; }));
   } catch (e) {
     F.err = e.message;
     if (/loading/.test(e.message)) { F.err = null; clearTimeout(F.retry); F.retry = setTimeout(async () => { if (route() === 'folders') { await reloadTree(); redrawPage('folders'); } }, 3000); }
@@ -366,7 +367,7 @@ async function loadKids(path) {
 }
 async function reloadTree() {
   const open = ['', ...F.open];
-  F.nodes.clear(); F.kids.clear();
+  F.nodes.clear(); F.kids.clear(); F.files.clear();
   for (const p of open) await loadKids(p);
   redrawFolders();
 }
@@ -424,6 +425,31 @@ function nodeChip(n) {
     default: return h('span', { class: 'muted', style: 'font-size:13px', text: 'Не синхронизируется' });
   }
 }
+/* файлы папки: галочка исключает файл из синхронизации или возвращает его (папка должна быть подключена) */
+async function toggleFile(n, on) {
+  try {
+    await api('POST', on ? '/api/include' : '/api/exclude', { drive_path: n.path });
+    toast(on ? `Файл «${n.name}» снова синхронизируется` : `Файл «${n.name}» исключён: на компьютере и в Drive он остаётся как есть`);
+    await reloadTree(); poll(true);
+  } catch (e) { toast(e.message, true); }
+  redrawFolders();
+}
+function fileRows(path, depth, out) {
+  const all = (F.files.get(path) || []).map((p) => F.nodes.get(p));
+  if (!all.length) return;
+  const lim = F.fileLimit.get(path) || 100, pad = `padding-left:${8 + depth * 24}px`;
+  all.slice(0, lim).forEach((n) => {
+    const off = n.state === 'none', dis = F.busy || off || (n.state === 'excluded' && !n.exclusion_root);
+    const cb = h('input', { type: 'checkbox', disabled: dis, 'aria-label': `Синхронизировать файл ${n.name}`, onchange: (e) => toggleFile(n, e.target.checked) });
+    cb.checked = n.state === 'synced';
+    out.push(h('div', { class: 'tr sub filerow', style: pad },
+      h('div', { class: 'cell-name' }, h('span', { class: 'chev-sp' }),
+        h('label', { class: dis ? 'dis' : '', title: off ? 'Сначала подключите папку' : '' }, cb, h('span', { class: 'nm', style: 'min-width:0;font-weight:500', text: n.name }))),
+      h('div', { class: 'num', text: '' }), h('div', { class: 'num', text: bytes(n.size) }),
+      h('div', null, n.state === 'excluded' ? h('span', { class: 'chip', text: n.exclusion_root ? 'Исключён' : 'Исключён выше' }) : off ? h('span', { class: 'muted', style: 'font-size:13px', text: 'не подключена' }) : null)));
+  });
+  if (all.length > lim) out.push(h('div', { class: 'tr', style: pad }, h('button', { class: 'linkbtn', type: 'button', onclick: () => { F.fileLimit.set(path, lim + 200); redrawFolders(); }, text: `Показать ещё файлы (${all.length - lim})` })));
+}
 function treeRows(path, depth, out) {
   const kids = F.kids.get(path);
   if (!kids) { out.push(h('div', { class: 'tr last', style: `padding-left:${8 + depth * 24}px` }, h('span', { class: 'muted', text: 'Загрузка…' }))); return; }
@@ -432,7 +458,7 @@ function treeRows(path, depth, out) {
     const cb = h('input', { type: 'checkbox', disabled: dis, 'aria-label': `Синхронизировать ${n.name}`, onchange: () => toggle(n) });
     cb.checked = curChecked(n);
     cb.indeterminate = !F.pending.has(cp) && n.state === 'partial' && inherited(cp) === null;
-    const chev = n.has_children
+    const chev = (n.has_children || n.has_files)
       ? h('button', { class: 'chev', type: 'button', 'aria-expanded': String(open), 'aria-label': `${open ? 'Свернуть' : 'Развернуть'} ${n.name}`, onclick: () => toggleOpen(cp) }, icon('chev', 16))
       : h('span', { class: 'chev-sp' });
     const outside = n.local && F.root && !(n.local === F.root || n.local.startsWith(F.root + '/'));
@@ -443,9 +469,9 @@ function treeRows(path, depth, out) {
       h('div', { class: 'num', text: nf.format(n.files) }),
       h('div', { class: 'num' + (n.size >= 5 * 2 ** 30 ? ' huge' : ''), text: bytes(n.size) }),
       h('div', null, nodeChip(n))));
-    if (open) treeRows(cp, depth + 1, out);
+    if (open) { treeRows(cp, depth + 1, out); fileRows(cp, depth + 1, out); }
   });
-  if (!kids.length) out.push(h('div', { class: 'tr last', style: `padding-left:${8 + depth * 24}px` }, h('span', { class: 'muted', text: 'Папок нет' })));
+  if (!kids.length && !(F.files.get(path) || []).length) out.push(h('div', { class: 'tr last', style: `padding-left:${8 + depth * 24}px` }, h('span', { class: 'muted', text: 'Папок нет' })));
 }
 async function saveRoot(v) {
   try { const r = await api('POST', '/api/settings', { key: 'root', value: v }); F.root = r.value; F.rootEdit = false; toast('Корневая папка сохранена'); reloadTree(); } catch (e) { toast(e.message, true); }

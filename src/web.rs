@@ -527,12 +527,14 @@ fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         .map(|n| {
             let mut v = node_state(&n.path, &links);
             let has_children = t.kids.get(&n.path).map_or(false, |k| k.iter().any(|&j| t.nodes[j].folder));
+            let has_files = t.kids.get(&n.path).map_or(false, |k| k.iter().any(|&j| !t.nodes[j].folder));
             v["name"] = json!(n.name);
             v["path"] = json!(n.path);
             v["folder"] = json!(n.folder);
             v["size"] = json!(n.size);
             v["files"] = json!(n.files);
             v["has_children"] = json!(has_children);
+            v["has_files"] = json!(has_files);
             v
         })
         .collect();
@@ -1302,6 +1304,19 @@ mod tests {
         let b = &v["children"][0];
         assert_eq!((b["name"].as_str(), b["state"].as_str(), b["local"].as_str()), (Some("B"), Some("synced"), Some("/tmp/gdsync-fixture/A/B")));
         assert_eq!(call(&c, "GET", "/api/tree?path=nope", "").0, 404);
+        assert_eq!(v["children"][0]["has_files"], true, "в папке B есть файл");
+        // файлы папки: по `files=1`; файл внутри связи исключается и возвращается
+        let (_, v) = call(&c, "GET", "/api/tree?path=A&files=1", "");
+        let a1 = v["children"].as_array().unwrap().iter().find(|k| k["name"] == "a1.txt").expect("файл виден");
+        assert_eq!((a1["folder"].as_bool(), a1["state"].as_str()), (Some(false), Some("synced")));
+        assert_eq!(call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/a1.txt"}"#).0, 200);
+        let (_, v) = call(&c, "GET", "/api/tree?path=A&files=1", "");
+        let a1 = v["children"].as_array().unwrap().iter().find(|k| k["name"] == "a1.txt").unwrap();
+        assert_eq!((a1["state"].as_str(), a1["exclusion_root"].as_bool()), (Some("excluded"), Some(true)));
+        assert_eq!(call(&c, "POST", "/api/include", r#"{"drive_path":"A/a1.txt"}"#).0, 200);
+        let _ = rx.try_recv();
+        let (_, v) = call(&c, "GET", "/api/tree?path=c%20folder&files=1", "");
+        assert_eq!(v["children"][0]["state"], "none", "файлы папки вне связей не выбраны");
         // исключение: подпапка исключена, связь частичная, файлы со статусом исключено
         let (st, v) = call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/B"}"#);
         assert_eq!((st, v["excluded"].as_str()), (200, Some("B")));
