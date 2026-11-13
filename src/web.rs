@@ -883,9 +883,14 @@ fn api_google_client(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true}))
 }
 
-fn api_google_start(ctx: &Ctx) -> Result<Value, (u16, String)> {
+fn api_google_start(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let c = load_client(ctx)?;
-    let redirect = format!("http://127.0.0.1:{}", ctx.port);
+    // интерфейс открыт с другого устройства (Tailscale): Google вернёт браузер на ЕГО 127.0.0.1, а не на этот сервер.
+    // Порт 8484 там мог бы занять собственный gdsync и «съесть» код, поэтому берём порт 1: там никто не слушает,
+    // браузер покажет «страница недоступна» с полным адресом, который вставляют в окно входа
+    let host = req.headers.get("host").map(|h| h.rsplit_once(':').map_or(h.as_str(), |(a, _)| a).trim_matches(|c| c == '[' || c == ']')).unwrap_or("");
+    let local = matches!(host, "127.0.0.1" | "localhost" | "::1" | "");
+    let redirect = if local { format!("http://127.0.0.1:{}", ctx.port) } else { "http://127.0.0.1:1".to_string() };
     let (url, verifier, state) = crate::auth::begin(&c, &redirect).map_err(|e| (500, e))?;
     *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { verifier, state, redirect: redirect.clone(), at: std::time::Instant::now() });
     Ok(json!({"ok": true, "url": url, "redirect": redirect}))
@@ -957,7 +962,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
         ("GET", "/api/tree") => api_tree(ctx, req),
         ("GET", "/api/google") => api_google(ctx),
         ("POST", "/api/google/client") => api_google_client(ctx, req),
-        ("POST", "/api/google/login/start") => api_google_start(ctx),
+        ("POST", "/api/google/login/start") => api_google_start(ctx, req),
         ("POST", "/api/google/login/finish") => api_google_finish(ctx, req),
         ("POST", "/api/google/logout") => api_google_logout(ctx),
         ("GET", "/api/ignore") => api_ignore(ctx),
