@@ -197,6 +197,16 @@ fn integrate_desktop(exe: &PathBuf) {
             let _ = std::fs::write(p, data);
         }
     };
+    // AppImage уже встроили другим средством (менеджер AppImage, ручной ярлык): второй пункт в меню не нужен
+    let apps = home.join(".local/share/applications");
+    let me = exe.to_string_lossy().to_string();
+    let other = std::fs::read_dir(&apps).into_iter().flatten().flatten().map(|e| e.path()).any(|p| {
+        p != entry && p.extension().map_or(false, |x| x == "desktop") && std::fs::read_to_string(&p).map_or(false, |t| t.lines().any(|l| l.starts_with("Exec=") && l.contains(&me)))
+    });
+    if other {
+        let _ = std::fs::remove_file(&entry); // свой пункт, записанный раньше, убираем
+        return;
+    }
     write(&icon, include_bytes!("../icons/128x128@2x.png"));
     let text = format!(
         "[Desktop Entry]\nType=Application\nName=gdsync (окно)\nComment=Синхронизация Google Drive\nExec=\"{}\"\nIcon={id}\nCategories=Network;FileTransfer;\nStartupWMClass=gdsync-app\nTerminal=false\n",
