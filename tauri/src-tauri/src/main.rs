@@ -209,7 +209,7 @@ fn integrate_desktop(exe: &PathBuf) {
     }
     write(&icon, include_bytes!("../icons/128x128@2x.png"));
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=gdsync (окно)\nComment=Синхронизация Google Drive\nExec=\"{}\"\nIcon={id}\nCategories=Network;FileTransfer;\nStartupWMClass=gdsync-app\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName=gdsync\nComment=Синхронизация Google Drive\nExec=\"{}\"\nIcon={id}\nCategories=Network;FileTransfer;\nStartupWMClass=gdsync-app\nTerminal=false\n",
         exe.display()
     );
     write(&entry, text.as_bytes());
