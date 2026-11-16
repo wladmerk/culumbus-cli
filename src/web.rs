@@ -327,6 +327,7 @@ fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let signed_in = ctx.dir.join("token.json").exists();
     let free = links.first().and_then(|l| disk_free(&l.local_dir));
     st["ok"] = json!(true);
+    st["version"] = json!(env!("CARGO_PKG_VERSION"));
     st["links_list"] = json!(rows);
     st["totals"] = json!({"links": links.len(), "items": items_total, "size": size_total, "disk_free": free});
     st["pending_conflicts"] = json!(crate::pending::count(&conn));
