@@ -453,9 +453,10 @@ function fileRows(path, depth, out) {
   if (!whole) {
     const picked = all.filter((n) => n.state === 'synced').length;
     out.push(h('div', { class: 'tr sub filerow', style: pad },
-      h('div', { class: 'cell-name' }, h('span', { class: 'chev-sp' }), h('span', { class: 'muted', style: 'font-size:13px', text: `Файлы папки: ${nf.format(all.length)}, отмечено ${nf.format(picked)}` }),
-        h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, style: 'margin-left:12px', onclick: () => selectAllFiles(path, true), text: 'Отметить все' }),
-        picked ? h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, style: 'margin-left:8px', onclick: () => selectAllFiles(path, false), text: 'Снять все' }) : null)));
+      h('div', { style: 'grid-column:1/-1;display:flex;align-items:baseline;gap:14px;white-space:nowrap;min-width:0' },
+        h('span', { class: 'muted', style: 'font-size:13px', text: `Файлов: ${nf.format(all.length)}, отмечено ${nf.format(picked)}` }),
+        h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, onclick: () => selectAllFiles(path, true), text: 'Отметить все' }),
+        picked ? h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, onclick: () => selectAllFiles(path, false), text: 'Снять все' }) : null)));
   }
   all.slice(0, lim).forEach((n) => {
     const dis = F.busy || (n.state === 'excluded' && !n.exclusion_root);
