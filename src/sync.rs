@@ -411,8 +411,9 @@ pub fn run_link(
     }
     let tr = tree::build(items, root, mode);
     let pre = format!("{sub}/");
-    let flat = link.drive_path == config::ROOT_FILES; // «файлы корня»: только файлы прямо в корне Drive
-    let (sub_id, mut cloud): (String, HashMap<String, drive::Item>) = if flat {
+    let is_root = link.drive_path == config::ROOT_FILES; // «файлы корня»: только файлы прямо в корне Drive
+    let flat = is_root || link.pick; // без подпапок: на диске смотрим только файлы прямо в папке
+    let (sub_id, mut cloud): (String, HashMap<String, drive::Item>) = if is_root {
         (
             root.to_string(),
             tr.list.iter().filter(|(i, p)| !i.is_folder() && !p.contains('/')).map(|(i, p)| (p.clone(), (*i).clone())).collect(),
@@ -424,10 +425,8 @@ pub fn run_link(
             .find(|(i, p)| *p == sub && i.is_folder())
             .map(|(i, _)| i.id.clone())
             .ok_or_else(|| format!("drive folder not found: {sub}"))?;
-        (
-            sub_id,
-            tr.list.iter().filter_map(|(i, p)| p.strip_prefix(pre.as_str()).map(|r| (r.to_string(), (*i).clone()))).collect(),
-        )
+        let inside = tr.list.iter().filter_map(|(i, p)| p.strip_prefix(pre.as_str()).map(|r| (r.to_string(), (*i).clone())));
+        (sub_id, if link.pick { inside.filter(|(r, i)| !i.is_folder() && !r.contains('/')).collect() } else { inside.collect() })
     };
     // Drawings, Forms, ярлыки: ни скачать, ни выгрузить; в план не берём, чтобы не повторять пропуск на каждом проходе
     let before = cloud.len();
@@ -445,6 +444,13 @@ pub fn run_link(
     rep.ignored = n0 - cloud.len();
     let (mut local, _) = if flat { scan::scan_flat(Path::new(local_dir)) } else { scan::scan(Path::new(local_dir)) }.map_err(|e| e.to_string())?;
     let mut base = state::load_base_in(conn, Some(link.id))?;
+    if link.pick {
+        // «отмеченные файлы»: всё, что не отмечено, выпадает из синхронизации с обеих сторон, как исключённое
+        let pk: HashSet<String> = config::picks(conn, link.id)?.into_iter().collect();
+        cloud.retain(|k, _| pk.contains(k));
+        local.retain(|k, _| pk.contains(k));
+        base.retain(|k, _| pk.contains(k));
+    }
     if !ex.is_empty() {
         local.retain(|k, _| !config::is_excluded(k, &ex));
         base.retain(|k, _| !config::is_excluded(k, &ex));
@@ -887,6 +893,7 @@ pub fn cycle(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Re
 
 fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Report>, String> {
     let mut links = config::links(conn)?;
+    links.extend(config::pick_links(conn)?); // отмеченные файлы папок идут после обычных связей
     if let Some(only) = &c.only {
         let only = config::normalize_drive_path(only)?;
         links.retain(|l| l.drive_path == only);

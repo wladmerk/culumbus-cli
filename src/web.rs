@@ -302,7 +302,8 @@ fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let conn = db(ctx)?;
     let mut st = daemon::status_json(&daemon::lock(&ctx.shared), &ctx.live);
     let reports: Vec<Value> = st["last_pass"]["result"]["reports"].as_array().cloned().unwrap_or_default();
-    let links = config::links(&conn).map_err(|e| (500, e))?;
+    let mut links = config::links(&conn).map_err(|e| (500, e))?;
+    links.extend(config::pick_links(&conn).map_err(|e| (500, e))?);
     let mut rows = vec![];
     let (mut items_total, mut size_total) = (0i64, 0i64);
     for l in &links {
@@ -318,8 +319,9 @@ fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
         size_total += size;
         let excluded = config::exclusions(&conn, l.id).unwrap_or_default();
         let report = reports.iter().find(|r| r["link"] == l.drive_path.as_str()).cloned();
+        let picked = if l.pick { config::picks(&conn, l.id).map(|p| p.len() as i64).ok() } else { None };
         rows.push(json!({"id": l.id, "drive_path": l.drive_path, "local_dir": l.local_dir, "items": items, "size": size,
-                         "excluded": excluded, "last": report}));
+                         "excluded": excluded, "last": report, "files_only": l.pick, "picked": picked}));
     }
     let email: Option<String> = conn.query_row("SELECT email FROM accounts WHERE id=1", [], |r| r.get(0)).ok();
     let signed_in = ctx.dir.join("token.json").exists();
@@ -487,12 +489,28 @@ fn link_infos(conn: &rusqlite::Connection) -> Result<Vec<LinkInfo>, (u16, String
     Ok(out)
 }
 
+/// Связь «отмеченные файлы папки»: папка Drive, её локальная папка и отмеченные файлы (полные пути Drive).
+struct PickInfo {
+    root: String,
+    local: String,
+    picked: Vec<String>,
+}
+
+fn pick_infos(conn: &rusqlite::Connection) -> Result<Vec<PickInfo>, (u16, String)> {
+    let mut out = vec![];
+    for l in config::pick_links(conn).map_err(|e| (500, e))? {
+        let picked = config::picks(conn, l.id).map_err(|e| (500, e))?.into_iter().map(|r| format!("{}/{r}", l.drive_path)).collect();
+        out.push(PickInfo { root: l.drive_path, local: l.local_dir, picked });
+    }
+    Ok(out)
+}
+
 fn under(p: &str, dir: &str) -> bool {
     p.len() > dir.len() && p.starts_with(dir) && p.as_bytes()[dir.len()] == b'/'
 }
 
 /// Состояние папки относительно связей: synced | partial | excluded | none, плюс подробности для интерфейса.
-fn node_state(path: &str, links: &[LinkInfo]) -> Value {
+fn node_state(path: &str, folder: bool, links: &[LinkInfo], picks: &[PickInfo]) -> Value {
     if let Some(l) = links.iter().find(|l| l.root == path || under(path, &l.root)) {
         let local = format!("{}{}", l.local, &path[l.root.len()..]);
         if config::is_excluded(path, &l.excl) {
@@ -501,8 +519,24 @@ fn node_state(path: &str, links: &[LinkInfo]) -> Value {
         let n = l.excl.iter().filter(|e| under(e, path)).count();
         return json!({"state": if n > 0 { "partial" } else { "synced" }, "link": l.root, "link_root": l.root == path, "local": local, "excluded_count": n});
     }
-    if links.iter().any(|l| under(&l.root, path)) {
-        return json!({"state": "partial", "contains_links": true});
+    // папка с отмеченными файлами: сама папка не подключается целиком, галочка у неё недоступна
+    let pk = picks.iter().find(|p| p.root == path);
+    if links.iter().any(|l| under(&l.root, path)) || pk.is_some() {
+        let mut v = json!({"state": "partial", "contains_links": true});
+        if let Some(pk) = pk {
+            v["picked"] = json!(pk.picked.len());
+            v["local"] = json!(pk.local);
+        }
+        return v;
+    }
+    // файл в папке с отмеченными файлами
+    if !folder {
+        if let Some(pk) = path.rsplit_once('/').and_then(|(par, _)| picks.iter().find(|p| p.root == par)) {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            if pk.picked.iter().any(|f| f == path) {
+                return json!({"state": "synced", "link": pk.root, "pick": true, "local": format!("{}/{name}", pk.local)});
+            }
+        }
     }
     json!({"state": "none"})
 }
@@ -515,6 +549,7 @@ fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         return Err((404, format!("no folder `{path}` on Drive")));
     }
     let links = link_infos(&conn)?;
+    let picks = pick_infos(&conn)?;
     let files = req.query.get("files").map_or(false, |v| v == "1");
     let rows: Vec<Value> = t
         .kids
@@ -525,7 +560,7 @@ fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         .map(|&i| &t.nodes[i])
         .filter(|n| n.folder || files)
         .map(|n| {
-            let mut v = node_state(&n.path, &links);
+            let mut v = node_state(&n.path, n.folder, &links, &picks);
             let has_children = t.kids.get(&n.path).map_or(false, |k| k.iter().any(|&j| t.nodes[j].folder));
             let has_files = t.kids.get(&n.path).map_or(false, |k| k.iter().any(|&j| !t.nodes[j].folder));
             v["name"] = json!(n.name);
@@ -621,6 +656,7 @@ fn api_link_add(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
             return Err((400, format!("`{local}` overlaps the local folder of the link `{}`", l.drive_path)));
         }
     }
+    config::check_pick_overlap(&conn, &dp, &local).map_err(|e| (400, e))?;
     std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
     let (link, _) = config::add_link(&conn, &dp, &local).map_err(|e| (400, e))?;
     for rel in &rels {
@@ -652,6 +688,75 @@ fn api_exclude(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     config::add_exclusion(&conn, &link, &rel).map_err(|e| (400, e))?;
     let n = state::forget_under(&mut conn, link.id, &rel).map_err(|e| (500, e))?;
     Ok(json!({"ok": true, "excluded": rel, "forgotten": n}))
+}
+
+/// Галочка у файла. Файл внутри обычной связи или «файлов корня»: исключить или вернуть. Иначе файл отмечается как
+/// «синхронизировать» (при первой отметке создаётся связь «отмеченные файлы» для его папки) или отметка снимается.
+fn api_file_select(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let dp = req_path(&b, "drive_path")?;
+    let on = b["on"].as_bool().ok_or((400, "on: true or false".to_string()))?;
+    let mut conn = db(ctx)?;
+    let t = load_tree(ctx, &conn)?;
+    match t.index.get(&dp).map(|&i| t.nodes[i].folder) {
+        Some(false) => {}
+        Some(true) => return Err((400, format!("`{dp}` is a folder, not a file"))),
+        None => return Err((400, format!("no file `{dp}` on Drive"))),
+    }
+    if config::locate(&conn, &dp).is_ok() {
+        return if on { api_include(ctx, req) } else { api_exclude(ctx, req) };
+    }
+    let Some((folder, name)) = dp.rsplit_once('/') else {
+        return Err((400, "this file lies in the Drive root: turn on «Файлы из корня диска» first".to_string()));
+    };
+    if on {
+        let root = config::get(&conn, "root").map_err(|e| (500, e))?;
+        if root.is_empty() {
+            return Err((400, "set the root folder first (`gdsync root set <dir>`)".to_string()));
+        }
+        let local = format!("{}/{folder}", root.trim_end_matches('/'));
+        std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
+        config::add_pick(&conn, folder, &local, name).map_err(|e| (400, e))?;
+        let queued = queue_sync(ctx, Some(folder.to_string()), false)?;
+        return Ok(json!({"ok": true, "picked": true, "queued": queued}));
+    }
+    let link = config::pick_links(&conn).map_err(|e| (500, e))?.into_iter().find(|l| l.drive_path == folder).ok_or((400, format!("`{dp}` is not selected")))?;
+    state::forget_under(&mut conn, link.id, name).map_err(|e| (500, e))?;
+    let removed = config::remove_pick(&conn, &link, name).map_err(|e| (500, e))?;
+    Ok(json!({"ok": true, "picked": false, "link_removed": removed}))
+}
+
+/// Выбрать все файлы папки (имеющиеся сейчас; файлы, которые появятся позже, надо отмечать отдельно) или снять все отметки.
+fn api_files_select_all(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let folder = req_path(&b, "folder")?;
+    let on = b["on"].as_bool().ok_or((400, "on: true or false".to_string()))?;
+    let conn = db(ctx)?;
+    if !on {
+        return match config::remove_link_pick(&conn, &folder).map_err(|e| (500, e))? {
+            true => Ok(json!({"ok": true, "picked": 0})),
+            false => Err((400, format!("no selected files in `{folder}`"))),
+        };
+    }
+    let t = load_tree(ctx, &conn)?;
+    if !t.index.get(&folder).map_or(false, |&i| t.nodes[i].folder) {
+        return Err((404, format!("no folder `{folder}` on Drive")));
+    }
+    let files: Vec<String> = t.kids.get(&folder).map(|v| v.iter().map(|&i| &t.nodes[i]).filter(|n| !n.folder).map(|n| n.name.clone()).collect()).unwrap_or_default();
+    if files.is_empty() {
+        return Err((400, format!("no files directly in `{folder}`")));
+    }
+    let root = config::get(&conn, "root").map_err(|e| (500, e))?;
+    if root.is_empty() {
+        return Err((400, "set the root folder first (`gdsync root set <dir>`)".to_string()));
+    }
+    let local = format!("{}/{folder}", root.trim_end_matches('/'));
+    std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
+    for f in &files {
+        config::add_pick(&conn, &folder, &local, f).map_err(|e| (400, e))?;
+    }
+    let queued = queue_sync(ctx, Some(folder), false)?;
+    Ok(json!({"ok": true, "picked": files.len(), "queued": queued}))
 }
 
 fn api_include(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
@@ -1011,6 +1116,8 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
         ("POST", "/api/rootfiles") => api_root_files(ctx, req),
         ("POST", "/api/links") => api_link_add(ctx, req),
         ("POST", "/api/links/remove") => api_link_remove(ctx, req),
+        ("POST", "/api/files/select") => api_file_select(ctx, req),
+        ("POST", "/api/files/select-all") => api_files_select_all(ctx, req),
         ("POST", "/api/exclude") => api_exclude(ctx, req),
         ("POST", "/api/include") => api_include(ctx, req),
         ("POST", "/api/settings") => (|| {
@@ -1322,6 +1429,45 @@ mod tests {
         let _ = rx.try_recv();
         let (_, v) = call(&c, "GET", "/api/tree?path=c%20folder&files=1", "");
         assert_eq!(v["children"][0]["state"], "none", "файлы папки вне связей не выбраны");
+        // отметка файла вне связей: нужна корневая папка, потом создаётся связь «отмеченные файлы» для его папки
+        assert_eq!(call(&c, "POST", "/api/files/select", r#"{"drive_path":"c folder/c1.txt","on":true}"#).0, 400, "корень не задан");
+        let root = d.join("root");
+        {
+            let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+            config::put_raw(&conn, "root", &root.to_string_lossy()).unwrap();
+        }
+        assert_eq!(call(&c, "POST", "/api/files/select", r#"{"drive_path":"c folder","on":true}"#).0, 400, "папка, не файл");
+        let (st, v) = call(&c, "POST", "/api/files/select", r#"{"drive_path":"c folder/c1.txt","on":true}"#);
+        assert_eq!((st, v["picked"].as_bool()), (200, Some(true)), "{v}");
+        assert!(root.join("c folder").is_dir(), "локальная папка создана");
+        let (_, v) = call(&c, "GET", "/api/tree?path=c%20folder&files=1", "");
+        assert_eq!((v["children"][0]["state"].as_str(), v["children"][0]["pick"].as_bool()), (Some("synced"), Some(true)));
+        let (_, v) = call(&c, "GET", "/api/tree", "");
+        let cf = v["children"].as_array().unwrap().iter().find(|k| k["name"] == "c folder").unwrap();
+        assert_eq!((cf["state"].as_str(), cf["picked"].as_i64(), cf["contains_links"].as_bool()), (Some("partial"), Some(1), Some(true)));
+        let (_, v) = call(&c, "GET", "/api/status", "");
+        let row = v["links_list"].as_array().unwrap().iter().find(|l| l["drive_path"] == "c folder").unwrap();
+        assert_eq!((row["files_only"].as_bool(), row["picked"].as_i64()), (Some(true), Some(1)));
+        assert_eq!(call(&c, "POST", "/api/links", r#"{"drive_path":"c folder"}"#).0, 400, "обычная связь не накроет отмеченные файлы");
+        // снять отметку: связь исчезает вместе с последней отметкой, файлы остаются где были
+        let (st, v) = call(&c, "POST", "/api/files/select", r#"{"drive_path":"c folder/c1.txt","on":false}"#);
+        assert_eq!((st, v["link_removed"].as_bool()), (200, Some(true)), "{v}");
+        let (_, v) = call(&c, "GET", "/api/tree?path=c%20folder&files=1", "");
+        assert_eq!(v["children"][0]["state"], "none");
+        // «отметить все» и «снять все»
+        let (st, v) = call(&c, "POST", "/api/files/select-all", r#"{"folder":"c folder","on":true}"#);
+        assert_eq!((st, v["picked"].as_i64()), (200, Some(1)), "{v}");
+        assert_eq!(call(&c, "POST", "/api/files/select-all", r#"{"folder":"c folder","on":false}"#).0, 200);
+        assert_eq!(call(&c, "POST", "/api/files/select-all", r#"{"folder":"c folder","on":false}"#).0, 400, "уже снято");
+        // файл внутри обычной связи идёт по пути исключений
+        let (st, _) = call(&c, "POST", "/api/files/select", r#"{"drive_path":"A/a1.txt","on":false}"#);
+        assert_eq!(st, 200);
+        assert_eq!(call(&c, "POST", "/api/files/select", r#"{"drive_path":"A/a1.txt","on":true}"#).0, 200);
+        while rx.try_recv().is_ok() {}
+        {
+            let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+            config::put_raw(&conn, "root", "").unwrap(); // дальше тест исходит из незаданного корня
+        }
         // исключение: подпапка исключена, связь частичная, файлы со статусом исключено
         let (st, v) = call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/B"}"#);
         assert_eq!((st, v["excluded"].as_str()), (200, Some("B")));

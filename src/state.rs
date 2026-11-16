@@ -40,7 +40,7 @@ pub fn cl_of(i: &Item) -> Cl {
 /// 3 = таблица links и nodes.link_id (несколько связей); 4 = таблица exclusions (исключённые подпапки);
 /// 5 = таблица ignore_rules (игнор-правила); 6 = таблица events (журнал событий);
 /// 7 = таблица pending_conflicts (конфликты, ожидающие решения).
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 pub fn open_db(path: &str) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(e)?;
@@ -85,6 +85,15 @@ pub fn open_db(path: &str) -> Result<Connection, String> {
                 "CREATE TABLE pending_conflicts(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE, path TEXT NOT NULL,
                    kind TEXT NOT NULL, detected_at INTEGER NOT NULL, local_size INTEGER, local_mtime_ns INTEGER, cloud_size INTEGER,
                    cloud_modified_ms INTEGER, choice TEXT, PRIMARY KEY(link_id, path));",
+            )
+            .map_err(e)?;
+        }
+        if v < 8 {
+            // связь «отмеченные файлы папки» (pick=1): синхронизирует только перечисленные в picks файлы прямо в папке
+            c.execute_batch(
+                "ALTER TABLE links ADD COLUMN pick INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE picks(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+                   path TEXT NOT NULL, PRIMARY KEY(link_id, path));",
             )
             .map_err(e)?;
         }

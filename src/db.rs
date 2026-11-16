@@ -7,7 +7,9 @@ CREATE TABLE accounts(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, root_d
   doc_mode TEXT NOT NULL DEFAULT 'office' CHECK(doc_mode IN ('office','opendocument','none')),
   page_token TEXT, state TEXT NOT NULL DEFAULT 'ok', added_at INTEGER NOT NULL);
 CREATE TABLE links(id INTEGER PRIMARY KEY, drive_path TEXT NOT NULL UNIQUE, local_dir TEXT NOT NULL UNIQUE,
-  added_at INTEGER NOT NULL);
+  added_at INTEGER NOT NULL, pick INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE picks(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, PRIMARY KEY(link_id, path));
 CREATE TABLE exclusions(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
   path TEXT NOT NULL, PRIMARY KEY(link_id, path));
 CREATE TABLE ignore_rules(pattern TEXT PRIMARY KEY, added_at INTEGER NOT NULL);

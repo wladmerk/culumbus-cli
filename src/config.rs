@@ -205,18 +205,108 @@ pub struct Link {
     pub id: i64,
     pub drive_path: String,
     pub local_dir: String,
+    /// Связь «отмеченные файлы папки»: синхронизирует только файлы прямо в этой папке, перечисленные в `picks`.
+    pub pick: bool,
 }
 
 /// Служебное имя связи «файлы корня Drive» (папкой Drive быть не может: обычные пути никогда не равны "/").
 pub const ROOT_FILES: &str = "/";
 
-/// Связи с папками Drive. Связь «файлы корня» сюда не входит: см. `root_files_link`.
+fn link_row(r: &rusqlite::Row) -> rusqlite::Result<Link> {
+    Ok(Link { id: r.get(0)?, drive_path: r.get(1)?, local_dir: r.get(2)?, pick: r.get::<_, i64>(3)? != 0 })
+}
+
+/// Связи с папками Drive. Связи «файлы корня» и «отмеченные файлы папки» сюда не входят: см. `root_files_link`, `pick_links`.
 pub fn links(conn: &Connection) -> Result<Vec<Link>, String> {
-    let mut st = conn.prepare("SELECT id,drive_path,local_dir FROM links WHERE drive_path<>'/' ORDER BY id").map_err(e)?;
-    let rows = st
-        .query_map([], |r| Ok(Link { id: r.get(0)?, drive_path: r.get(1)?, local_dir: r.get(2)? }))
-        .map_err(e)?;
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick FROM links WHERE drive_path<>'/' AND pick=0 ORDER BY id").map_err(e)?;
+    let rows = st.query_map([], link_row).map_err(e)?;
     rows.collect::<Result<_, _>>().map_err(e)
+}
+
+/// Связи «отмеченные файлы папки»: из папки Drive берутся только отмеченные файлы, без подпапок.
+pub fn pick_links(conn: &Connection) -> Result<Vec<Link>, String> {
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick FROM links WHERE pick=1 ORDER BY id").map_err(e)?;
+    let rows = st.query_map([], link_row).map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
+/// Отмеченные файлы связи (имена прямо в её папке).
+pub fn picks(conn: &Connection, link_id: i64) -> Result<Vec<String>, String> {
+    let mut st = conn.prepare("SELECT path FROM picks WHERE link_id=?1 ORDER BY path").map_err(e)?;
+    let rows = st.query_map([link_id], |r| r.get::<_, String>(0)).map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
+/// Отметить файл папки: при первой отметке создаётся связь «отмеченные файлы» с локальной папкой `local_dir`.
+/// Папка не должна лежать внутри обычной связи (там файлы уже синхронизируются) и не должна совпадать с ней или накрывать её.
+pub fn add_pick(conn: &Connection, folder: &str, local_dir: &str, name: &str) -> Result<Link, String> {
+    let folder = normalize_drive_path(folder)?;
+    let link = match pick_links(conn)?.into_iter().find(|l| l.drive_path == folder) {
+        Some(l) => l,
+        None => {
+            let local_dir = local_dir.trim_end_matches('/').to_string();
+            if !Path::new(&local_dir).is_absolute() {
+                return Err(format!("local dir must be an absolute path: {local_dir}"));
+            }
+            for l in links(conn)? {
+                if overlaps(&l.drive_path, &folder) && !under_path(&l.drive_path, &folder) {
+                    return Err(format!("`{folder}` is inside the link `{}`: its files are already synced there", l.drive_path));
+                }
+                if l.local_dir == local_dir || under_path(&local_dir, &l.local_dir) {
+                    return Err(format!("`{local_dir}` is the local folder of the link `{}` or lies inside it", l.drive_path));
+                }
+            }
+            let used: Option<String> = conn.query_row("SELECT drive_path FROM links WHERE local_dir=?1", [&local_dir], |r| r.get(0)).optional().map_err(e)?;
+            if let Some(u) = used {
+                return Err(format!("`{local_dir}` is already the local folder of the link `{u}`"));
+            }
+            conn.execute(
+                "INSERT INTO links(drive_path,local_dir,added_at,pick) VALUES(?1,?2,strftime('%s','now'),1)",
+                params![folder, local_dir],
+            )
+            .map_err(e)?;
+            Link { id: conn.last_insert_rowid(), drive_path: folder, local_dir, pick: true }
+        }
+    };
+    conn.execute("INSERT OR IGNORE INTO picks(link_id,path) VALUES(?1,?2)", params![link.id, name]).map_err(e)?;
+    Ok(link)
+}
+
+/// `a` лежит строго внутри `b` (по границе компонента).
+fn under_path(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    a.len() > b.len() && a.starts_with(b) && a.as_bytes()[b.len()] == b'/'
+}
+
+/// Снять отметку с файла. Если отмеченных файлов не осталось, связь убирается. Возвращает, убрана ли связь.
+pub fn remove_pick(conn: &Connection, link: &Link, name: &str) -> Result<bool, String> {
+    conn.execute("DELETE FROM picks WHERE link_id=?1 AND path=?2", params![link.id, name]).map_err(e)?;
+    if picks(conn, link.id)?.is_empty() {
+        remove_link(conn, &link.drive_path)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Убрать связь «отмеченные файлы» папки целиком. false: такой связи нет.
+pub fn remove_link_pick(conn: &Connection, folder: &str) -> Result<bool, String> {
+    match pick_links(conn)?.into_iter().find(|l| l.drive_path == folder) {
+        Some(l) => Ok(remove_link(conn, &l.drive_path)?.is_some()),
+        None => Ok(false),
+    }
+}
+
+/// Проверка перед созданием обычной связи: она не должна накрывать связь «отмеченные файлы» (папка совпадает или лежит выше).
+pub fn check_pick_overlap(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<(), String> {
+    for l in pick_links(conn)? {
+        if l.drive_path == drive_path || under_path(&l.drive_path, drive_path) {
+            return Err(format!("`{drive_path}` covers the files-only link `{}`: remove that one first (`gdsync remove \"{}\"`)", l.drive_path, l.drive_path));
+        }
+        if l.local_dir == local_dir || under_path(&l.local_dir, local_dir) {
+            return Err(format!("`{local_dir}` covers the local folder of the files-only link `{}`", l.drive_path));
+        }
+    }
+    Ok(())
 }
 
 /// "/a//b/" -> "a/b". Пустой путь (корень Диска) не допускается.
@@ -330,6 +420,7 @@ pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<
     if !Path::new(&local_dir).is_absolute() {
         return Err(format!("local dir must be an absolute path: {local_dir}"));
     }
+    check_pick_overlap(conn, &drive_path, &local_dir)?;
     let existing = links(conn)?;
     for l in &existing {
         if overlaps(&l.drive_path, &drive_path) {
@@ -351,16 +442,14 @@ pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<
     } else {
         0
     };
-    Ok((Link { id, drive_path, local_dir }, adopted))
+    Ok((Link { id, drive_path, local_dir, pick: false }, adopted))
 }
 
 /// Связь «файлы корня Drive»: синхронизирует только файлы (не папки), лежащие прямо в корне Drive, с файлами
 /// прямо в корневой папке программы (настройка `root`, без подпапок).
 pub fn root_files_link(conn: &Connection) -> Result<Option<Link>, String> {
-    let mut st = conn.prepare("SELECT id,drive_path,local_dir FROM links WHERE drive_path='/'").map_err(e)?;
-    let mut rows = st
-        .query_map([], |r| Ok(Link { id: r.get(0)?, drive_path: r.get(1)?, local_dir: r.get(2)? }))
-        .map_err(e)?;
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick FROM links WHERE drive_path='/'").map_err(e)?;
+    let mut rows = st.query_map([], link_row).map_err(e)?;
     rows.next().transpose().map_err(e)
 }
 
@@ -403,7 +492,7 @@ pub fn set_root_files(conn: &Connection, enable: bool) -> Result<(), String> {
 /// Удаляет связь и её базу. Файлы на диске и в облаке не трогаются.
 pub fn remove_link(conn: &Connection, drive_path: &str) -> Result<Option<Link>, String> {
     let drive_path = normalize_drive_path(drive_path)?;
-    let Some(l) = links(conn)?.into_iter().find(|l| l.drive_path == drive_path) else { return Ok(None) };
+    let Some(l) = links(conn)?.into_iter().chain(pick_links(conn)?).find(|l| l.drive_path == drive_path) else { return Ok(None) };
     // узлы связаны родитель-ребёнок (RESTRICT): в одной транзакции с отложенной проверкой порядок удаления не важен
     conn.execute_batch("BEGIN; PRAGMA defer_foreign_keys=ON;").map_err(e)?;
     let r = conn
@@ -554,6 +643,30 @@ mod tests {
         remove_link(&c, "sync-test").unwrap();
         let left: i64 = c.query_row("SELECT count(*) FROM nodes", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn pick_links_are_files_only_and_coexist_with_sublinks() {
+        let c = mem();
+        add_link(&c, "Arch/Sub", "/tmp/gdsync-pk/Arch/Sub").unwrap();
+        // отметка файла в папке над связью: создаёт связь «отмеченные файлы», подпапочная связь остаётся
+        let l = add_pick(&c, "Arch", "/tmp/gdsync-pk/Arch", "a.pdf").unwrap();
+        assert!(l.pick);
+        add_pick(&c, "Arch", "/ignored/второй вызов берёт готовую связь", "b.pdf").unwrap();
+        assert_eq!(picks(&c, l.id).unwrap(), ["a.pdf", "b.pdf"]);
+        assert_eq!(links(&c).unwrap().len(), 1, "обычные связи не видят связь с отметками");
+        assert_eq!(pick_links(&c).unwrap().len(), 1);
+        // файл внутри обычной связи отмечать нельзя: там файлы уже синхронизируются
+        assert!(add_pick(&c, "Arch/Sub", "/tmp/gdsync-pk/other", "x.txt").is_err());
+        // обычная связь не может накрыть папку с отметками, ни по Drive, ни по диску
+        assert!(add_link(&c, "Arch", "/tmp/gdsync-pk/Arch2").is_err());
+        assert!(check_pick_overlap(&c, "Arch", "/tmp/gdsync-pk/Arch2").is_err());
+        assert!(check_pick_overlap(&c, "Arch/Deep", "/tmp/gdsync-pk/Arch/Deep").is_ok(), "подпапка не мешает");
+        // снятие отметок: последняя убирает связь
+        assert!(!remove_pick(&c, &l, "a.pdf").unwrap());
+        assert!(remove_pick(&c, &l, "b.pdf").unwrap(), "без отметок связи нет");
+        assert!(pick_links(&c).unwrap().is_empty());
+        assert_eq!(links(&c).unwrap().len(), 1);
     }
 
     #[test]

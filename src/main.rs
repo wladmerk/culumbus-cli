@@ -1159,7 +1159,8 @@ fn run(cli: Cli) -> Result<u8, String> {
         }
         Cmd::List => {
             let conn = db()?;
-            let links = config::links(&conn)?;
+            let mut links = config::links(&conn)?;
+            links.extend(config::pick_links(&conn)?);
             let last: Option<Value> = config::get_raw(&conn, "last_pass")?.and_then(|s| serde_json::from_str(&s).ok());
             let rows: Vec<Value> = links
                 .iter()
@@ -1167,8 +1168,9 @@ fn run(cli: Cli) -> Result<u8, String> {
                     let n: i64 = conn.query_row("SELECT count(*) FROM nodes WHERE link_id=?1", [l.id], |r| r.get(0)).unwrap_or(0);
                     let rep = last.as_ref().and_then(|v| v["reports"].as_array()).and_then(|a| a.iter().find(|r| r["link"] == l.drive_path.as_str()));
                     let ex = config::exclusions(&conn, l.id).unwrap_or_default();
+                    let picked = if l.pick { config::picks(&conn, l.id).unwrap_or_default() } else { vec![] };
                     json!({"drive_path": l.drive_path, "local_dir": l.local_dir, "synced_items": n, "excluded": ex,
-                           "last_pass": last.as_ref().map(|v| v["time"].clone()), "last_report": rep})
+                           "files_only": l.pick, "picked": picked, "last_pass": last.as_ref().map(|v| v["time"].clone()), "last_report": rep})
                 })
                 .collect();
             if json {
@@ -1179,6 +1181,10 @@ fn run(cli: Cli) -> Result<u8, String> {
                 for r in &rows {
                     let when = r["last_pass"].as_u64().map(ago).unwrap_or_else(|| "never synced".into());
                     println!("{} <-> {}   ({} items, {when})", r["drive_path"].as_str().unwrap_or(""), r["local_dir"].as_str().unwrap_or(""), r["synced_items"]);
+                    let pk: Vec<&str> = r["picked"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
+                    if r["files_only"] == true {
+                        println!("    only the selected files (no subfolders): {}", pk.join(", "));
+                    }
                     let ex: Vec<&str> = r["excluded"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
                     if !ex.is_empty() {
                         println!("    excluding: {}", ex.join(", "));
@@ -1307,7 +1313,8 @@ fn tree_cmd(conn: &mut Connection, path: Option<String>, depth: usize, files: bo
 fn status(conn: &Connection, json: bool) -> Result<(), String> {
     let live = daemon::request(&json!({"cmd": "status"}), Duration::from_secs(5)).ok();
     let last: Option<Value> = config::get_raw(conn, "last_pass")?.and_then(|s| serde_json::from_str(&s).ok());
-    let links = config::links(conn)?;
+    let mut links = config::links(conn)?;
+    links.extend(config::pick_links(conn)?);
     let signed_in = config::token_path().map(|p| p.exists()).unwrap_or(false);
     if json {
         println!(

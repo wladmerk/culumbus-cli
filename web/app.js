@@ -291,7 +291,7 @@ function pageStatus() {
         const [cls, label] = linkState(l);
         return h('div', { class: 'row' },
           h('div', { class: 'tile' }, icon('folder', 22)),
-          h('div', { class: 'grow' }, h('div', { class: 't', text: l.drive_path }), h('div', { class: 's', text: l.local_dir + (l.excluded.length ? ` · исключено: ${l.excluded.length}` : '') })),
+          h('div', { class: 'grow' }, h('div', { class: 't', text: l.drive_path }), h('div', { class: 's', text: l.local_dir + (l.files_only ? ` · только отмеченные файлы: ${l.picked}` : '') + (l.excluded.length ? ` · исключено: ${l.excluded.length}` : '') })),
           h('div', { class: 'size', text: bytes(l.size) }),
           h('span', { class: 'chip ' + cls, text: label }));
       }), rfRow, nested ? h('a', { class: 'muted', style: 'padding:6px 4px;font-size:13px', href: '#/folders', text: `и ещё вложенных: ${nested} (на странице «Папки»)` }) : null)
@@ -420,16 +420,25 @@ function nodeChip(n) {
   if (i === false) return h('span', { class: 'chip', text: 'Уйдёт вместе с папкой' });
   switch (n.state) {
     case 'synced': return h('span', { class: 'chip ok', text: 'Синхронизировано' });
-    case 'partial': return n.contains_links ? h('span', { class: 'chip warn', text: 'Есть связи внутри' }) : h('span', { class: 'chip warn', text: `Часть: исключено ${n.excluded_count}` });
+    case 'partial': return n.contains_links ? h('span', { class: 'chip warn', text: n.picked ? `Отмечено файлов: ${n.picked}` : 'Есть связи внутри' }) : h('span', { class: 'chip warn', text: `Часть: исключено ${n.excluded_count}` });
     case 'excluded': return n.exclusion_root ? h('span', { class: 'chip', text: 'Исключена' }) : h('span', { class: 'muted', style: 'font-size:13px', text: 'Исключена выше' });
     default: return h('span', { class: 'muted', style: 'font-size:13px', text: 'Не синхронизируется' });
   }
 }
-/* файлы папки: галочка исключает файл из синхронизации или возвращает его (папка должна быть подключена) */
+/* файлы папки: галочка отмечает файл для синхронизации или снимает отметку. В подключённой папке снятая галочка
+   исключает файл; в неподключённой первая отметка создаёт связь «только отмеченные файлы» этой папки (без подпапок) */
 async function toggleFile(n, on) {
   try {
-    await api('POST', on ? '/api/include' : '/api/exclude', { drive_path: n.path });
-    toast(on ? `Файл «${n.name}» снова синхронизируется` : `Файл «${n.name}» исключён: на компьютере и в Drive он остаётся как есть`);
+    await api('POST', '/api/files/select', { drive_path: n.path, on });
+    toast(on ? `Файл «${n.name}» синхронизируется` : `Файл «${n.name}» больше не синхронизируется: на компьютере и в Drive он остаётся как есть`);
+    await reloadTree(); poll(true);
+  } catch (e) { toast(e.message, true); }
+  redrawFolders();
+}
+async function selectAllFiles(path, on) {
+  try {
+    const r = await api('POST', '/api/files/select-all', { folder: path, on });
+    toast(on ? `Отмечено файлов: ${r.picked}. Файлы, которые появятся в папке позже, отмечайте отдельно.` : 'Отметки сняты: файлы на компьютере и в Drive остались как есть');
     await reloadTree(); poll(true);
   } catch (e) { toast(e.message, true); }
   redrawFolders();
@@ -438,15 +447,25 @@ function fileRows(path, depth, out) {
   const all = (F.files.get(path) || []).map((p) => F.nodes.get(p));
   if (!all.length) return;
   const lim = F.fileLimit.get(path) || 100, pad = `padding-left:${8 + depth * 24}px`;
+  const parent = F.nodes.get(path);
+  // у папки, которую подключили целиком, файлы исключают по одному; иначе можно отметить сразу все
+  const whole = parent && (parent.state === 'synced' || parent.state === 'excluded' || (parent.state === 'partial' && !parent.contains_links));
+  if (!whole) {
+    const picked = all.filter((n) => n.state === 'synced').length;
+    out.push(h('div', { class: 'tr sub filerow', style: pad },
+      h('div', { class: 'cell-name' }, h('span', { class: 'chev-sp' }), h('span', { class: 'muted', style: 'font-size:13px', text: `Файлы папки: ${nf.format(all.length)}, отмечено ${nf.format(picked)}` }),
+        h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, style: 'margin-left:12px', onclick: () => selectAllFiles(path, true), text: 'Отметить все' }),
+        picked ? h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, style: 'margin-left:8px', onclick: () => selectAllFiles(path, false), text: 'Снять все' }) : null)));
+  }
   all.slice(0, lim).forEach((n) => {
-    const off = n.state === 'none', dis = F.busy || off || (n.state === 'excluded' && !n.exclusion_root);
+    const dis = F.busy || (n.state === 'excluded' && !n.exclusion_root);
     const cb = h('input', { type: 'checkbox', disabled: dis, 'aria-label': `Синхронизировать файл ${n.name}`, onchange: (e) => toggleFile(n, e.target.checked) });
     cb.checked = n.state === 'synced';
     out.push(h('div', { class: 'tr sub filerow', style: pad },
       h('div', { class: 'cell-name' }, h('span', { class: 'chev-sp' }),
-        h('label', { class: dis ? 'dis' : '', title: off ? 'Сначала подключите папку' : '' }, cb, h('span', { class: 'nm', style: 'min-width:0;font-weight:500', text: n.name }))),
+        h('label', { class: dis ? 'dis' : '' }, cb, h('span', { class: 'nm', style: 'min-width:0;font-weight:500', text: n.name }))),
       h('div', { class: 'num', text: '' }), h('div', { class: 'num', text: bytes(n.size) }),
-      h('div', null, n.state === 'excluded' ? h('span', { class: 'chip', text: n.exclusion_root ? 'Исключён' : 'Исключён выше' }) : off ? h('span', { class: 'muted', style: 'font-size:13px', text: 'не подключена' }) : null)));
+      h('div', null, n.state === 'excluded' ? h('span', { class: 'chip', text: n.exclusion_root ? 'Исключён' : 'Исключён выше' }) : n.state === 'none' ? h('span', { class: 'muted', style: 'font-size:13px', text: 'не синхронизируется' }) : null)));
   });
   if (all.length > lim) out.push(h('div', { class: 'tr', style: pad }, h('button', { class: 'linkbtn', type: 'button', onclick: () => { F.fileLimit.set(path, lim + 200); redrawFolders(); }, text: `Показать ещё файлы (${all.length - lim})` })));
 }

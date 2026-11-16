@@ -377,14 +377,15 @@ pub fn run() -> Result<(), String> {
         {
             let mut st = lock(&shared);
             st.poll_interval = config::get(&conn, "poll-interval").ok().and_then(|v| v.parse().ok()).unwrap_or(30);
-            st.links = config::links(&conn).map(|l| l.len()).unwrap_or(0);
+            st.links = config::links(&conn).map(|l| l.len()).unwrap_or(0) + config::pick_links(&conn).map(|l| l.len()).unwrap_or(0);
             if let Some(w) = watch.as_mut() {
                 drop(st);
                 let dirs: Vec<String> = config::links(&conn).unwrap_or_default().into_iter().map(|l| l.local_dir).collect();
                 for m in w.sync_dirs(&dirs) {
                     log(&m);
                 }
-                let flat: Vec<String> = config::root_files_link(&conn).ok().flatten().map(|l| vec![l.local_dir]).unwrap_or_default();
+                let mut flat: Vec<String> = config::root_files_link(&conn).ok().flatten().map(|l| vec![l.local_dir]).unwrap_or_default();
+                flat.extend(config::pick_links(&conn).unwrap_or_default().into_iter().map(|l| l.local_dir));
                 for m in w.sync_flat(&flat) {
                     log(&m);
                 }
