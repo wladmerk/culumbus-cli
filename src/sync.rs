@@ -533,6 +533,7 @@ pub fn run_link(
     let mut skipped: Vec<String> = vec![];
     let mut jobs: Vec<(String, String, Vec<Step>)> = vec![];
     let mut ask_paths: HashSet<String> = HashSet::new(); // файлы, спор по которым ждёт решения или уже решён
+    let mut chosen: HashSet<String> = HashSet::new(); // конфликты, решённые самим пользователем: в журнале не предупреждение
     for (p, a) in &plan {
         if matches!(a, Action::Nothing) {
             continue;
@@ -554,12 +555,16 @@ pub fn run_link(
             Action::Conflict(_) => {
                 // «спрашивать»: решение пользователя по этому файлу, если оно уже есть, иначе файл не трогаем
                 let pol = if o.policy == Policy::Ask {
-                    match pending::choice(conn, link.id, p).as_deref() {
+                    let pol = match pending::choice(conn, link.id, p).as_deref() {
                         Some("local") => Policy::KeepLocal,
                         Some("cloud") => Policy::KeepCloud,
                         Some("both") => Policy::KeepBoth,
                         _ => Policy::Ask,
+                    };
+                    if pol != Policy::Ask {
+                        chosen.insert(p.clone());
                     }
+                    pol
                 } else {
                     o.policy
                 };
@@ -658,7 +663,8 @@ pub fn run_link(
             } else {
                 "the cloud wins"
             };
-            evs.push(Ev::new(t_now, &rep.link, "conflict", p, &format!("{a}: {winner}; the losing copy is saved first"), "warn"));
+            let level = if chosen.contains(p) { "ok" } else { "warn" };
+            evs.push(Ev::new(t_now, &rep.link, "conflict", p, &format!("{a}: {winner}; the losing copy is saved first"), level));
         }
         for s in steps {
             let sk0 = skipped.len();
