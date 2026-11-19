@@ -201,7 +201,13 @@ fn integrate_desktop(exe: &PathBuf) {
     let apps = home.join(".local/share/applications");
     let me = exe.to_string_lossy().to_string();
     let other = std::fs::read_dir(&apps).into_iter().flatten().flatten().map(|e| e.path()).any(|p| {
-        p != entry && p.extension().map_or(false, |x| x == "desktop") && std::fs::read_to_string(&p).map_or(false, |t| t.lines().any(|l| l.starts_with("Exec=") && l.contains(&me)))
+        // тот же AppImage (путь в `Exec=`) или то же приложение, встроенное менеджером с копией файла под другим именем
+        // (Gear Lever: `culumbus.appimage_0.appimage`, но те же `StartupWMClass` и `X-AppImage-Name`)
+        p != entry
+            && p.extension().map_or(false, |x| x == "desktop")
+            && std::fs::read_to_string(&p).map_or(false, |t| {
+                t.lines().any(|l| (l.starts_with("Exec=") && l.contains(&me)) || l == "StartupWMClass=culumbus-app" || l == "X-AppImage-Name=culumbus")
+            })
     });
     if other {
         let _ = std::fs::remove_file(&entry); // свой пункт, записанный раньше, убираем

@@ -125,6 +125,10 @@ fn unit_exec(unit: &std::path::Path) -> Option<String> {
 pub fn heal_units(tray_on: bool) {
     let Ok(exe) = crate::config::service_exe() else { return };
     let exe = exe.display().to_string();
+    // значок включён в настройках, а службы нет (AppImage на чистой системе, службы убрали вручную): создаём её
+    if tray_on && have_systemd() && home().map_or(false, |h| !h.join(".config/systemd/user/culumbus-tray.service").exists()) {
+        crate::tray::apply(true);
+    }
     let stale = |u: &std::path::Path| unit_exec(u).map_or(false, |p| p != exe && (p.contains("/.mount_") || !std::path::Path::new(&p).exists()));
     let mut changed = false;
     if daemon_unit_path().map_or(false, |u| stale(&u)) && write_daemon_unit().is_ok() {
