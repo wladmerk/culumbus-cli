@@ -96,7 +96,13 @@ pub fn migrate() {
 
     // 2. Перенести каталоги (вход, ключи, база, связи, копии конфликтов). Старая постоянная копия программы не нужна.
     let _ = std::fs::remove_dir_all(old_data.join("bin"));
-    let moved = merge_dir(&old_cfg, &new_cfg) + merge_dir(&old_data, &new_data);
+    // `window-cmd` указывает на старый AppImage, который про новый каталог не знает: не переносим, новое окно запишет своё
+    // (пока файла нет, клик по значку открывает интерфейс в браузере).
+    let stale_window = old_cfg.join("window-cmd").is_file() && !new_cfg.join("window-cmd").exists();
+    let mut moved = merge_dir(&old_cfg, &new_cfg) + merge_dir(&old_data, &new_data);
+    if stale_window && std::fs::remove_file(new_cfg.join("window-cmd")).is_ok() {
+        moved -= 1;
+    }
 
     // 3. Убрать старые юниты и ярлыки (окно при запуске создаст свой ярлык под новым именем).
     for f in [&old_daemon, &old_tray].into_iter().chain(old_files.iter()) {
