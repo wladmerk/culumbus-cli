@@ -1,6 +1,6 @@
-//! gdsync: двусторонняя синхронизация папок Google Drive (демон + CLI). Описание: docs/CLI-SPEC.md.
+//! culumbus: двусторонняя синхронизация папок Google Drive (демон + CLI). Описание: docs/CLI-SPEC.md.
 use clap::{Parser, Subcommand};
-use gdsync::{
+use culumbus::{
     auth, cache, config, daemon, drive, events, pending, state, tray,
     sync::{self, CycleOpts, Report},
     tree,
@@ -17,52 +17,52 @@ use std::{
 
 const TOP_HELP: &str = "\
 SERVER OVER TAILSCALE (no screen, e.g. a Raspberry Pi)
-  gdsync ui --tailscale                           the link to open the interface from your laptop or phone
-  gdsync login --manual                           sign in without a browser on the server (paste the address back)
+  culumbus ui --tailscale                           the link to open the interface from your laptop or phone
+  culumbus login --manual                           sign in without a browser on the server (paste the address back)
 
 QUICK START
-  gdsync login --client-file client_secret.json   sign in (once; see `gdsync login --help`)
-  gdsync tree --depth 2                           look at your Drive
-  gdsync root set ~/GoogleDrive                   where synced folders will live
-  gdsync add \"1.Project\"                          Drive 1.Project  <->  ~/GoogleDrive/1.Project
-  gdsync add sync-test --to ~/GDriveTest          or choose the local folder yourself
-  gdsync exclude \"1.Project/Archive\"             leave a subfolder out of a link
-  gdsync ignore add \"*.log\"                       never sync files matching a pattern
-  gdsync root-files on                            also sync files lying directly in the Drive root
-  gdsync service install                          start the daemon at login (or run `gdsync daemon`)
-  gdsync ui                                       open the web interface
-  gdsync status                                   check on it (also: gdsync log, gdsync pause / resume)
+  culumbus login --client-file client_secret.json   sign in (once; see `culumbus login --help`)
+  culumbus tree --depth 2                           look at your Drive
+  culumbus root set ~/GoogleDrive                   where synced folders will live
+  culumbus add \"1.Project\"                          Drive 1.Project  <->  ~/GoogleDrive/1.Project
+  culumbus add sync-test --to ~/GDriveTest          or choose the local folder yourself
+  culumbus exclude \"1.Project/Archive\"             leave a subfolder out of a link
+  culumbus ignore add \"*.log\"                       never sync files matching a pattern
+  culumbus root-files on                            also sync files lying directly in the Drive root
+  culumbus service install                          start the daemon at login (or run `culumbus daemon`)
+  culumbus ui                                       open the web interface
+  culumbus status                                   check on it (also: culumbus log, culumbus pause / resume)
 
 HOW IT WORKS
   A link is one Drive folder plus one local folder, kept identical in both directions.
   The daemon watches the local folders (inotify) and polls Drive every `poll-interval` seconds.
   Google Docs, Sheets and Slides appear on disk as .docx/.xlsx/.pptx (setting `docs-format`);
   editing the file uploads it back into the same Google document.
-  A subfolder can be left out of a link (`gdsync exclude`): it is then ignored on both sides.
-  Lock files, temp files and your own patterns are never synced (`gdsync ignore`).
+  A subfolder can be left out of a link (`culumbus exclude`): it is then ignored on both sides.
+  Lock files, temp files and your own patterns are never synced (`culumbus ignore`).
   A file that exists on both sides with the same content is accepted as is, without any transfer.
   Renames and moves are recognised and replayed on the other side; deletions only go to the
   trash (OS trash on disk, Drive trash in the cloud), nothing is destroyed.
   If the same file changed on both sides, the setting `conflict` decides who wins (cloud by
-  default); the losing copy is first saved in ~/.local/share/gdsync/conflicts/.
+  default); the losing copy is first saved in ~/.local/share/culumbus/conflicts/.
   A pass that would delete more than 100 items, or more than 20% of a link (when more than 5),
-  is stopped until you run `gdsync sync --allow-deletes`.
+  is stopped until you run `culumbus sync --allow-deletes`.
 
 FILES
-  ~/.config/gdsync/client.json   OAuth client (from Google Cloud Console)
-  ~/.config/gdsync/token.json    saved sign-in (mode 0600)
-  ~/.config/gdsync/state.db      links, settings and what was synced
-  ~/.local/share/gdsync/conflicts/   copies of the losing side of conflicts
-  $XDG_RUNTIME_DIR/gdsync.sock   how the CLI talks to the daemon
+  ~/.config/culumbus/client.json   OAuth client (from Google Cloud Console)
+  ~/.config/culumbus/token.json    saved sign-in (mode 0600)
+  ~/.config/culumbus/state.db      links, settings and what was synced
+  ~/.local/share/culumbus/conflicts/   copies of the losing side of conflicts
+  $XDG_RUNTIME_DIR/culumbus.sock   how the CLI talks to the daemon
 
 EXIT CODES
   0 ok   1 error   2 the pass finished with problems or the delete guard stopped a link
 
-Details for a command: `gdsync help <command>`.";
+Details for a command: `culumbus help <command>`.";
 
 #[derive(Parser)]
 #[command(
-    name = "gdsync",
+    name = "culumbus",
     version,
     about = "Two-way sync of Google Drive folders (daemon + CLI)",
     long_about = "Two-way sync of Google Drive folders with local folders, as a background daemon \
@@ -84,25 +84,25 @@ enum Cmd {
         long_about = "Run the sync loop in the foreground: poll Drive every `poll-interval` seconds, watch the \
                       local folders of all links (inotify) and run a pass after each change.\n\
                       Only one daemon can run at a time. Normally it is started by the systemd user service \
-                      (`gdsync service install`). Logs go to stderr (under systemd: journalctl --user -u gdsync).",
-        after_long_help = "Examples:\n  gdsync daemon            run in this terminal, stop with Ctrl+C\n  gdsync stop              stop it from another terminal"
+                      (`culumbus service install`). Logs go to stderr (under systemd: journalctl --user -u culumbus).",
+        after_long_help = "Examples:\n  culumbus daemon            run in this terminal, stop with Ctrl+C\n  culumbus stop              stop it from another terminal"
     )]
     Daemon,
     /// Stop the running daemon
     #[command(
         long_about = "Ask the running daemon to exit. A pass that is already running finishes first.\n\
                       If the daemon runs as a systemd service it is not restarted by this (the exit is clean); \
-                      use `systemctl --user stop gdsync` to also keep it stopped."
+                      use `systemctl --user stop culumbus` to also keep it stopped."
     )]
     Stop,
     /// Install or remove the systemd user service
     #[command(
-        long_about = "install: write ~/.config/systemd/user/gdsync.service for THIS binary, enable it and (re)start it. \
+        long_about = "install: write ~/.config/systemd/user/culumbus.service for THIS binary, enable it and (re)start it. \
                       Run it again after replacing the binary.\n\
                       uninstall: stop, disable and remove the service.\n\
                       The service runs while you are logged in; to keep it running without a session: \
                       loginctl enable-linger $USER.",
-        after_long_help = "Examples:\n  gdsync service install\n  journalctl --user -u gdsync -f      follow the log\n  gdsync service uninstall"
+        after_long_help = "Examples:\n  culumbus service install\n  journalctl --user -u culumbus -f      follow the log\n  culumbus service uninstall"
     )]
     Service {
         #[command(subcommand)]
@@ -111,12 +111,12 @@ enum Cmd {
     /// Sign in to Google (opens a browser)
     #[command(
         long_about = "Open the browser for the Google sign-in (OAuth, full Drive access) and save the refresh token \
-                      in ~/.config/gdsync/token.json (mode 0600).\n\
+                      in ~/.config/culumbus/token.json (mode 0600).\n\
                       You need an OAuth client of type \"Desktop app\" from Google Cloud Console (APIs & Services -> \
                       Credentials). Pass its JSON file once with --client-file; it is copied to \
-                      ~/.config/gdsync/client.json. If Google returns no refresh token, remove the app in your Google \
+                      ~/.config/culumbus/client.json. If Google returns no refresh token, remove the app in your Google \
                       account permissions and sign in again.",
-        after_long_help = "Examples:\n  gdsync login --client-file ~/Downloads/client_secret_123.json\n  gdsync login                       later, with the client already saved\n  gdsync login --manual              on a server without a browser (see below)\n\nWith --manual nothing is opened and no port is listened on: the address of the Google page is printed, you open it in a browser on any computer, \
+        after_long_help = "Examples:\n  culumbus login --client-file ~/Downloads/client_secret_123.json\n  culumbus login                       later, with the client already saved\n  culumbus login --manual              on a server without a browser (see below)\n\nWith --manual nothing is opened and no port is listened on: the address of the Google page is printed, you open it in a browser on any computer, \
 sign in and agree, and Google sends that browser to an address that does not load (http://127.0.0.1:1/?code=...). Copy that whole address from the browser bar and paste it into the terminal."
     )]
     Login {
@@ -130,14 +130,14 @@ sign in and agree, and Google sends that browser to an address that does not loa
         #[arg(long)]
         manual: bool,
     },
-    /// Update gdsync from its git clone and restart the service
+    /// Update culumbus from its git clone and restart the service
     #[command(
         name = "self-update",
         long_about = "Update from the clone this copy was installed from (the path is saved by install.sh in \
-                      ~/.config/gdsync/source-dir): `git pull --ff-only`, rebuild, install and restart the service. \
+                      ~/.config/culumbus/source-dir): `git pull --ff-only`, rebuild, install and restart the service. \
                       Sign-in, links and settings are kept. With --check nothing is changed: it only says whether \
                       the clone is behind its remote.",
-        after_long_help = "Examples:\n  gdsync self-update --check\n  gdsync self-update"
+        after_long_help = "Examples:\n  culumbus self-update --check\n  culumbus self-update"
     )]
     SelfUpdate {
         /// Only check whether an update is available
@@ -145,8 +145,8 @@ sign in and agree, and Google sends that browser to an address that does not loa
         check: bool,
     },
     /// Forget the saved sign-in (links and files stay)
-    #[command(long_about = "Remove ~/.config/gdsync/token.json. Links, settings and local files are kept; \
-                            the daemon will report `needs_reauth` until you run `gdsync login` again.")]
+    #[command(long_about = "Remove ~/.config/culumbus/token.json. Links, settings and local files are kept; \
+                            the daemon will report `needs_reauth` until you run `culumbus login` again.")]
     Logout,
     /// Show the signed-in account
     Whoami,
@@ -155,7 +155,7 @@ sign in and agree, and Google sends that browser to an address that does not loa
         long_about = "Print the folder tree of your Drive (My Drive). Folders that belong to a link are marked with ●, \
                       the root of a link also shows its local folder.\n\
                       The first run reads the whole Drive (can take a minute or two); later runs only fetch changes.",
-        after_long_help = "Examples:\n  gdsync tree                              top-level folders\n  gdsync tree --depth 3                    three levels\n  gdsync tree \"1.Project\" --files           one folder, with files"
+        after_long_help = "Examples:\n  culumbus tree                              top-level folders\n  culumbus tree --depth 3                    three levels\n  culumbus tree \"1.Project\" --files           one folder, with files"
     )]
     Tree {
         /// Start folder on Drive
@@ -169,9 +169,9 @@ sign in and agree, and Google sends that browser to an address that does not loa
     },
     /// Local root folder for `add` without --to
     #[command(
-        long_about = "Set or show the local root folder. `gdsync add <drive path>` without --to keeps the folder under \
+        long_about = "Set or show the local root folder. `culumbus add <drive path>` without --to keeps the folder under \
                       this root with the same path as on Drive. Any name works (no e-mail in the path).",
-        after_long_help = "Examples:\n  gdsync root set ~/GoogleDrive\n  gdsync root show"
+        after_long_help = "Examples:\n  culumbus root set ~/GoogleDrive\n  culumbus root show"
     )]
     Root {
         #[command(subcommand)]
@@ -181,10 +181,10 @@ sign in and agree, and Google sends that browser to an address that does not loa
     #[command(
         name = "root-files",
         long_about = "Files that lie directly in the root of My Drive (outside any folder) cannot be a link of their own. \
-                      `gdsync root-files on` syncs all of them with the files that lie directly in your root folder \
-                      (`gdsync root set`); subfolders of the root folder are not touched by this. `off` stops it: \
+                      `culumbus root-files on` syncs all of them with the files that lie directly in your root folder \
+                      (`culumbus root set`); subfolders of the root folder are not touched by this. `off` stops it: \
                       files stay where they are. `status` shows the state. Ignore rules and the conflict policy apply as usual.",
-        after_long_help = "Examples:\n  gdsync root-files on\n  gdsync root-files status\n  gdsync root-files off"
+        after_long_help = "Examples:\n  culumbus root-files on\n  culumbus root-files status\n  culumbus root-files off"
     )]
     RootFiles {
         /// on | off | status
@@ -194,14 +194,14 @@ sign in and agree, and Google sends that browser to an address that does not loa
     /// Start syncing a Drive folder (does the first sync)
     #[command(
         long_about = "Create a link between a Drive folder and a local folder and run the first sync.\n\
-                      Without --to the local folder is <root>/<drive path> (see `gdsync root set`); with --to you choose it.\n\
+                      Without --to the local folder is <root>/<drive path> (see `culumbus root set`); with --to you choose it.\n\
                       Links must not overlap: neither the Drive folders nor the local folders may contain one another.\n\
                       First sync: an empty local folder is filled from Drive. A file that exists on both sides with the same \
                       content (md5) is accepted as is; one that differs is a conflict, settled by the setting `conflict` \
                       (the losing copy is saved first). To sync only part of a folder, add the subfolders as separate links \
-                      or use `gdsync exclude`.\n\
+                      or use `culumbus exclude`.\n\
                       --exclude leaves subfolders out already for the first sync (so big ones are never downloaded).",
-        after_long_help = "Examples:\n  gdsync add \"1.Project\"                      into <root>/1.Project\n  gdsync add \"1.Project/Docs\" --to ~/Docs      into a folder you choose\n  gdsync add \"4.Archive\" --exclude Programm --exclude \"Изучение языков\"\n  gdsync tree                                 find the Drive path"
+        after_long_help = "Examples:\n  culumbus add \"1.Project\"                      into <root>/1.Project\n  culumbus add \"1.Project/Docs\" --to ~/Docs      into a folder you choose\n  culumbus add \"4.Archive\" --exclude Programm --exclude \"Изучение языков\"\n  culumbus tree                                 find the Drive path"
     )]
     Add {
         /// Folder path on Drive, e.g. "1.Project/Docs"
@@ -215,20 +215,20 @@ sign in and agree, and Google sends that browser to an address that does not loa
     },
     /// Stop syncing a Drive folder (local files and Drive stay as they are)
     #[command(
-        long_about = "Remove the link and what gdsync remembers about it. Files on disk and in Drive are not touched.\n\
+        long_about = "Remove the link and what culumbus remembers about it. Files on disk and in Drive are not touched.\n\
                       If you add the same folders again later, files present on both sides are treated as a conflict.",
-        after_long_help = "Example:\n  gdsync remove \"1.Project\""
+        after_long_help = "Example:\n  culumbus remove \"1.Project\""
     )]
     Remove { drive_path: String },
     /// Leave a subfolder (or file) of a link out of the sync
     #[command(
         long_about = "Exclude a subfolder or file of a link: it is ignored on both sides, nothing is downloaded, uploaded \
-                      or deleted for it, and gdsync forgets that it was synced. Files already on disk and in Drive stay as \
+                      or deleted for it, and culumbus forgets that it was synced. Files already on disk and in Drive stay as \
                       they are (delete the local copy yourself if you do not need it).\n\
-                      The path is the Drive path as shown by `gdsync tree`, inside a link. A local-only folder that is not \
+                      The path is the Drive path as shown by `culumbus tree`, inside a link. A local-only folder that is not \
                       on Drive yet can be excluded too, to keep it from being uploaded.\n\
-                      Undo with `gdsync include`.",
-        after_long_help = "Examples:\n  gdsync exclude \"4.Archive/2015\"\n  gdsync tree \"4.Archive\" --depth 2      excluded folders are marked ✗\n  gdsync list                             shows the exclusions of each link"
+                      Undo with `culumbus include`.",
+        after_long_help = "Examples:\n  culumbus exclude \"4.Archive/2015\"\n  culumbus tree \"4.Archive\" --depth 2      excluded folders are marked ✗\n  culumbus list                             shows the exclusions of each link"
     )]
     Exclude { drive_path: String },
     /// Bring an excluded subfolder back into the sync
@@ -236,17 +236,17 @@ sign in and agree, and Google sends that browser to an address that does not loa
         long_about = "Remove an exclusion and sync that subfolder again right away. If the local copy still exists, files \
                       with the same content are accepted as is; files that differ are a conflict, settled by the setting \
                       `conflict`. Only the exact path given to `exclude` can be included.",
-        after_long_help = "Example:\n  gdsync include \"4.Archive/2015\""
+        after_long_help = "Example:\n  culumbus include \"4.Archive/2015\""
     )]
     Include { drive_path: String },
     /// Open the web interface in the browser (--tailscale: the link for other devices)
     #[command(
         long_about = "Print the address of the web interface (with the access token) and open it in the default browser. \
                       The interface is served by the daemon on 127.0.0.1 (settings ui-port and ui-listen); the token in \
-                      ~/.config/gdsync/ui-token protects it. To reach it from other devices use `gdsync ui --tailscale`: it publishes the \
+                      ~/.config/culumbus/ui-token protects it. To reach it from other devices use `culumbus ui --tailscale`: it publishes the \
                       port through `tailscale serve` (your Tailscale network only), allows the machine name in ui-hosts and prints \
                       the https link with the token.",
-        after_long_help = "Examples:\n  gdsync ui\n  gdsync ui --tailscale   the link for your phone or laptop on the same Tailscale network (for a server)\n  gdsync ui --print     only print the address\n  gdsync ui --start     start the daemon if it was stopped, then open (used by the application shortcut)"
+        after_long_help = "Examples:\n  culumbus ui\n  culumbus ui --tailscale   the link for your phone or laptop on the same Tailscale network (for a server)\n  culumbus ui --print     only print the address\n  culumbus ui --start     start the daemon if it was stopped, then open (used by the application shortcut)"
     )]
     Ui {
         /// Do not open the browser, only print the address
@@ -264,29 +264,29 @@ sign in and agree, and Google sends that browser to an address that does not loa
         long_about = "Show a status icon in the system tray (StatusNotifierItem: GNOME with the AppIndicator extension, KDE, \
                       waybar and other panels with a tray module). Blue check: all synced; arrows: syncing; grey pause: paused; \
                       red mark: a problem, a conflict or no sign-in. Click opens the web interface, the menu has sync now and \
-                      pause. Normally started by the user service gdsync-tray, which `gdsync config set tray on` installs and \
+                      pause. Normally started by the user service culumbus-tray, which `culumbus config set tray on` installs and \
                       starts; the process ends by itself when the setting is switched off. On a bar without systemd integration \
-                      (e.g. Hyprland) start it from the compositor config: `exec-once = gdsync tray`.",
-        after_long_help = "Examples:\n  gdsync config set tray on     show the icon (installs and starts the service)\n  gdsync config set tray off    hide it\n  gdsync tray                   run in this terminal (needs `gdsync config set tray on` first)"
+                      (e.g. Hyprland) start it from the compositor config: `exec-once = culumbus tray`.",
+        after_long_help = "Examples:\n  culumbus config set tray on     show the icon (installs and starts the service)\n  culumbus config set tray off    hide it\n  culumbus tray                   run in this terminal (needs `culumbus config set tray on` first)"
     )]
     Tray,
     /// List conflicts waiting for your decision (setting `conflict=ask`)
     #[command(
-        long_about = "With `gdsync config set conflict ask` a file changed on both sides is left alone until you decide. \
-                      This lists such files with both versions' size and time. Decide with `gdsync resolve` or in the web \
+        long_about = "With `culumbus config set conflict ask` a file changed on both sides is left alone until you decide. \
+                      This lists such files with both versions' size and time. Decide with `culumbus resolve` or in the web \
                       interface (page Journal)."
     )]
     Conflicts,
     /// Decide a waiting conflict: keep the cloud version, this computer's, or both
     #[command(
-        long_about = "Pick the winner for one file that waits for a decision (see `gdsync conflicts`). The losing version is \
-                      saved first in ~/.local/share/gdsync/conflicts/, as always. `both` keeps this computer's file under a new \
+        long_about = "Pick the winner for one file that waits for a decision (see `culumbus conflicts`). The losing version is \
+                      saved first in ~/.local/share/culumbus/conflicts/, as always. `both` keeps this computer's file under a new \
                       name `... (conflict N)` and downloads the cloud version under the original name. The choice is applied \
                       at once if the daemon runs, otherwise at the next pass.",
-        after_long_help = "Examples:\n  gdsync conflicts\n  gdsync resolve \"1.Project/report.docx\" --keep local"
+        after_long_help = "Examples:\n  culumbus conflicts\n  culumbus resolve \"1.Project/report.docx\" --keep local"
     )]
     Resolve {
-        /// The file, as Drive path (as shown by `gdsync conflicts`)
+        /// The file, as Drive path (as shown by `culumbus conflicts`)
         drive_path: String,
         /// Which version to keep
         #[arg(long, value_enum)]
@@ -297,7 +297,7 @@ sign in and agree, and Google sends that browser to an address that does not loa
         long_about = "Show the most recent events: what was downloaded, uploaded, trashed, renamed, which conflicts were \
                       settled (and where the losing copy was saved), what was adopted without a transfer, and errors. \
                       Newest first. The log keeps the last 5000 events; many similar events of one pass are folded into one.",
-        after_long_help = "Examples:\n  gdsync log --problems --clear   delete warnings and errors from the log\n  gdsync log\n  gdsync log --limit 100 --kind download\n  gdsync log --problems          warnings and errors only\n  gdsync log --link \"2.Thema\" --json"
+        after_long_help = "Examples:\n  culumbus log --problems --clear   delete warnings and errors from the log\n  culumbus log\n  culumbus log --limit 100 --kind download\n  culumbus log --problems          warnings and errors only\n  culumbus log --link \"2.Thema\" --json"
     )]
     Log {
         /// How many events
@@ -323,7 +323,7 @@ sign in and agree, and Google sends that browser to an address that does not loa
                       are hidden unless you pass --with-paths. By default the text is only printed, so you can read it. \
                       With --github it is shown and, after you confirm, sent as an issue to the project on GitHub using \
                       the `gh` tool (if `gh` is not signed in, the address of the prefilled issue page is printed instead).",
-        after_long_help = "Examples:\n  gdsync report\n  gdsync report --note \"sync stops on a big folder\" --output report.md\n  gdsync report --github"
+        after_long_help = "Examples:\n  culumbus report\n  culumbus report --note \"sync stops on a big folder\" --output report.md\n  culumbus report --github"
     )]
     Report {
         /// Short title of the problem (default: taken from the last error)
@@ -349,7 +349,7 @@ sign in and agree, and Google sends that browser to an address that does not loa
     #[command(
         long_about = "Stop all automatic synchronization: no passes, nothing is uploaded, downloaded or deleted. A pass that \
                       is running stops between two actions (what is done stays done). The pause survives a restart of \
-                      the daemon. While paused, `gdsync sync` refuses (`--dry-run` still works). Undo with `gdsync resume`."
+                      the daemon. While paused, `culumbus sync` refuses (`--dry-run` still works). Undo with `culumbus resume`."
     )]
     Pause,
     /// Resume synchronization after a pause
@@ -360,14 +360,14 @@ sign in and agree, and Google sends that browser to an address that does not loa
         long_about = "Files matching an ignore rule are left out of the sync on both sides: not uploaded, not downloaded, \
                       never deleted. Rules use the gitignore syntax and apply to every link; paths are relative to the \
                       folder of the link.\n\
-                      A built-in list (switch off with `gdsync config set ignore-defaults off`) already covers lock files \
+                      A built-in list (switch off with `culumbus config set ignore-defaults off`) already covers lock files \
                       and temporary files: .~lock.*# (LibreOffice), ~$* (MS Office), *.swp, *~, .#*, .goutputstream-*, \
                       *.tmp, *.part, *.crdownload, Thumbs.db, desktop.ini, .DS_Store, .Trash-*, .sync-exclude.lst.\n\
                       Adding a rule does not delete anything: files already synced stay in Drive and on disk, they just \
                       stop being synced. Removing the rule syncs them again from the next pass.\n\
                       Syntax: `*.log` any depth; `/build` only at the root of a link; `cache/` folders only; \
                       `**/node_modules`; `!keep.log` takes a file back (later rules win).",
-        after_long_help = "Examples:\n  gdsync ignore add \"*.log\"\n  gdsync ignore add \"/build\"\n  gdsync ignore list\n  gdsync ignore check \"docs/.~lock.report.docx#\"   which rule (if any) matches\n  gdsync ignore remove \"*.log\""
+        after_long_help = "Examples:\n  culumbus ignore add \"*.log\"\n  culumbus ignore add \"/build\"\n  culumbus ignore list\n  culumbus ignore check \"docs/.~lock.report.docx#\"   which rule (if any) matches\n  culumbus ignore remove \"*.log\""
     )]
     Ignore {
         #[command(subcommand)]
@@ -385,7 +385,7 @@ sign in and agree, and Google sends that browser to an address that does not loa
                       more than 5); check the plan, then use --allow-deletes. If the local folder of a link is missing \
                       (for example an unmounted disk) the link is skipped with an error instead of deleting everything.\n\
                       Exit code: 0 ok, 2 problems or the guard stopped a link, 1 error.",
-        after_long_help = "Examples:\n  gdsync sync --dry-run            what would happen\n  gdsync sync                      do it now\n  gdsync sync \"1.Project\"           only this link\n  gdsync sync --allow-deletes      go on after the guard stopped a link"
+        after_long_help = "Examples:\n  culumbus sync --dry-run            what would happen\n  culumbus sync                      do it now\n  culumbus sync \"1.Project\"           only this link\n  culumbus sync --allow-deletes      go on after the guard stopped a link"
     )]
     Sync {
         /// Only this link (Drive path)
@@ -402,7 +402,7 @@ sign in and agree, and Google sends that browser to an address that does not loa
         long_about = "Show whether you are signed in, whether the daemon runs (and how many folders it watches), the number \
                       of links, the main settings and the result of the last pass per link, including errors and \
                       skipped items. Works without the daemon, from the last saved result.\n\
-                      Daemon states: idle, error (retrying with growing pauses), needs_reauth (run `gdsync login`)."
+                      Daemon states: idle, error (retrying with growing pauses), needs_reauth (run `culumbus login`)."
     )]
     Status,
     /// Settings: conflict, poll-interval, quiet-period, docs-format, root
@@ -413,17 +413,17 @@ SETTINGS
   conflict        cloud (default) | local | ask
                                             who wins when the same file changed on both sides; the losing
                                             copy is saved first. ask: the file is left alone until you
-                                            decide (`gdsync conflicts`, `gdsync resolve`, or the web interface)
+                                            decide (`culumbus conflicts`, `culumbus resolve`, or the web interface)
   poll-interval   5..3600, default 30       seconds between Drive polls (changes on disk are seen at once)
   quiet-period    0..600, default 30        seconds a Google Doc must be quiet in the cloud before we
                                             act on it (it may still be saving)
   docs-format     office (default) | opendocument
                                             Google Docs on disk as docx/xlsx/pptx or odt/ods/odp;
                                             can only be changed while there are no links
-  root            a path                    local root for `gdsync add` without --to
+  root            a path                    local root for `culumbus add` without --to
   ignore-defaults on (default) | off        the built-in ignore list (lock and temp files);
-                                            your own rules: `gdsync ignore`
-  tray            off (default) | on        icon in the system tray (own service; `gdsync tray` runs it by hand)
+                                            your own rules: `culumbus ignore`
+  tray            off (default) | on        icon in the system tray (own service; `culumbus tray` runs it by hand)
   tray-style      auto (default) | light | dark | color
                                             icon colours: auto follows the desktop theme (white icon on a dark
                                             panel, black on a light one); light = for dark panels, dark = for light panels
@@ -433,9 +433,9 @@ SETTINGS
                                             extra names the interface answers to, e.g. the Tailscale name
 
 Examples:
-  gdsync config get
-  gdsync config set conflict local
-  gdsync config set poll-interval 12"
+  culumbus config get
+  culumbus config set conflict local
+  culumbus config set poll-interval 12"
     )]
     Config {
         #[command(subcommand)]
@@ -488,12 +488,13 @@ enum ConfigCmd {
 }
 
 fn main() -> ExitCode {
-    // `gdsync status | head`: закрытый конвейер не должен давать панику (Rust по умолчанию игнорирует SIGPIPE)
+    // `culumbus status | head`: закрытый конвейер не должен давать панику (Rust по умолчанию игнорирует SIGPIPE)
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    gdsync::crash::install_hook();
+    culumbus::crash::install_hook();
     let cli = Cli::parse();
+    culumbus::legacy::migrate(); // следы прежнего имени gdsync: перенести настройки, убрать старые службы
     match run(cli) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
@@ -509,7 +510,7 @@ fn db() -> Result<Connection, String> {
     state::open_db(&config::db_path()?.to_string_lossy())
 }
 
-/// Поднимает остановленный демон: службой systemd, если она установлена, иначе процессом `gdsync daemon`; ждёт до 15 секунд.
+/// Поднимает остановленный демон: службой systemd, если она установлена, иначе процессом `culumbus daemon`; ждёт до 15 секунд.
 /// Ссылка для доступа через Tailscale: имя этого узла, `tailscale serve` на порт интерфейса, имя в `ui-hosts`.
 /// Интерфейс остаётся на 127.0.0.1: наружу его выставляет только Tailscale, и только для вашей сети.
 fn tailscale_link(conn: &rusqlite::Connection, port: &str) -> Result<String, String> {
@@ -542,9 +543,9 @@ fn tailscale_link(conn: &rusqlite::Connection, port: &str) -> Result<String, Str
     if !hosts.split(',').any(|h| h.trim() == name) {
         let new = if hosts.is_empty() { name.clone() } else { format!("{hosts},{name}") };
         config::set(conn, "ui-hosts", &new)?;
-        let unit = std::env::var("HOME").map(|h| Path::new(&h).join(".config/systemd/user/gdsync.service").is_file()).unwrap_or(false);
+        let unit = std::env::var("HOME").map(|h| Path::new(&h).join(".config/systemd/user/culumbus.service").is_file()).unwrap_or(false);
         let restarted = unit
-            && std::process::Command::new("systemctl").args(["--user", "restart", "gdsync.service"]).status().map_or(false, |s| s.success());
+            && std::process::Command::new("systemctl").args(["--user", "restart", "culumbus.service"]).status().map_or(false, |s| s.success());
         if restarted {
             let t = std::time::Instant::now();
             while !daemon::is_running() && t.elapsed() < Duration::from_secs(15) {
@@ -552,18 +553,18 @@ fn tailscale_link(conn: &rusqlite::Connection, port: &str) -> Result<String, Str
             }
             eprintln!("note: the name {name} was added to ui-hosts and the daemon restarted");
         } else {
-            eprintln!("note: the name {name} was added to ui-hosts: restart the daemon (gdsync stop, then gdsync daemon) so it takes effect");
+            eprintln!("note: the name {name} was added to ui-hosts: restart the daemon (culumbus stop, then culumbus daemon) so it takes effect");
         }
     }
-    Ok(format!("https://{name}/?token={}", gdsync::web::ensure_token()?))
+    Ok(format!("https://{name}/?token={}", culumbus::web::ensure_token()?))
 }
 
 fn start_daemon(conn: &rusqlite::Connection) -> Result<(), String> {
     let home = std::env::var("HOME").unwrap_or_default();
     let unit = |n: &str| Path::new(&home).join(".config/systemd/user").join(n).is_file();
     let quiet = |c: &mut std::process::Command| c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().ok();
-    if unit("gdsync.service") {
-        quiet(std::process::Command::new("systemctl").args(["--user", "start", "gdsync.service"]));
+    if unit("culumbus.service") {
+        quiet(std::process::Command::new("systemctl").args(["--user", "start", "culumbus.service"]));
     } else {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         std::process::Command::new(exe)
@@ -574,13 +575,13 @@ fn start_daemon(conn: &rusqlite::Connection) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("could not start the daemon: {e}"))?;
     }
-    if unit("gdsync-tray.service") && config::get(conn, "tray").map_or(false, |v| v == "on") {
-        quiet(std::process::Command::new("systemctl").args(["--user", "start", "gdsync-tray.service"]));
+    if unit("culumbus-tray.service") && config::get(conn, "tray").map_or(false, |v| v == "on") {
+        quiet(std::process::Command::new("systemctl").args(["--user", "start", "culumbus-tray.service"]));
     }
     let t = std::time::Instant::now();
     while !daemon::is_running() {
         if t.elapsed() > Duration::from_secs(15) {
-            return Err("the daemon did not start in 15 seconds: see `journalctl --user -u gdsync`".into());
+            return Err("the daemon did not start in 15 seconds: see `journalctl --user -u culumbus`".into());
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -630,7 +631,7 @@ fn about(access: &str) -> Result<(String, String), String> {
 fn need_login(conn: &Connection) -> Result<(), String> {
     let n: i64 = conn.query_row("SELECT count(*) FROM accounts WHERE id=1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     if n == 0 {
-        Err("not signed in: run `gdsync login`".into())
+        Err("not signed in: run `culumbus login`".into())
     } else {
         Ok(())
     }
@@ -641,7 +642,7 @@ fn print_reports(reports: &[Report], json: bool, dry: bool) -> u8 {
     if json {
         println!("{}", json!({"ok": reports.iter().all(Report::ok), "reports": reports.iter().map(Report::to_json).collect::<Vec<_>>()}));
     } else if reports.is_empty() {
-        println!("no links: add one with `gdsync add <drive path>`");
+        println!("no links: add one with `culumbus add <drive path>`");
     } else {
         for r in reports {
             println!("{}", r.summary());
@@ -672,7 +673,7 @@ fn print_reports(reports: &[Report], json: bool, dry: bool) -> u8 {
 /// Проход: через демона, если он работает (проходы идут по очереди), иначе в этом процессе.
 fn do_sync(conn: &mut Connection, only: Option<String>, dry_run: bool, allow_deletes: bool, json: bool) -> Result<u8, String> {
     if !dry_run && config::is_paused(conn) {
-        return Err("synchronization is paused: run `gdsync resume` (a dry run still works)".into());
+        return Err("synchronization is paused: run `culumbus resume` (a dry run still works)".into());
     }
     let reports = if daemon::is_running() {
         let r = daemon::request(
@@ -737,7 +738,7 @@ fn set_pause(paused: bool, json: bool) -> Result<u8, String> {
     }
     out(
         json,
-        || if paused { "paused: nothing syncs until `gdsync resume`".to_string() } else { "resumed".to_string() },
+        || if paused { "paused: nothing syncs until `culumbus resume`".to_string() } else { "resumed".to_string() },
         || json!({"paused": paused}),
     );
     Ok(0)
@@ -822,7 +823,7 @@ fn run(cli: Cli) -> Result<u8, String> {
             let cp = config::client_path()?;
             let text = std::fs::read_to_string(&cp).map_err(|_| {
                 format!(
-                    "no OAuth client at {}: create a Desktop app client in Google Cloud Console and run `gdsync login --client-file <file>`",
+                    "no OAuth client at {}: create a Desktop app client in Google Cloud Console and run `culumbus login --client-file <file>`",
                     cp.display()
                 )
             })?;
@@ -835,9 +836,9 @@ fn run(cli: Cli) -> Result<u8, String> {
                 eprint!("3. Paste it here and press Enter: ");
                 let mut line = String::new();
                 std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-                let (code, st) = gdsync::web::parse_redirect(&line)?;
+                let (code, st) = culumbus::web::parse_redirect(&line)?;
                 if st != state {
-                    return Err("this address belongs to another sign-in attempt: run `gdsync login --manual` again and use the new address".into());
+                    return Err("this address belongs to another sign-in attempt: run `culumbus login --manual` again and use the new address".into());
                 }
                 auth::finish(&c, &code, redirect, &verifier)?
             } else {
@@ -914,7 +915,7 @@ fn run(cli: Cli) -> Result<u8, String> {
                 }
                 RootCmd::Show => {
                     let v = config::get(&conn, "root")?;
-                    out(json, || if v.is_empty() { "root is not set: `gdsync root set <dir>`".into() } else { format!("root: {v}") }, || json!({"root": v}));
+                    out(json, || if v.is_empty() { "root is not set: `culumbus root set <dir>`".into() } else { format!("root: {v}") }, || json!({"root": v}));
                 }
             }
             Ok(0)
@@ -928,7 +929,7 @@ fn run(cli: Cli) -> Result<u8, String> {
                 None => {
                     let root = config::get(&conn, "root")?;
                     if root.is_empty() {
-                        return Err("no local folder: pass --to <dir> or set a root with `gdsync root set <dir>`".into());
+                        return Err("no local folder: pass --to <dir> or set a root with `culumbus root set <dir>`".into());
                     }
                     Path::new(&root).join(&dp)
                 }
@@ -985,7 +986,7 @@ fn run(cli: Cli) -> Result<u8, String> {
                 || {
                     format!(
                         "excluded {}/{rel} (forgot {n} synced entries); files on disk and in Drive are untouched.\n\
-                         The local copy stays where it is: delete it yourself if you do not need it. Undo: gdsync include \"{}/{rel}\"",
+                         The local copy stays where it is: delete it yourself if you do not need it. Undo: culumbus include \"{}/{rel}\"",
                         link.drive_path, link.drive_path
                     )
                 },
@@ -1014,7 +1015,7 @@ fn run(cli: Cli) -> Result<u8, String> {
             let conn = db()?;
             let port = config::get(&conn, "ui-port")?;
             if port == "0" {
-                return Err("the web interface is off: gdsync config set ui-port 8484, then restart the daemon".into());
+                return Err("the web interface is off: culumbus config set ui-port 8484, then restart the daemon".into());
             }
             if tailscale {
                 if start && !daemon::is_running() {
@@ -1024,12 +1025,12 @@ fn run(cli: Cli) -> Result<u8, String> {
                 out(json, || url.clone(), || json!({"url": url}));
                 return Ok(0);
             }
-            let url = format!("http://127.0.0.1:{port}/?token={}", gdsync::web::ensure_token()?);
+            let url = format!("http://127.0.0.1:{port}/?token={}", culumbus::web::ensure_token()?);
             if start && !daemon::is_running() {
                 start_daemon(&conn)?;
             }
             if !daemon::is_running() {
-                eprintln!("note: the daemon is not running, start it first (`gdsync daemon` or `gdsync service install`)");
+                eprintln!("note: the daemon is not running, start it first (`culumbus daemon` or `culumbus service install`)");
             }
             out(json, || url.clone(), || json!({"url": url}));
             if !print && !json {
@@ -1040,9 +1041,9 @@ fn run(cli: Cli) -> Result<u8, String> {
         Cmd::Report { title, note, with_paths, output, github, yes } => {
             let conn = db()?;
             let st = daemon::request(&json!({"cmd": "status"}), std::time::Duration::from_secs(2)).ok();
-            let r = gdsync::report::build(&conn, st.as_ref(), title.as_deref().unwrap_or(""), note.as_deref().unwrap_or(""), with_paths);
+            let r = culumbus::report::build(&conn, st.as_ref(), title.as_deref().unwrap_or(""), note.as_deref().unwrap_or(""), with_paths);
             if json {
-                println!("{}", json!({"title": r.title, "body": r.body, "url": gdsync::report::new_issue_url(&r)}));
+                println!("{}", json!({"title": r.title, "body": r.body, "url": culumbus::report::new_issue_url(&r)}));
                 return Ok(0);
             }
             if let Some(f) = &output {
@@ -1053,7 +1054,7 @@ fn run(cli: Cli) -> Result<u8, String> {
             }
             if github {
                 if !yes {
-                    eprint!("\nSend this as an issue to github.com/{}? [y/N] ", gdsync::report::REPO);
+                    eprint!("\nSend this as an issue to github.com/{}? [y/N] ", culumbus::report::REPO);
                     let mut a = String::new();
                     std::io::stdin().read_line(&mut a).map_err(|e| e.to_string())?;
                     if !matches!(a.trim().to_lowercase().as_str(), "y" | "yes" | "д" | "да") {
@@ -1061,11 +1062,11 @@ fn run(cli: Cli) -> Result<u8, String> {
                         return Ok(0);
                     }
                 }
-                if gdsync::report::gh_ready() {
-                    println!("{}", gdsync::report::submit_gh(&r)?);
+                if culumbus::report::gh_ready() {
+                    println!("{}", culumbus::report::submit_gh(&r)?);
                 } else {
                     eprintln!("`gh` is not installed or not signed in (`gh auth login`); open this address and press \"Submit new issue\":");
-                    println!("{}", gdsync::report::new_issue_url(&r));
+                    println!("{}", culumbus::report::new_issue_url(&r));
                 }
             }
             Ok(0)
@@ -1113,7 +1114,7 @@ fn run(cli: Cli) -> Result<u8, String> {
                 IgnoreCmd::Remove { pattern } => {
                     if !config::remove_ignore(&conn, &pattern)? {
                         return Err(format!(
-                            "no rule `{}` (see `gdsync ignore list`; the built-in list is switched off with `gdsync config set ignore-defaults off`)",
+                            "no rule `{}` (see `culumbus ignore list`; the built-in list is switched off with `culumbus config set ignore-defaults off`)",
                             pattern.trim()
                         ));
                     }
@@ -1123,15 +1124,15 @@ fn run(cli: Cli) -> Result<u8, String> {
                     let defaults_on = config::get(&conn, "ignore-defaults")? == "on";
                     let mine = config::ignore_rules(&conn)?;
                     if json {
-                        println!("{}", json!({"defaults_on": defaults_on, "defaults": gdsync::rules::DEFAULTS, "rules": mine}));
+                        println!("{}", json!({"defaults_on": defaults_on, "defaults": culumbus::rules::DEFAULTS, "rules": mine}));
                     } else {
                         if defaults_on {
-                            println!("built-in (ignore-defaults = on): {}", gdsync::rules::DEFAULTS.join("  "));
+                            println!("built-in (ignore-defaults = on): {}", culumbus::rules::DEFAULTS.join("  "));
                         } else {
-                            println!("built-in list is off (gdsync config set ignore-defaults on)");
+                            println!("built-in list is off (culumbus config set ignore-defaults on)");
                         }
                         if mine.is_empty() {
-                            println!("your rules: none (gdsync ignore add <pattern>)");
+                            println!("your rules: none (culumbus ignore add <pattern>)");
                         } else {
                             println!("your rules:");
                             for r in &mine {
@@ -1176,7 +1177,7 @@ fn run(cli: Cli) -> Result<u8, String> {
             if json {
                 println!("{}", json!({"links": rows}));
             } else if rows.is_empty() {
-                println!("no links: add one with `gdsync add <drive path>`");
+                println!("no links: add one with `culumbus add <drive path>`");
             } else {
                 for r in &rows {
                     let when = r["last_pass"].as_u64().map(ago).unwrap_or_else(|| "never synced".into());
@@ -1324,14 +1325,14 @@ fn status(conn: &Connection, json: bool) -> Result<(), String> {
         );
         return Ok(());
     }
-    println!("account : {}", if signed_in { "signed in" } else { "not signed in (run `gdsync login`)" });
+    println!("account : {}", if signed_in { "signed in" } else { "not signed in (run `culumbus login`)" });
     let paused_flag = config::is_paused(conn);
     match &live {
         Some(d) => println!(
             "daemon  : running (pid {}, {}, up {} min, {} passes, watching {} folders)",
             d["pid"], d["state"].as_str().unwrap_or("?"), d["uptime_s"].as_u64().unwrap_or(0) / 60, d["passes"], d["watching"]
         ),
-        None => println!("daemon  : not running (`gdsync daemon`, or `gdsync service install`)"),
+        None => println!("daemon  : not running (`culumbus daemon`, or `culumbus service install`)"),
     }
     if let Some(d) = &live {
         let p = &d["progress"];
@@ -1348,7 +1349,7 @@ fn status(conn: &Connection, json: bool) -> Result<(), String> {
         }
     }
     if paused_flag {
-        println!("  PAUSED  : nothing syncs until `gdsync resume`{}", if live.is_none() { " (applies when the daemon starts)" } else { "" });
+        println!("  PAUSED  : nothing syncs until `culumbus resume`{}", if live.is_none() { " (applies when the daemon starts)" } else { "" });
     }
     if let Some(f) = live.as_ref().and_then(|d| d["watch_failed"].as_array()).filter(|a| !a.is_empty()) {
         println!("  no live watching (polling only): {}", f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "));
@@ -1415,7 +1416,7 @@ fn self_update(check: bool) -> Result<(), String> {
 fn service(action: ServiceCmd) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let unit_dir = PathBuf::from(&home).join(".config/systemd/user");
-    let unit = unit_dir.join("gdsync.service");
+    let unit = unit_dir.join("culumbus.service");
     let ctl = |args: &[&str]| -> Result<(), String> {
         let st = std::process::Command::new("systemctl").arg("--user").args(args).status().map_err(|e| format!("systemctl: {e}"))?;
         if st.success() {
@@ -1426,18 +1427,18 @@ fn service(action: ServiceCmd) -> Result<(), String> {
     };
     match action {
         ServiceCmd::Install => {
-            gdsync::desktop::write_daemon_unit()?;
+            culumbus::desktop::write_daemon_unit()?;
             ctl(&["daemon-reload"])?;
-            ctl(&["enable", "gdsync.service"])?;
-            ctl(&["restart", "gdsync.service"])?; // уже работающая служба должна подхватить новый бинарник
-            println!("installed and started: {} (logs: journalctl --user -u gdsync)", unit.display());
+            ctl(&["enable", "culumbus.service"])?;
+            ctl(&["restart", "culumbus.service"])?; // уже работающая служба должна подхватить новый бинарник
+            println!("installed and started: {} (logs: journalctl --user -u culumbus)", unit.display());
             if db().ok().map_or(false, |c| config::get(&c, "tray").map_or(false, |v| v == "on")) {
                 tray::apply(true); // значок на новом бинарнике
             }
         }
         ServiceCmd::Uninstall => {
             tray::remove_unit();
-            let _ = ctl(&["disable", "--now", "gdsync.service"]);
+            let _ = ctl(&["disable", "--now", "culumbus.service"]);
             let _ = std::fs::remove_file(&unit);
             ctl(&["daemon-reload"])?;
             println!("service removed");
@@ -1468,7 +1469,7 @@ mod tests {
         }
         let cfg = cmd.find_subcommand("config").unwrap().clone().render_long_help().to_string();
         for (key, _, _) in config::KEYS {
-            assert!(cfg.contains(key), "setting `{key}` is not described in `gdsync config --help`");
+            assert!(cfg.contains(key), "setting `{key}` is not described in `culumbus config --help`");
         }
     }
 }

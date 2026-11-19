@@ -79,11 +79,11 @@ fn home() -> Result<PathBuf, String> {
 }
 
 fn autostart_file() -> Result<PathBuf, String> {
-    Ok(home()?.join(".config/autostart/gdsync.desktop"))
+    Ok(home()?.join(".config/autostart/culumbus.desktop"))
 }
 
 fn daemon_unit_path() -> Result<PathBuf, String> {
-    Ok(home()?.join(".config/systemd/user/gdsync.service"))
+    Ok(home()?.join(".config/systemd/user/culumbus.service"))
 }
 
 fn unit_exists() -> bool {
@@ -99,13 +99,13 @@ fn have_systemd() -> bool {
     systemctl(&["show-environment"])
 }
 
-/// Записывает юнит демона для постоянного пути к `gdsync` (не к временному монтированию AppImage).
+/// Записывает юнит демона для постоянного пути к `culumbus` (не к временному монтированию AppImage).
 pub fn write_daemon_unit() -> Result<PathBuf, String> {
     let exe = crate::config::service_exe()?;
     let unit = daemon_unit_path()?;
     std::fs::create_dir_all(unit.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = format!(
-        "[Unit]\nDescription=gdsync Google Drive sync daemon\nAfter=network-online.target\nWants=network-online.target\n\n\
+        "[Unit]\nDescription=culumbus Google Drive sync daemon\nAfter=network-online.target\nWants=network-online.target\n\n\
          [Service]\nExecStart={} daemon\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
         exe.display()
     );
@@ -130,14 +130,14 @@ pub fn heal_units(tray_on: bool) {
     if daemon_unit_path().map_or(false, |u| stale(&u)) && write_daemon_unit().is_ok() {
         changed = true;
     }
-    let tray_stale = home().map_or(false, |h| stale(&h.join(".config/systemd/user/gdsync-tray.service")));
+    let tray_stale = home().map_or(false, |h| stale(&h.join(".config/systemd/user/culumbus-tray.service")));
     if tray_stale && crate::tray::write_unit().is_ok() {
         changed = true;
         if changed {
             systemctl(&["daemon-reload"]);
         }
         if tray_on {
-            systemctl(&["restart", "gdsync-tray.service"]);
+            systemctl(&["restart", "culumbus-tray.service"]);
         }
         return;
     }
@@ -146,14 +146,14 @@ pub fn heal_units(tray_on: bool) {
     }
 }
 
-/// Запускается ли gdsync при входе в систему: службой systemd или ярлыком автозапуска окна.
+/// Запускается ли culumbus при входе в систему: службой systemd или ярлыком автозапуска окна.
 pub fn autostart_enabled() -> bool {
-    (unit_exists() && systemctl(&["is-enabled", "--quiet", "gdsync.service"])) || autostart_file().map_or(false, |p| p.is_file())
+    (unit_exists() && systemctl(&["is-enabled", "--quiet", "culumbus.service"])) || autostart_file().map_or(false, |p| p.is_file())
 }
 
 /// Путь к окну (AppImage), записанный самим окном.
 fn window_cmd() -> Option<String> {
-    let p = home().ok()?.join(".config/gdsync/window-cmd");
+    let p = home().ok()?.join(".config/culumbus/window-cmd");
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
 }
 
@@ -163,7 +163,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     let file = autostart_file()?;
     if !on {
         if unit_exists() {
-            systemctl(&["disable", "gdsync.service"]);
+            systemctl(&["disable", "culumbus.service"]);
         }
         let _ = std::fs::remove_file(&file);
         return Ok(());
@@ -171,8 +171,8 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     if have_systemd() {
         write_daemon_unit()?;
         systemctl(&["daemon-reload"]);
-        if !systemctl(&["enable", "gdsync.service"]) {
-            return Err("systemctl --user enable gdsync.service не удалось".into());
+        if !systemctl(&["enable", "culumbus.service"]) {
+            return Err("systemctl --user enable culumbus.service не удалось".into());
         }
         let _ = std::fs::remove_file(&file); // файл от версии 0.2.7: среда его часто не читает
         return Ok(());
@@ -180,7 +180,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     let app = window_cmd().ok_or("нет systemd и нечего запускать: запустите окно AppImage")?;
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=gdsync\nComment=Синхронизация Google Drive\nExec=\"{app}\" --background\nIcon=io.github.wladmerk.gdsync\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Culumbus\nComment=Синхронизация Google Drive\nExec=\"{app}\" --background\nIcon=io.github.wladmerk.culumbus\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     );
     std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
 }
@@ -192,7 +192,7 @@ pub fn save_report(text: &str) -> Result<PathBuf, String> {
     let h = home()?;
     let dir = ["Downloads", "Загрузки"].iter().map(|d| h.join(d)).find(|d| d.is_dir()).unwrap_or(h);
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let path = dir.join(format!("gdsync-report-{secs}.md"));
+    let path = dir.join(format!("culumbus-report-{secs}.md"));
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }

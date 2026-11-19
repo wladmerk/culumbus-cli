@@ -142,11 +142,11 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
     push(&mut b, if note.trim().is_empty() { "_(опишите: что делали, что ожидали, что получилось)_" } else { note.trim() });
     push(&mut b, "");
     push(&mut b, "## Окружение");
-    push(&mut b, &format!("- gdsync: {}", env!("CARGO_PKG_VERSION")));
+    push(&mut b, &format!("- culumbus: {}", env!("CARGO_PKG_VERSION")));
     push(&mut b, &format!("- ОС: {} (ядро {})", os_name(), run("uname", &["-r"])));
     let (de, session) = desktop_session();
     push(&mut b, &format!("- Рабочий стол: {} / {}", if de.is_empty() { "—" } else { &de }, if session.is_empty() { "—" } else { &session }));
-    for unit in ["gdsync.service", "gdsync-tray.service"] {
+    for unit in ["culumbus.service", "culumbus-tray.service"] {
         let st = run("systemctl", &["--user", "is-active", unit]);
         push(&mut b, &format!("- {unit}: {}", if st.is_empty() { "нет данных" } else { &st }));
     }
@@ -224,7 +224,7 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
         probs
             .first()
             .map(|(_, e)| scrub(&format!("Проблема: {} {}", e.kind, e.detail), &home, &user, &extra).chars().take(90).collect::<String>())
-            .unwrap_or_else(|| "Проблема в gdsync".into())
+            .unwrap_or_else(|| "Проблема в culumbus".into())
     } else {
         scrub(title.trim(), &home, &user, &extra)
     };
@@ -247,7 +247,7 @@ fn pct(s: &str) -> String {
 pub fn new_issue_url(r: &Report) -> String {
     let body: String = if r.body.chars().count() > URL_BODY_MAX {
         let mut t: String = r.body.chars().take(URL_BODY_MAX).collect();
-        t.push_str("\n\n_(отчёт обрезан, полный текст скопируйте из gdsync)_");
+        t.push_str("\n\n_(отчёт обрезан, полный текст скопируйте из culumbus)_");
         t
     } else {
         r.body.clone()

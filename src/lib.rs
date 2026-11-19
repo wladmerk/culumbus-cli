@@ -10,6 +10,7 @@ pub mod db;
 pub mod drive;
 pub mod engine;
 pub mod events;
+pub mod legacy;
 pub mod pending;
 pub mod push;
 pub mod report;

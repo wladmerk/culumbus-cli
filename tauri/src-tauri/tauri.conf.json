@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "gdsync",
+  "productName": "culumbus",
   "version": "0.2.0",
-  "identifier": "io.github.wladmerk.gdsync",
+  "identifier": "io.github.wladmerk.culumbus",
   "build": { "frontendDist": "../dist" },
   "app": {
     "withGlobalTauri": false,
@@ -13,9 +13,9 @@
     "active": true,
     "targets": ["appimage"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"],
-    "externalBin": ["binaries/gdsync"],
+    "externalBin": ["binaries/culumbus"],
     "category": "Utility",
     "shortDescription": "Синхронизация Google Drive",
-    "longDescription": "Окно gdsync: двусторонняя синхронизация папок Google Drive. В комплекте демон gdsync."
+    "longDescription": "Окно culumbus: двусторонняя синхронизация папок Google Drive. В комплекте демон culumbus."
   }
 }

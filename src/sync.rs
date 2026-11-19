@@ -610,7 +610,7 @@ pub fn run_link(
         .count();
     if !o.allow_deletes && guard_trips(dels, base.len()) {
         rep.guard = Some(format!(
-            "{dels} deletions planned against {} synced items; check the folders, then run `gdsync sync --allow-deletes`",
+            "{dels} deletions planned against {} synced items; check the folders, then run `culumbus sync --allow-deletes`",
             base.len()
         ));
         rep.skipped = skipped;
@@ -925,7 +925,7 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
     let access = config::access_token()?;
     let root = tree::root_id(&access)?;
     let _ = config::put_raw(conn, "drive_root", &root); // дерево в веб-интерфейсе строится по кешу без сети
-    let force_full = std::env::var_os("GDSYNC_FULL").is_some();
+    let force_full = std::env::var_os("CULUMBUS_FULL").is_some();
     let (items, _how) = cache::refresh(conn, &access, 1, force_full)?;
     let mut out = vec![];
     for l in &links {
@@ -945,7 +945,7 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
     Ok(out)
 }
 
-/// Запоминает итог прохода в настройках: `gdsync status` показывает его и без демона.
+/// Запоминает итог прохода в настройках: `culumbus status` показывает его и без демона.
 pub fn record_pass(conn: &mut Connection, result: &Result<Vec<Report>, String>) {
     if let Err(e) = result {
         events::log_problem(conn, "", e);

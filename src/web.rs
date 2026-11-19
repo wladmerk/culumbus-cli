@@ -3,10 +3,10 @@
 //!
 //! Защита (интерфейс даёт доступ ко всем файлам Drive):
 //! - слушает только адрес из `ui-listen` (по умолчанию 127.0.0.1);
-//! - токен доступа в `~/.config/gdsync/ui-token` (0600): страница и API без него отвечают 401;
-//!   `gdsync ui` открывает адрес с токеном, сервер ставит cookie (HttpOnly, SameSite=Strict) и убирает токен из адреса;
+//! - токен доступа в `~/.config/culumbus/ui-token` (0600): страница и API без него отвечают 401;
+//!   `culumbus ui` открывает адрес с токеном, сервер ставит cookie (HttpOnly, SameSite=Strict) и убирает токен из адреса;
 //! - заголовок Host должен быть из списка (localhost, 127.0.0.1, ::1 и `ui-hosts`): защита от DNS rebinding;
-//! - запросы, меняющие состояние, требуют заголовок `X-GDSync: 1`, а Origin (если есть) должен совпадать с Host.
+//! - запросы, меняющие состояние, требуют заголовок `X-Culumbus: 1`, а Origin (если есть) должен совпадать с Host.
 use crate::{
     cache, config,
     daemon::{self, Msg, Shared},
@@ -257,7 +257,7 @@ fn host_ok(ctx: &Ctx, req: &Req) -> bool {
 
 fn cookie_token(req: &Req) -> Option<String> {
     let c = req.headers.get("cookie")?;
-    c.split(';').filter_map(|p| p.trim().strip_prefix("gdsync=")).next().map(String::from)
+    c.split(';').filter_map(|p| p.trim().strip_prefix("culumbus=")).next().map(String::from)
 }
 
 fn authed(ctx: &Ctx, req: &Req) -> bool {
@@ -267,7 +267,7 @@ fn authed(ctx: &Ctx, req: &Req) -> bool {
 
 /// Запрос, меняющий состояние, пришёл со страницы интерфейса, а не со стороннего сайта.
 fn csrf_ok(req: &Req) -> bool {
-    if req.headers.get("x-gdsync").map(String::as_str) != Some("1") {
+    if req.headers.get("x-culumbus").map(String::as_str) != Some("1") {
         return false;
     }
     match (req.headers.get("origin"), req.headers.get("host")) {
@@ -713,7 +713,7 @@ fn api_file_select(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     if on {
         let root = config::get(&conn, "root").map_err(|e| (500, e))?;
         if root.is_empty() {
-            return Err((400, "set the root folder first (`gdsync root set <dir>`)".to_string()));
+            return Err((400, "set the root folder first (`culumbus root set <dir>`)".to_string()));
         }
         let local = format!("{}/{folder}", root.trim_end_matches('/'));
         std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
@@ -749,7 +749,7 @@ fn api_files_select_all(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     }
     let root = config::get(&conn, "root").map_err(|e| (500, e))?;
     if root.is_empty() {
-        return Err((400, "set the root folder first (`gdsync root set <dir>`)".to_string()));
+        return Err((400, "set the root folder first (`culumbus root set <dir>`)".to_string()));
     }
     let local = format!("{}/{folder}", root.trim_end_matches('/'));
     std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
@@ -992,7 +992,7 @@ fn api_google_client(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
 fn api_google_start(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let c = load_client(ctx)?;
     // интерфейс открыт с другого устройства (Tailscale): Google вернёт браузер на ЕГО 127.0.0.1, а не на этот сервер.
-    // Порт 8484 там мог бы занять собственный gdsync и «съесть» код, поэтому берём порт 1: там никто не слушает,
+    // Порт 8484 там мог бы занять собственный culumbus и «съесть» код, поэтому берём порт 1: там никто не слушает,
     // браузер покажет «страница недоступна» с полным адресом, который вставляют в окно входа
     let host = req.headers.get("host").map(|h| h.rsplit_once(':').map_or(h.as_str(), |(a, _)| a).trim_matches(|c| c == '[' || c == ']')).unwrap_or("");
     let local = matches!(host, "127.0.0.1" | "localhost" | "::1" | "");
@@ -1154,7 +1154,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
 /// Обработка одного запроса (без сокетов: это удобно проверять тестами).
 pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
     if !host_ok(ctx, req) {
-        return (err(421, "unknown host name: add it with `gdsync config set ui-hosts <name>`"), false);
+        return (err(421, "unknown host name: add it with `culumbus config set ui-hosts <name>`"), false);
     }
     // статика без секретов: отдаётся и без токена (страница сама загрузится только с токеном)
     if req.method == "GET" {
@@ -1171,7 +1171,7 @@ pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
         // вход по ссылке с токеном: ставим cookie и убираем токен из адреса
         if let Some(t) = req.query.get("token") {
             if ct_eq(t, &ctx.token) {
-                let cookie = format!("gdsync={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", ctx.token);
+                let cookie = format!("culumbus={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", ctx.token);
                 let mut rest: Vec<String> = req.query.iter().filter(|(k, _)| *k != "token").map(|(k, v)| format!("{k}={v}")).collect();
                 rest.sort();
                 let to = if rest.is_empty() { req.path.clone() } else { format!("{}?{}", req.path, rest.join("&")) };
@@ -1195,7 +1195,7 @@ pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
     let ok = authed(ctx, req);
     if req.path.starts_with("/api/") {
         if !ok {
-            return (err(401, "not signed in: open the interface with `gdsync ui`"), false);
+            return (err(401, "not signed in: open the interface with `culumbus ui`"), false);
         }
         if req.method != "GET" && !csrf_ok(req) {
             return (err(403, "bad request origin"), false);
@@ -1212,7 +1212,7 @@ pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
                 Resp::text(
                     401,
                     "text/html; charset=utf-8",
-                    "<!doctype html><meta charset=utf-8><title>gdsync</title><body style=\"font-family:system-ui;max-width:34rem;margin:4rem auto;padding:0 1rem\"><h1>gdsync</h1><p>Нужна ссылка с токеном доступа. Выполните на этом компьютере:</p><pre>gdsync ui</pre><p>Команда откроет интерфейс.</p></body>",
+                    "<!doctype html><meta charset=utf-8><title>culumbus</title><body style=\"font-family:system-ui;max-width:34rem;margin:4rem auto;padding:0 1rem\"><h1>culumbus</h1><p>Нужна ссылка с токеном доступа. Выполните на этом компьютере:</p><pre>culumbus ui</pre><p>Команда откроет интерфейс.</p></body>",
                 ),
                 true,
             )
@@ -1298,7 +1298,7 @@ mod tests {
 
     #[test]
     fn access_rules() {
-        let d = std::env::temp_dir().join(format!("gdsync-web-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-web-{}", std::process::id()));
         let (c, _rx) = ctx(&d);
         let tok = c.token.clone();
         // чужое имя хоста (DNS rebinding): отказ
@@ -1320,15 +1320,15 @@ mod tests {
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
         assert!(r.headers.iter().any(|(k, v)| k == "Location" && v == "/"));
         // с cookie страница открыта
-        let ck = format!("gdsync={tok}");
+        let ck = format!("culumbus={tok}");
         let (r, page) = handle(&c, &req("GET", "/", &[("cookie", &ck)]));
         assert_eq!((r.status, page), (200, true));
-        // API: GET с токеном работает, POST без заголовка X-GDSync отклоняется, с чужим Origin тоже
+        // API: GET с токеном работает, POST без заголовка X-Culumbus отклоняется, с чужим Origin тоже
         assert_eq!(handle(&c, &req("GET", "/api/log", &[("cookie", &ck)])).0.status, 200);
         assert_eq!(handle(&c, &req("POST", "/api/pause", &[("cookie", &ck)])).0.status, 403);
-        let evil = [("cookie", ck.as_str()), ("x-gdsync", "1"), ("origin", "http://evil.example.com")];
+        let evil = [("cookie", ck.as_str()), ("x-culumbus", "1"), ("origin", "http://evil.example.com")];
         assert_eq!(handle(&c, &req("POST", "/api/pause", &evil)).0.status, 403);
-        let good = [("cookie", ck.as_str()), ("x-gdsync", "1"), ("origin", "http://127.0.0.1:8484")];
+        let good = [("cookie", ck.as_str()), ("x-culumbus", "1"), ("origin", "http://127.0.0.1:8484")];
         assert_eq!(handle(&c, &req("POST", "/api/resume", &good)).0.status, 200);
         // заголовок Authorization: Bearer тоже годится
         let bearer = format!("Bearer {tok}");
@@ -1339,10 +1339,10 @@ mod tests {
 
     #[test]
     fn status_and_settings_api() {
-        let d = std::env::temp_dir().join(format!("gdsync-web2-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-web2-{}", std::process::id()));
         let (c, _rx) = ctx(&d);
-        let ck = format!("gdsync={}", c.token);
-        let hdr = [("cookie", ck.as_str()), ("x-gdsync", "1")];
+        let ck = format!("culumbus={}", c.token);
+        let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
         let (r, _) = handle(&c, &req("GET", "/api/status", &hdr));
         let v: Value = serde_json::from_slice(&r.body).unwrap();
         assert_eq!((r.status, v["ok"].as_bool()), (200, Some(true)));
@@ -1382,12 +1382,12 @@ mod tests {
             .unwrap();
         }
         config::put_raw(&conn, "drive_root", "R").unwrap();
-        config::add_link(&conn, "A", "/tmp/gdsync-fixture/A").unwrap();
+        config::add_link(&conn, "A", "/tmp/culumbus-fixture/A").unwrap();
     }
 
     fn call(c: &Ctx, method: &str, path: &str, body: &str) -> (u16, Value) {
-        let ck = format!("gdsync={}", c.token);
-        let mut r = req(method, path, &[("cookie", &ck), ("x-gdsync", "1")]);
+        let ck = format!("culumbus={}", c.token);
+        let mut r = req(method, path, &[("cookie", &ck), ("x-culumbus", "1")]);
         r.body = body.as_bytes().to_vec();
         let (resp, _) = handle(c, &r);
         (resp.status, serde_json::from_slice(&resp.body).unwrap_or(Value::Null))
@@ -1395,7 +1395,7 @@ mod tests {
 
     #[test]
     fn tree_and_link_api() {
-        let d = std::env::temp_dir().join(format!("gdsync-web4-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-web4-{}", std::process::id()));
         let (c, rx) = ctx(&d);
         // пока список Drive не загружен: понятная ошибка
         assert_eq!(call(&c, "GET", "/api/tree", "").0, 503);
@@ -1410,12 +1410,12 @@ mod tests {
         assert_eq!(kids.iter().map(|k| k["name"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "c folder"], "только папки, по имени");
         let a = &kids[0];
         assert_eq!((a["state"].as_str(), a["link_root"].as_bool(), a["files"].as_i64(), a["size"].as_i64()), (Some("synced"), Some(true), Some(2), Some(150)));
-        assert_eq!(a["local"], "/tmp/gdsync-fixture/A");
+        assert_eq!(a["local"], "/tmp/culumbus-fixture/A");
         assert_eq!((kids[1]["state"].as_str(), kids[1]["size"].as_i64()), (Some("none"), Some(7)));
         // подпапка внутри связи наследует состояние, локальный путь строится от связи
         let (_, v) = call(&c, "GET", "/api/tree?path=A", "");
         let b = &v["children"][0];
-        assert_eq!((b["name"].as_str(), b["state"].as_str(), b["local"].as_str()), (Some("B"), Some("synced"), Some("/tmp/gdsync-fixture/A/B")));
+        assert_eq!((b["name"].as_str(), b["state"].as_str(), b["local"].as_str()), (Some("B"), Some("synced"), Some("/tmp/culumbus-fixture/A/B")));
         assert_eq!(call(&c, "GET", "/api/tree?path=nope", "").0, 404);
         assert_eq!(v["children"][0]["has_files"], true, "в папке B есть файл");
         // файлы папки: по `files=1`; файл внутри связи исключается и возвращается
@@ -1499,7 +1499,7 @@ mod tests {
         assert!(own.is_dir(), "локальная папка создана");
         assert_eq!(call(&c, "POST", "/api/links", &body).0, 400, "повтор: пересечение");
         assert_eq!(call(&c, "POST", "/api/links", r#"{"drive_path":"nope","local_dir":"/tmp/x"}"#).0, 400);
-        assert_eq!(call(&c, "POST", "/api/links", r#"{"drive_path":"A/B","local_dir":"/tmp/gdsync-x/B"}"#).0, 400, "внутри связи A");
+        assert_eq!(call(&c, "POST", "/api/links", r#"{"drive_path":"A/B","local_dir":"/tmp/culumbus-x/B"}"#).0, 400, "внутри связи A");
         // убрать связь
         let (st, v) = call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#);
         assert_eq!((st, v["removed"].as_str()), (200, Some("c folder")));
@@ -1509,7 +1509,7 @@ mod tests {
 
     #[test]
     fn journal_clear_live_and_fs_api() {
-        let d = std::env::temp_dir().join(format!("gdsync-web6-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-web6-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let (c, _rx) = ctx(&d);
         let mut conn = state::open_db(&c.db.to_string_lossy()).unwrap();
@@ -1536,7 +1536,7 @@ mod tests {
         assert_eq!(call(&c, "POST", "/api/conflicts/clear", "").1["removed"], 0, "копий нет");
 
         // конфликты, ждущие решения
-        config::add_link(&conn, "A", "/tmp/gdsync-web6-link/A").unwrap();
+        config::add_link(&conn, "A", "/tmp/culumbus-web6-link/A").unwrap();
         let lid = config::links(&conn).unwrap()[0].id;
         crate::pending::upsert(&conn, lid, "dir/f.txt", "LocalEditCloudEdit", 100, None, None).unwrap();
         let (_, v) = call(&c, "GET", "/api/conflicts", "");
@@ -1602,7 +1602,7 @@ mod tests {
 
     #[test]
     fn ignore_and_conflict_api() {
-        let d = std::env::temp_dir().join(format!("gdsync-web5-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-web5-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let (c, _rx) = ctx(&d);
         let (st, v) = call(&c, "GET", "/api/ignore", "");
@@ -1647,7 +1647,7 @@ mod tests {
 
     #[test]
     fn google_keys_and_login_api() {
-        let d = std::env::temp_dir().join(format!("gdsync-web6-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-web6-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let (c, _rx) = ctx(&d);
         let (_, v) = call(&c, "GET", "/api/google", "");
@@ -1702,7 +1702,7 @@ mod tests {
         assert!(parse_redirect("http://127.0.0.1:8484/").unwrap_err().contains("no `code`"));
         assert!(parse_redirect("garbage").is_err());
         // callback без cookie: проверяет state; чужой state приводит на экран с ошибкой, не к входу
-        let d = std::env::temp_dir().join(format!("gdsync-web7-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-web7-{}", std::process::id()));
         let (c, _rx) = ctx(&d);
         let (r, _) = handle(&c, &req("GET", "/?code=abc&state=nope", &[]));
         assert_eq!(r.status, 302);
@@ -1716,7 +1716,7 @@ mod tests {
 
     #[test]
     fn real_socket_roundtrip() {
-        let d = std::env::temp_dir().join(format!("gdsync-web3-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-web3-{}", std::process::id()));
         let (c, _rx) = ctx(&d);
         let addr = start(c.clone(), "127.0.0.1".parse().unwrap(), 0).unwrap();
         let ask = |path: &str, extra: &str| -> String {
@@ -1730,7 +1730,7 @@ mod tests {
         assert!(ask("/api/status", "").starts_with("HTTP/1.1 401"));
         let ok = ask("/api/status", &format!("Authorization: Bearer {}\r\n", c.token));
         assert!(ok.starts_with("HTTP/1.1 200") && ok.contains("\"ok\":true"), "{ok}");
-        let page = ask("/", &format!("Cookie: gdsync={}\r\n", c.token));
+        let page = ask("/", &format!("Cookie: culumbus={}\r\n", c.token));
         assert!(page.contains("Content-Security-Policy") && page.contains("X-Frame-Options: DENY"));
         let _ = std::fs::remove_dir_all(&d);
     }

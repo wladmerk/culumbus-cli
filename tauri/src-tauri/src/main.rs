@@ -1,4 +1,4 @@
-//! Окно gdsync. Оболочка ничего не синхронизирует: она находит (или запускает) демон `gdsync`,
+//! Окно culumbus. Оболочка ничего не синхронизирует: она находит (или запускает) демон `culumbus`,
 //! берёт у него адрес веб-интерфейса с токеном и открывает его в окне.
 //! Демон лежит в комплекте рядом с программой; если он уже работает (служба systemd), используется он.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -25,7 +25,7 @@ struct Started(Mutex<Option<Child>>);
 const INIT_JS: &str = r#"
 (() => {
   // сначала через оболочку, при сбое через демон: ссылка не должна «молча» не открыться
-  const viaDaemon = (u) => fetch('/api/open-url', { method: 'POST', credentials: 'same-origin', headers: { 'X-GDSync': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ url: u }) }).catch(() => {});
+  const viaDaemon = (u) => fetch('/api/open-url', { method: 'POST', credentials: 'same-origin', headers: { 'X-Culumbus': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ url: u }) }).catch(() => {});
   const open = (u) => {
     u = String(u);
     try { window.__TAURI_INTERNALS__.invoke('open_external', { url: u }).catch(() => viaDaemon(u)); } catch (e) { viaDaemon(u); }
@@ -86,20 +86,20 @@ fn open_external(url: String) -> Result<(), String> {
     Err(last)
 }
 
-/// `gdsync` из комплекта (рядом с исполняемым файлом), иначе из PATH.
+/// `culumbus` из комплекта (рядом с исполняемым файлом), иначе из PATH.
 fn bundled_bin() -> Option<PathBuf> {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("gdsync"))).filter(|p| p.is_file())
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("culumbus"))).filter(|p| p.is_file())
 }
 
-/// В AppImage комплектный `gdsync` лежит во временном монтировании, которое исчезает при выходе. Службы systemd (демон,
-/// значок) запоминают путь запущенного `gdsync`, поэтому кладём постоянную копию в `~/.local/share/gdsync/bin/gdsync`
+/// В AppImage комплектный `culumbus` лежит во временном монтировании, которое исчезает при выходе. Службы systemd (демон,
+/// значок) запоминают путь запущенного `culumbus`, поэтому кладём постоянную копию в `~/.local/share/culumbus/bin/culumbus`
 /// и запускаем демон оттуда. Копия обновляется, только если отличается (временный файл и rename: работающий файл не ломается).
 fn stable_bin() -> Option<PathBuf> {
     static CACHE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     CACHE
         .get_or_init(|| {
             let src = bundled_bin()?;
-            let dst = PathBuf::from(std::env::var("HOME").ok()?).join(".local/share/gdsync/bin/gdsync");
+            let dst = PathBuf::from(std::env::var("HOME").ok()?).join(".local/share/culumbus/bin/culumbus");
             let same = std::fs::metadata(&src).ok()?.len() == std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0)
                 && std::fs::read(&src).ok()? == std::fs::read(&dst).unwrap_or_default();
             if !same {
@@ -117,26 +117,26 @@ fn stable_bin() -> Option<PathBuf> {
         .clone()
 }
 
-fn gdsync_bin() -> PathBuf {
+fn culumbus_bin() -> PathBuf {
     if std::env::var_os("APPIMAGE").is_some() {
         if let Some(b) = stable_bin() {
             return b;
         }
     }
-    bundled_bin().unwrap_or_else(|| PathBuf::from("gdsync"))
+    bundled_bin().unwrap_or_else(|| PathBuf::from("culumbus"))
 }
 
 fn reachable(addr: &SocketAddr) -> bool {
     TcpStream::connect_timeout(addr, Duration::from_millis(400)).is_ok()
 }
 
-/// Адрес интерфейса с токеном: `gdsync ui --print`.
+/// Адрес интерфейса с токеном: `culumbus ui --print`.
 fn ui_url(bin: &PathBuf) -> Result<String, String> {
-    let out = Command::new(bin).args(["ui", "--print"]).output().map_err(|e| format!("не удалось запустить gdsync ({}): {e}", bin.display()))?;
+    let out = Command::new(bin).args(["ui", "--print"]).output().map_err(|e| format!("не удалось запустить culumbus ({}): {e}", bin.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
     match text.lines().find(|l| l.starts_with("http://")) {
         Some(u) => Ok(u.trim().to_string()),
-        None => Err(format!("gdsync не выдал адрес интерфейса: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        None => Err(format!("culumbus не выдал адрес интерфейса: {}", String::from_utf8_lossy(&out.stderr).trim())),
     }
 }
 
@@ -150,14 +150,14 @@ fn systemctl(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
 
 /// Находит или поднимает демон, возвращает адрес для окна.
 fn connect(started: &Started) -> Result<(String, SocketAddr), String> {
-    let bin = gdsync_bin();
+    let bin = culumbus_bin();
     let url = ui_url(&bin)?;
     let host = url.trim_start_matches("http://").split('/').next().unwrap_or("").to_string();
     let addr = host.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or("неверный адрес интерфейса")?;
     if !reachable(&addr) {
-        if unit_exists("gdsync.service") {
+        if unit_exists("culumbus.service") {
             // служба переживёт закрытие окна: синхронизация в фоне продолжается
-            let _ = systemctl(&["start", "gdsync.service"]);
+            let _ = systemctl(&["start", "culumbus.service"]);
         } else {
             let child = Command::new(&bin).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("не удалось запустить демон: {e}"))?;
             *started.0.lock().unwrap() = Some(child);
@@ -165,28 +165,28 @@ fn connect(started: &Started) -> Result<(String, SocketAddr), String> {
         let t = Instant::now();
         while !reachable(&addr) {
             if t.elapsed() > Duration::from_secs(20) {
-                return Err("демон не ответил за 20 секунд. Попробуйте запустить в терминале: gdsync daemon".into());
+                return Err("демон не ответил за 20 секунд. Попробуйте запустить в терминале: culumbus daemon".into());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
     }
-    // значок в трее: после «Выйти из gdsync» его служба остановлена, поднимаем её снова
-    if tray_on() && unit_exists("gdsync-tray.service") {
-        let _ = systemctl(&["start", "gdsync-tray.service"]);
+    // значок в трее: после «Выйти из culumbus» его служба остановлена, поднимаем её снова
+    if tray_on() && unit_exists("culumbus-tray.service") {
+        let _ = systemctl(&["start", "culumbus-tray.service"]);
     }
     Ok((url, addr))
 }
 
 /// Крестик прячет окно, только если значок в трее включён: иначе скрытое окно нельзя было бы вернуть.
 fn tray_on() -> bool {
-    Command::new(gdsync_bin()).args(["config", "get", "tray"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "on").unwrap_or(false)
+    Command::new(culumbus_bin()).args(["config", "get", "tray"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "on").unwrap_or(false)
 }
 
 /// AppImage сам в меню не встраивается: без `.desktop` и иконки оболочка не знает значка окна. Добавляем их при запуске.
 fn integrate_desktop(exe: &PathBuf) {
     let Ok(home) = std::env::var("HOME") else { return };
     let home = PathBuf::from(home);
-    let id = "io.github.wladmerk.gdsync";
+    let id = "io.github.wladmerk.culumbus";
     let icon = home.join(".local/share/icons/hicolor/256x256/apps").join(format!("{id}.png"));
     let entry = home.join(".local/share/applications").join(format!("{id}.desktop"));
     let write = |p: &PathBuf, data: &[u8]| {
@@ -209,7 +209,7 @@ fn integrate_desktop(exe: &PathBuf) {
     }
     write(&icon, include_bytes!("../icons/128x128@2x.png"));
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=gdsync\nComment=Синхронизация Google Drive\nExec=\"{}\"\nIcon={id}\nCategories=Network;FileTransfer;\nStartupWMClass=gdsync-app\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName=Culumbus\nComment=Синхронизация Google Drive\nExec=\"{}\"\nIcon={id}\nCategories=Network;FileTransfer;\nStartupWMClass=culumbus-app\nTerminal=false\n",
         exe.display()
     );
     write(&entry, text.as_bytes());
@@ -221,7 +221,7 @@ fn integrate_desktop(exe: &PathBuf) {
 /// Записывает путь к этому приложению: значок в трее открывает окно через него.
 fn remember_self() {
     let me = std::env::var("APPIMAGE").ok().map(PathBuf::from).or_else(|| std::env::current_exe().ok());
-    let dir = std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config/gdsync"));
+    let dir = std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config/culumbus"));
     if let (Some(me), Some(dir)) = (me, dir) {
         if std::env::var("APPIMAGE").is_ok() {
             integrate_desktop(&me);
@@ -265,7 +265,7 @@ fn main() {
                 HIDDEN.store(true, Ordering::SeqCst);
             }
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("gdsync")
+                .title("Culumbus")
                 .visible(!background)
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(900.0, 600.0)
@@ -289,7 +289,7 @@ fn main() {
                             }
                             Err(e) => fail(&format!("неверный адрес {url}: {e}")),
                         }
-                        // демон остановлен («Выйти из gdsync» в трее, `gdsync stop`): закрываем и приложение.
+                        // демон остановлен («Выйти из culumbus» в трее, `culumbus stop`): закрываем и приложение.
                         // 8 секунд без ответа подряд, чтобы не уйти из-за быстрого перезапуска службы
                         let mut silent = 0;
                         loop {
@@ -311,8 +311,8 @@ fn main() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             if let Some(mut child) = handle.state::<Started>().0.lock().unwrap().take() {
-                // вежливо: `gdsync stop` даёт демону закончить текущее действие; не вышел за 5 секунд, тогда kill
-                let _ = Command::new(gdsync_bin()).arg("stop").stdout(Stdio::null()).stderr(Stdio::null()).status();
+                // вежливо: `culumbus stop` даёт демону закончить текущее действие; не вышел за 5 секунд, тогда kill
+                let _ = Command::new(culumbus_bin()).arg("stop").stdout(Stdio::null()).stderr(Stdio::null()).status();
                 let t = Instant::now();
                 while child.try_wait().ok().flatten().is_none() && t.elapsed() < Duration::from_secs(5) {
                     std::thread::sleep(Duration::from_millis(100));

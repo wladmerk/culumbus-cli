@@ -12,6 +12,11 @@ pub struct Local {
 }
 
 /// Только файлы прямо в папке (без подпапок): для связи «файлы корня».
+/// Наши временные файлы (и оставшиеся от прежнего имени `.gdsync-tmp-`): не синхронизируются.
+pub fn is_tmp(name: &str) -> bool {
+    name.starts_with(".culumbus-tmp-") || name.starts_with(".gdsync-tmp-")
+}
+
 pub fn scan_flat(root: &Path) -> io::Result<(HashMap<String, Local>, usize)> {
     let mut out = HashMap::new();
     let mut skipped = 0;
@@ -23,7 +28,7 @@ pub fn scan_flat(root: &Path) -> io::Result<(HashMap<String, Local>, usize)> {
             continue;
         }
         let name = e.file_name().to_string_lossy().into_owned();
-        if !ft.is_file() || name.starts_with(".gdsync-tmp-") {
+        if !ft.is_file() || is_tmp(&name) {
             continue;
         }
         let m = e.metadata()?;
@@ -46,7 +51,7 @@ pub fn scan(root: &Path) -> io::Result<(HashMap<String, Local>, usize)> {
                 continue;
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with(".gdsync-tmp-") {
+            if is_tmp(&name) {
                 continue; // временный файл нашего же скачивания
             }
             let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
@@ -71,7 +76,7 @@ mod tests {
 
     #[test]
     fn walk() {
-        let d = std::env::temp_dir().join(format!("gdsync-scan-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-scan-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("a")).unwrap();
         fs::write(d.join("a/b.txt"), "hi").unwrap();
@@ -92,12 +97,12 @@ mod flat_tests {
 
     #[test]
     fn flat_scan_takes_only_files_of_the_folder() {
-        let d = std::env::temp_dir().join(format!("gdsync-flat-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-flat-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(d.join("sub")).unwrap();
         fs::write(d.join("a.txt"), "a").unwrap();
         fs::write(d.join("sub/b.txt"), "b").unwrap();
-        fs::write(d.join(".gdsync-tmp-x"), "t").unwrap();
+        fs::write(d.join(".culumbus-tmp-x"), "t").unwrap();
         let (m, _) = scan_flat(&d).unwrap();
         assert_eq!(m.keys().collect::<Vec<_>>(), vec!["a.txt"], "ни подпапок, ни их файлов, ни временных");
         assert_eq!(scan(&d).unwrap().0.len(), 3, "обычный скан видит и подпапки");

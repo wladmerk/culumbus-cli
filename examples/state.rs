@@ -1,9 +1,9 @@
 //! cargo run --example state -- baseline sync-test ~/GDriveTest 2>/dev/null
 //! cargo run --example state -- status   sync-test ~/GDriveTest 2>/dev/null
-//! baseline: записывает в ~/.config/gdsync/state.db всё, что есть и в облаке, и на диске, как «синхронизировано»
+//! baseline: записывает в ~/.config/culumbus/state.db всё, что есть и в облаке, и на диске, как «синхронизировано»
 //! (без сверки содержимого - запускать сразу после pull). status: печатает план, ничего не применяет.
 //! Ни Drive, ни локальные файлы не меняются.
-use gdsync::{auth, drive, scan, state, tree};
+use culumbus::{auth, drive, scan, state, tree};
 use std::{collections::{BTreeMap, HashMap}, path::Path};
 
 fn main() -> Result<(), String> {
@@ -12,7 +12,7 @@ fn main() -> Result<(), String> {
     let mode = a.next().ok_or(usage)?;
     let sub = a.next().ok_or(usage)?;
     let local_dir = a.next().ok_or(usage)?;
-    let dir = format!("{}/.config/gdsync", std::env::var("HOME").map_err(|e| e.to_string())?);
+    let dir = format!("{}/.config/culumbus", std::env::var("HOME").map_err(|e| e.to_string())?);
     let rd = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).map_err(|e| e.to_string());
     let c = auth::load_client(&rd("client.json")?)?;
     let t: serde_json::Value = serde_json::from_str(&rd("token.json")?).map_err(|e| e.to_string())?;

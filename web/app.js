@@ -1,5 +1,5 @@
 'use strict';
-/* gdsync: веб-интерфейс. Без сборки и зависимостей. Все данные от демона через /api/*.
+/* culumbus: веб-интерфейс. Без сборки и зависимостей. Все данные от демона через /api/*.
    Текст, пришедший от демона (имена файлов и т. п.), вставляется только как текст, никогда как HTML. */
 (() => {
 const app = document.getElementById('app');
@@ -173,7 +173,7 @@ class AuthError extends Error {}
 async function api(method, path, body) {
   let r;
   try {
-    r = await fetch(path, { method, credentials: 'same-origin', headers: { 'X-GDSync': '1', 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    r = await fetch(path, { method, credentials: 'same-origin', headers: { 'X-Culumbus': '1', 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   } catch (e) { throw new Error('нет связи с демоном'); }
   if (r.status === 401) throw new AuthError();
   const txt = await r.text();
@@ -185,9 +185,9 @@ async function api(method, path, body) {
 
 /* ---------- тема ---------- */
 const THEMES = [['light', 'Светлая', 'Светлая тема'], ['dark', 'Тёмная', 'Тёмная тема'], ['system', 'Авто', 'Как в системе']];
-function getTheme() { try { return localStorage.getItem('gdsync-theme') || 'system'; } catch { return 'system'; } }
+function getTheme() { try { return localStorage.getItem('culumbus-theme') || localStorage.getItem('gdsync-theme') || 'system'; } catch { return 'system'; } }
 function setTheme(t) {
-  try { localStorage.setItem('gdsync-theme', t); } catch { /* нет хранилища: тема только на сессию */ }
+  try { localStorage.setItem('culumbus-theme', t); } catch { /* нет хранилища: тема только на сессию */ }
   document.documentElement.dataset.theme = t;
   render(true);
 }
@@ -210,7 +210,7 @@ function shell(page, main, side) {
   const email = acc && acc.email && acc.email.includes('@') ? acc.email : '';
   const initials = email ? email.slice(0, 2).toUpperCase() : acc && acc.signed_in ? 'G' : '—';
   const nav = h('nav', { class: 'nav', 'aria-label': 'Разделы' },
-    h('div', { class: 'brand' }, h('div', { class: 'logo', text: 'g' }), h('div', null, h('div', { text: 'gdsync' }), st && st.version ? h('div', { class: 'ver', text: 'версия ' + st.version }) : null)),
+    h('div', { class: 'brand' }, h('div', { class: 'logo', text: 'C' }), h('div', null, h('div', { text: 'Culumbus' }), st && st.version ? h('div', { class: 'ver', text: 'версия ' + st.version }) : null)),
     h('div', { class: 'menu' }, NAV.map(([id, title, ic]) => h('a', { href: '#/' + id, 'aria-current': id === page || (page === 'connect' && id === 'settings') ? 'page' : null }, icon(ic), title))),
     h('div', { class: 'navfoot' },
       h('div', { class: 'account' },
@@ -870,7 +870,7 @@ function pageSettings() {
     h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Доступ к этому интерфейсу' }),
       h('div', { class: 'ok-t' }, h('span', { class: 'dot' }), `${ST.cfg['ui-listen'].value}:${ST.cfg['ui-port'].value}`),
       h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Интерфейс слушает только этот компьютер. Чтобы открыть его с других ваших устройств, опубликуйте его через Tailscale (tailscale serve) и добавьте имя в настройку ui-hosts. В интернет он не выставляется.' }),
-      h('div', { class: 'kv' }, h('span', { text: 'Токен доступа' }), h('span', { class: 'mono', text: '~/.config/gdsync/ui-token' }))),
+      h('div', { class: 'kv' }, h('span', { text: 'Токен доступа' }), h('span', { class: 'mono', text: '~/.config/culumbus/ui-token' }))),
     h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Что-то не работает?' }),
       h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Соберём отчёт без паролей, почты и имён файлов. Вы прочитаете его и сами решите, отправлять ли на GitHub.' }),
       h('button', { class: 'btn', type: 'button', id: 'report-btn', onclick: reportDialog, text: 'Сообщить о проблеме' })),
@@ -987,10 +987,10 @@ function render(force) {
     app.replaceChildren(h('div', { class: 'wrap' }, h('div', { class: 'card', style: 'max-width:34rem;margin:4rem auto' },
       h('h1', { style: 'font-size:26px', text: 'Нужен доступ' }),
       h('div', { text: 'Откройте интерфейс по ссылке с токеном: выполните на этом компьютере' }),
-      h('pre', { style: 'background:var(--chip);padding:12px;border-radius:12px;margin:0', text: 'gdsync ui' }))));
+      h('pre', { style: 'background:var(--chip);padding:12px;border-radius:12px;margin:0', text: 'culumbus ui' }))));
     return;
   }
-  if (!S.st) { app.replaceChildren(h('div', { class: 'wrap' }, h('div', { class: 'empty', text: S.offline ? 'Нет связи с демоном. Запущен ли он? (gdsync status)' : 'Загрузка…' }))); return; }
+  if (!S.st) { app.replaceChildren(h('div', { class: 'wrap' }, h('div', { class: 'empty', text: S.offline ? 'Нет связи с демоном. Запущен ли он? (culumbus status)' : 'Загрузка…' }))); return; }
   if (SELF.has(page) && S.drawn === page && !force) return; // эти экраны перерисовывают себя сами: ввод не должен теряться
   const key = page + '|' + getTheme() + '|' + JSON.stringify({ ...S.st, uptime_s: 0, next_poll_in_s: 0 }) + JSON.stringify(S.log.slice(0, 8)) + S.offline;
   if (!force && key === S.lastKey) { tickCountdown(); return; }

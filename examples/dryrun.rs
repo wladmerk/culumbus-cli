@@ -1,7 +1,7 @@
 //! cargo run --example dryrun -- sync-test ~/GDriveTest 2>/dev/null
 //! Сухой прогон первого прохода (без базы): облако поддерева против локальной папки.
 //! Ничего не пишет и не скачивает. Печатает только счётчики действий и байты.
-use gdsync::{
+use culumbus::{
     auth, drive,
     engine::{decide, Action, Side},
     scan, tree,
@@ -16,7 +16,7 @@ fn main() -> Result<(), String> {
     let usage = "usage: dryrun <drive subpath> <local dir>";
     let sub = a.next().ok_or(usage)?;
     let local_dir = a.next().ok_or(usage)?;
-    let dir = format!("{}/.config/gdsync", std::env::var("HOME").map_err(|e| e.to_string())?);
+    let dir = format!("{}/.config/culumbus", std::env::var("HOME").map_err(|e| e.to_string())?);
     let rd = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).map_err(|e| e.to_string());
     let c = auth::load_client(&rd("client.json")?)?;
     let t: serde_json::Value = serde_json::from_str(&rd("token.json")?).map_err(|e| e.to_string())?;

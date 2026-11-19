@@ -40,7 +40,7 @@ fn put(dest: &Path, id: &str, mtime_ms: i64, expect_md5: Option<&str>, overwrite
     }
     let dir = dest.parent().ok_or("no parent dir")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!(".gdsync-tmp-{id}"));
+    let tmp = dir.join(format!(".culumbus-tmp-{id}"));
     let r: Result<u64, String> = (|| {
         let f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
         let mut w = HashW { w: f, h: Md5::new() };
@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn store_rules() {
-        let d = std::env::temp_dir().join(format!("gdsync-apply-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-apply-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         let abc = |w: &mut HashW<fs::File>| w.write_all(b"abc").map(|_| 3u64).map_err(|e| e.to_string());
         let p = d.join("x/f.txt");

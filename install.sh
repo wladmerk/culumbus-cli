@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Установщик gdsync: собирает программу из этого каталога, ставит её и службу systemd (пользовательскую).
+# Установщик culumbus: собирает программу из этого каталога, ставит её и службу systemd (пользовательскую).
 # Запуск:  ./install.sh            (с вопросами)
 #          ./install.sh --yes      (без вопросов, ответы по умолчанию и из флагов)
-#          ./install.sh --update   (пересобрать и перезапустить, ничего не спрашивая; так работает `gdsync self-update`)
+#          ./install.sh --update   (пересобрать и перезапустить, ничего не спрашивая; так работает `culumbus self-update`)
 #          ./install.sh --uninstall [--purge]
 # Ничего не требует от root и не трогает синхронизируемые папки.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${HOME}/.local"
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/gdsync"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/culumbus"
 YES=0 UPDATE=0 UNINSTALL=0 PURGE=0 NO_SERVICE=0 RUST=0 FORCE_BUILD=0
 CLIENT_FILE="" ROOT="" CONFLICT="" MODE="" UIHOST="" TRAY=""
 
@@ -19,7 +19,7 @@ die()  { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'E'
-Установщик gdsync
+Установщик culumbus
 
   ./install.sh [параметры]
 
@@ -30,13 +30,13 @@ usage() {
   --mode pc|server    куда ставим: pc (компьютер с рабочим столом) или server (домашний сервер, работает без входа в систему)
   --tray on|off       значок в системном трее (по умолчанию спрашивается на pc с рабочим столом)
   --ui-host ИМЯ       имя, под которым интерфейс открывают по сети (например host.tailnet.ts.net для 'tailscale serve')
-  --prefix КАТАЛОГ    куда ставить программу: КАТАЛОГ/bin/gdsync (по умолчанию ~/.local)
+  --prefix КАТАЛОГ    куда ставить программу: КАТАЛОГ/bin/culumbus (по умолчанию ~/.local)
   --no-service        не создавать службу systemd
   --build             не скачивать готовую программу, а собрать из исходников (нужны Rust и компилятор C)
   --install-rust      если нет Rust, поставить его через rustup (скачивает скрипт с rustup.rs)
   --update            пересобрать и перезапустить службу, ничего не спрашивая
   --uninstall         убрать службу и программу (настройки и вход остаются)
-  --purge             вместе с --uninstall: удалить ещё и ~/.config/gdsync (вход, ключи, база)
+  --purge             вместе с --uninstall: удалить ещё и ~/.config/culumbus (вход, ключи, база)
   -h, --help          эта справка
 E
 }
@@ -63,7 +63,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-BIN="$PREFIX/bin/gdsync"
+BIN="$PREFIX/bin/culumbus"
 
 ask() { # ask "Вопрос" "по умолчанию" -> ответ в $REPLY
   local q="$1" def="${2:-}"
@@ -78,18 +78,18 @@ yesno() { # yesno "Вопрос" y|n
 
 if [ "$UNINSTALL" = 1 ]; then
   step "Удаление"
-  TRAYUNIT="$HOME/.config/systemd/user/gdsync-tray.service"
+  TRAYUNIT="$HOME/.config/systemd/user/culumbus-tray.service"
   if [ -f "$TRAYUNIT" ]; then
-    systemctl --user disable --now gdsync-tray.service 2>/dev/null || true
+    systemctl --user disable --now culumbus-tray.service 2>/dev/null || true
     rm -f "$TRAYUNIT"
   fi
-  UNIT="$HOME/.config/systemd/user/gdsync.service"
+  UNIT="$HOME/.config/systemd/user/culumbus.service"
   if [ -f "$UNIT" ]; then
-    systemctl --user disable --now gdsync.service 2>/dev/null || true
+    systemctl --user disable --now culumbus.service 2>/dev/null || true
     rm -f "$UNIT"
     systemctl --user daemon-reload 2>/dev/null || true
   fi
-  rm -f "$BIN"
+  rm -f "$BIN" "$PREFIX/bin/gdsync"
   say "Программа и служба удалены. Синхронизируемые папки не тронуты."
   if [ "$PURGE" = 1 ]; then
     if [ "$YES" = 1 ] || yesno "Удалить $CONF (вход в Google, ключи, список связей)?" n; then rm -rf "$CONF"; say "Настройки удалены."; fi
@@ -100,7 +100,7 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 [ "$(uname -s)" = Linux ] || die "установщик рассчитан на Linux"
-command -v systemctl >/dev/null || { [ "$NO_SERVICE" = 1 ] || die "нужен systemd (или запустите с --no-service и стартуйте 'gdsync daemon' сами)"; }
+command -v systemctl >/dev/null || { [ "$NO_SERVICE" = 1 ] || die "нужен systemd (или запустите с --no-service и стартуйте 'culumbus daemon' сами)"; }
 [ -f "$SRC/Cargo.toml" ] || die "рядом с install.sh нет Cargo.toml: запускайте его из клона репозитория"
 if [ -n "$TRAY" ]; then case "$TRAY" in on|off) ;; *) die "--tray: on или off" ;; esac; fi
 if [ -n "$MODE" ]; then case "$MODE" in pc|server) ;; *) die "--mode: pc или server" ;; esac; fi
@@ -116,7 +116,7 @@ case "$(uname -m)" in
   aarch64|arm64) ARCH=aarch64 ;;
   *) ARCH="" ;;
 esac
-ASSET="gdsync-v$VERSION-$ARCH-linux.tar.gz"
+ASSET="culumbus-v$VERSION-$ARCH-linux.tar.gz"
 NEWBIN=""
 
 download() {
@@ -132,7 +132,7 @@ download() {
   fi
   (cd "$tmp" && sha256sum -c "$ASSET.sha256" >/dev/null 2>&1) || { say "Контрольная сумма не совпала, выпуск не используется."; rm -rf "$tmp"; return 1; }
   tar xzf "$tmp/$ASSET" -C "$tmp"
-  NEWBIN="$tmp/${ASSET%.tar.gz}/gdsync"
+  NEWBIN="$tmp/${ASSET%.tar.gz}/culumbus"
   [ -x "$NEWBIN" ] || return 1
 }
 
@@ -153,7 +153,7 @@ build() {
   say "cargo: $(cargo --version)"
   step "Сборка (первый раз несколько минут)"
   (cd "$SRC" && cargo build --release)
-  NEWBIN="$SRC/target/release/gdsync"
+  NEWBIN="$SRC/target/release/culumbus"
 }
 
 if [ "$FORCE_BUILD" = 1 ]; then
@@ -172,13 +172,18 @@ fi
 step "Установка программы"
 mkdir -p "$PREFIX/bin"
 install -m 755 "$NEWBIN" "$BIN"
+# Прежнее имя gdsync: новая программа при первом запуске сама переносит настройки, вход и службы (см. src/legacy.rs).
+"$BIN" status >/dev/null 2>&1 || true
+if [ -e "$PREFIX/bin/gdsync" ] || [ -L "$PREFIX/bin/gdsync" ]; then
+  ln -sf culumbus "$PREFIX/bin/gdsync"   # старая команда продолжает работать
+fi
 mkdir -p "$CONF"
 printf '%s\n' "$SRC" > "$CONF/source-dir"
 say "Поставлено: $BIN"
 case ":$PATH:" in *":$PREFIX/bin:"*) ;; *) say "Внимание: $PREFIX/bin нет в PATH. Добавьте в ~/.bashrc или ~/.zshrc:  export PATH=\"$PREFIX/bin:\$PATH\"" ;; esac
 
 if [ "$UPDATE" = 1 ]; then
-  if [ "$NO_SERVICE" = 0 ] && systemctl --user is-enabled gdsync.service >/dev/null 2>&1; then
+  if [ "$NO_SERVICE" = 0 ] && systemctl --user is-enabled culumbus.service >/dev/null 2>&1; then
     step "Перезапуск службы"
     "$BIN" service install
   fi
@@ -208,7 +213,7 @@ if [ -z "$ROOT" ]; then ask "Папка для синхронизируемых 
 
 if [ -z "$CONFLICT" ]; then
   say "При конфликте (файл изменён и здесь, и в облаке) побеждает: cloud (облако) или local (этот компьютер)."
-  say "Проигравшая копия всегда сохраняется в ~/.local/share/gdsync/conflicts/."
+  say "Проигравшая копия всегда сохраняется в ~/.local/share/culumbus/conflicts/."
   ask "Кто побеждает (cloud/local)" "cloud"; CONFLICT="$REPLY"
   case "$CONFLICT" in cloud|local) ;; *) say "Не понял ответ, ставлю cloud."; CONFLICT=cloud ;; esac
 fi
@@ -243,10 +248,10 @@ step "Готово"
 "$BIN" --version
 if [ "$NO_SERVICE" = 0 ]; then
   sleep 2
-  say "Веб-интерфейс:  $("$BIN" ui --print 2>/dev/null || echo 'gdsync ui')"
-  say "(Ссылка с токеном для входа; потом достаточно команды 'gdsync ui'.)"
+  say "Веб-интерфейс:  $("$BIN" ui --print 2>/dev/null || echo 'culumbus ui')"
+  say "(Ссылка с токеном для входа; потом достаточно команды 'culumbus ui'.)"
 fi
 say ""
-say "Дальше: войдите в Google (в веб-интерфейсе, экран «Подключение Google», или командой 'gdsync login'),"
-say "затем выберите папки (экран «Папки» или 'gdsync add ...')."
-say "Обновление: 'gdsync self-update'. Удаление: './install.sh --uninstall'."
+say "Дальше: войдите в Google (в веб-интерфейсе, экран «Подключение Google», или командой 'culumbus login'),"
+say "затем выберите папки (экран «Папки» или 'culumbus add ...')."
+say "Обновление: 'culumbus self-update'. Удаление: './install.sh --uninstall'."

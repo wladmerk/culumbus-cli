@@ -1,10 +1,10 @@
 //! cargo run --example inspect -- GoogleFileDoc 2>/dev/null
 //! Для элемента с таким именем в state.db: версия/время/размер в базе и сейчас в облаке (3 чтения с паузой 5 с).
-use gdsync::{auth, push};
+use culumbus::{auth, push};
 
 fn main() -> Result<(), String> {
     let name = std::env::args().nth(1).ok_or("usage: inspect <cl_items.name>")?;
-    let dir = format!("{}/.config/gdsync", std::env::var("HOME").map_err(|e| e.to_string())?);
+    let dir = format!("{}/.config/culumbus", std::env::var("HOME").map_err(|e| e.to_string())?);
     let rd = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).map_err(|e| e.to_string());
     let c = auth::load_client(&rd("client.json")?)?;
     let t: serde_json::Value = serde_json::from_str(&rd("token.json")?).map_err(|e| e.to_string())?;

@@ -1,7 +1,7 @@
 //! Слежение за локальными папками связей (inotify через крейт `notify`).
 //! Событие только будит демон; что именно изменилось, решает обычный проход (скан диска и план):
 //! событиям как источнику правды не доверяем (очередь может переполниться, события теряются).
-//! Игнорируем открытия и чтения (их порождают наши же проходы) и наши временные файлы `.gdsync-tmp-*`.
+//! Игнорируем открытия и чтения (их порождают наши же проходы) и наши временные файлы `.culumbus-tmp-*`.
 use notify::{
     event::{AccessKind, AccessMode},
     Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
@@ -14,7 +14,7 @@ use std::{
 };
 
 fn is_ours(p: &Path) -> bool {
-    p.file_name().and_then(|n| n.to_str()).map_or(false, |n| n.starts_with(".gdsync-tmp-"))
+    p.file_name().and_then(|n| n.to_str()).map_or(false, |n| crate::scan::is_tmp(n))
 }
 
 /// После этого события нужен проход. `ignored`: путь под игнор-правилами (событие про него не будит демон).
@@ -147,9 +147,9 @@ mod tests {
         assert!(!relevant(&ev(EventKind::Access(AccessKind::Open(AccessMode::Any)), "/a/b.txt")));
         assert!(!relevant(&ev(EventKind::Access(AccessKind::Close(AccessMode::Read)), "/a/b.txt")));
         // временный файл нашего скачивания; но переименование его в настоящее имя важно
-        assert!(!relevant(&ev(EventKind::Create(CreateKind::File), "/a/.gdsync-tmp-abc")));
+        assert!(!relevant(&ev(EventKind::Create(CreateKind::File), "/a/.culumbus-tmp-abc")));
         let rename = Event::new(EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Both)))
-            .add_path("/a/.gdsync-tmp-abc".into())
+            .add_path("/a/.culumbus-tmp-abc".into())
             .add_path("/a/b.txt".into());
         assert!(relevant(&rename));
         assert!(relevant(&Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)));
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn real_inotify() {
-        let d = std::env::temp_dir().join(format!("gdsync-watch-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("sub")).unwrap();
         let (tx, rx) = mpsc::channel();
@@ -186,7 +186,7 @@ mod tests {
         assert!(wait(&rx, 3000), "создание файла в подпапке");
         while wait(&rx, 200) {}
         // наш временный файл не будит
-        std::fs::write(d.join(".gdsync-tmp-1"), "x").unwrap();
+        std::fs::write(d.join(".culumbus-tmp-1"), "x").unwrap();
         assert!(!wait(&rx, 500), "временный файл не должен будить");
         // удаление и новая подпапка с файлом (watch на неё добавляется на лету)
         std::fs::remove_file(d.join("sub/a.txt")).unwrap();

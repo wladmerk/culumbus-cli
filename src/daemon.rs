@@ -204,7 +204,7 @@ fn run_cycle(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live, c: &
     match crate::crash::guarded(|| run_cycle_inner(conn, shared, live, c)) {
         Ok(r) => r,
         Err(msg) => {
-            log(&format!("the pass crashed: {msg} (see the web interface, `gdsync report`)"));
+            log(&format!("the pass crashed: {msg} (see the web interface, `culumbus report`)"));
             {
                 let mut st = lock(shared);
                 st.state = "error";
@@ -344,7 +344,7 @@ pub fn run() -> Result<(), String> {
     match config::get(&conn, "ui-port").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(8484) {
         0 => {}
         port => match start_ui(&conn, &shared, &live, &tx, port) {
-            Ok(a) => log(&format!("web interface: http://{a}/ (open it with `gdsync ui`)")),
+            Ok(a) => log(&format!("web interface: http://{a}/ (open it with `culumbus ui`)")),
             Err(e) => log(&format!("web interface is off: {e}")),
         },
     }
@@ -430,7 +430,7 @@ pub fn run() -> Result<(), String> {
             }
             Ok(Msg::Sync(c, reply)) => {
                 if live.is_paused() && !c.dry_run {
-                    let _ = reply.send(json!({"ok": false, "error": "synchronization is paused: run `gdsync resume`"}));
+                    let _ = reply.send(json!({"ok": false, "error": "synchronization is paused: run `culumbus resume`"}));
                 } else {
                     let (v, retry) = run_cycle(&mut conn, &shared, &live, &c);
                     if !c.dry_run {
@@ -502,11 +502,11 @@ mod tests {
 
     #[test]
     fn daemon_roundtrip() {
-        let d = std::env::temp_dir().join(format!("gdsync-daemon-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("culumbus-daemon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::env::set_var("GDSYNC_DIR", &d);
-        std::env::set_var("GDSYNC_SOCK", d.join("t.sock"));
+        std::env::set_var("CULUMBUS_DIR", &d);
+        std::env::set_var("CULUMBUS_SOCK", d.join("t.sock"));
         {
             // веб-интерфейс в этом тесте не нужен (и не должен занимать настоящий порт)
             let c = state::open_db(&config::db_path().unwrap().to_string_lossy()).unwrap();

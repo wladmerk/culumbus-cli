@@ -1,4 +1,4 @@
-/* gdsync: веб-интерфейс. Светлая и тёмная темы (data-theme: light | dark | system). */
+/* culumbus: веб-интерфейс. Светлая и тёмная темы (data-theme: light | dark | system). */
 :root {
   --bg: #EDEFFB; --app: #F4F5FC; --nav: #FAFAFF; --side: #FBFBFF; --card: #FFFFFF; --soft: #F3F4FF; --line: #E1E4F4;
   --text: #1E2355; --muted: #5A6088; --faint: #8A90B5;

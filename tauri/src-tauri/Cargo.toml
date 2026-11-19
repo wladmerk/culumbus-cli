@@ -1,7 +1,7 @@
 [package]
-name = "gdsync-app"
+name = "culumbus-app"
 version = "0.2.0"
-description = "Окно gdsync: оболочка Tauri вокруг веб-интерфейса демона"
+description = "Окно culumbus: оболочка Tauri вокруг веб-интерфейса демона"
 edition = "2021"
 
 # отдельный пакет: основной проект собирается без Tauri

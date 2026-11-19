@@ -456,6 +456,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "culumbus"
+version = "0.2.12"
+dependencies = [
+ "base64",
+ "clap",
+ "httparse",
+ "ignore",
+ "ksni",
+ "libc",
+ "md-5",
+ "notify",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "trash",
+ "ureq",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -664,25 +683,6 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "gdsync"
-version = "0.2.12"
-dependencies = [
- "base64",
- "clap",
- "httparse",
- "ignore",
- "ksni",
- "libc",
- "md-5",
- "notify",
- "rusqlite",
- "serde_json",
- "sha2",
- "trash",
- "ureq",
 ]
 
 [[package]]

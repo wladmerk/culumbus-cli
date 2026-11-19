@@ -1,12 +1,12 @@
 //! Живая проверка входа: cargo run --example login
-//! Читает ~/.config/gdsync/client.json, пишет ~/.config/gdsync/token.json (0600),
+//! Читает ~/.config/culumbus/client.json, пишет ~/.config/culumbus/token.json (0600),
 //! делает один запрос к Drive и печатает только число файлов на странице.
-use gdsync::auth;
+use culumbus::auth;
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
 
 fn main() -> Result<(), String> {
     let dir = format!(
-        "{}/.config/gdsync",
+        "{}/.config/culumbus",
         std::env::var("HOME").map_err(|e| e.to_string())?
     );
     let json = fs::read_to_string(format!("{dir}/client.json")).map_err(|e| e.to_string())?;

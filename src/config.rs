@@ -1,5 +1,5 @@
 //! Пути, настройки и связи. Настройки лежат в таблице `settings`, связи в `links`.
-//! Каталог настроек можно сменить переменной GDSYNC_DIR (тесты), данных: GDSYNC_DATA, сокета: GDSYNC_SOCK.
+//! Каталог настроек можно сменить переменной CULUMBUS_DIR (тесты), данных: CULUMBUS_DATA, сокета: CULUMBUS_SOCK.
 use crate::auth;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
@@ -13,32 +13,32 @@ fn home() -> Result<PathBuf, String> {
 }
 
 pub fn dir() -> Result<PathBuf, String> {
-    match std::env::var_os("GDSYNC_DIR") {
+    match std::env::var_os("CULUMBUS_DIR") {
         Some(d) => Ok(PathBuf::from(d)),
-        None => Ok(home()?.join(".config/gdsync")),
+        None => Ok(home()?.join(".config/culumbus")),
     }
 }
 
 /// Копии проигравшей стороны конфликтов.
-/// Путь к `gdsync`, который записывается в службы systemd. Из AppImage запущенный `gdsync` лежит во временном
+/// Путь к `culumbus`, который записывается в службы systemd. Из AppImage запущенный `culumbus` лежит во временном
 /// монтировании (`/tmp/.mount_…`), которое исчезает при выходе: служба тогда не стартует. Окно кладёт постоянную копию
-/// в `<data>/bin/gdsync`, её и берём.
+/// в `<data>/bin/culumbus`, её и берём.
 pub fn service_exe() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| e.to_string())?;
     if exe.to_string_lossy().contains("/.mount_") {
-        let stable = data_dir()?.join("bin/gdsync");
+        let stable = data_dir()?.join("bin/culumbus");
         if stable.is_file() {
             return Ok(stable);
         }
-        return Err("gdsync runs from a temporary AppImage mount and there is no permanent copy: start the gdsync window once".into());
+        return Err("culumbus runs from a temporary AppImage mount and there is no permanent copy: start the culumbus window once".into());
     }
     Ok(exe)
 }
 
 pub fn data_dir() -> Result<PathBuf, String> {
-    match std::env::var_os("GDSYNC_DATA") {
+    match std::env::var_os("CULUMBUS_DATA") {
         Some(d) => Ok(PathBuf::from(d)),
-        None => Ok(home()?.join(".local/share/gdsync")),
+        None => Ok(home()?.join(".local/share/culumbus")),
     }
 }
 
@@ -54,14 +54,14 @@ pub fn token_path() -> Result<PathBuf, String> {
     Ok(dir()?.join("token.json"))
 }
 
-/// Сокет демона: $XDG_RUNTIME_DIR/gdsync.sock, иначе в каталоге настроек.
+/// Сокет демона: $XDG_RUNTIME_DIR/culumbus.sock, иначе в каталоге настроек.
 pub fn socket_path() -> Result<PathBuf, String> {
-    if let Some(p) = std::env::var_os("GDSYNC_SOCK") {
+    if let Some(p) = std::env::var_os("CULUMBUS_SOCK") {
         return Ok(PathBuf::from(p));
     }
     match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(r) => Ok(PathBuf::from(r).join("gdsync.sock")),
-        None => Ok(dir()?.join("gdsync.sock")),
+        Some(r) => Ok(PathBuf::from(r).join("culumbus.sock")),
+        None => Ok(dir()?.join("culumbus.sock")),
     }
 }
 
@@ -75,10 +75,10 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     f.write_all(data).map_err(|e| e.to_string())
 }
 
-/// access token по сохранённому refresh token. Ошибка с "invalid_grant": нужен `gdsync login`.
+/// access token по сохранённому refresh token. Ошибка с "invalid_grant": нужен `culumbus login`.
 pub fn access_token() -> Result<String, String> {
     let rd = |p: PathBuf, what: &str| {
-        std::fs::read_to_string(&p).map_err(|e| format!("{what} ({}): {e}; run `gdsync login`", p.display()))
+        std::fs::read_to_string(&p).map_err(|e| format!("{what} ({}): {e}; run `culumbus login`", p.display()))
     };
     let c = auth::load_client(&rd(client_path()?, "client.json")?)?;
     let t: serde_json::Value = serde_json::from_str(&rd(token_path()?, "token.json")?).map_err(|e| e.to_string())?;
@@ -104,7 +104,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("poll-interval", "30", "seconds between daemon passes (5..3600)"),
     ("quiet-period", "30", "seconds a Google doc must be quiet in the cloud before we act on it (0..600)"),
     ("docs-format", "office", "Google docs on disk as: office | opendocument (changeable only while there are no links)"),
-    ("root", "", "local root folder for `gdsync add` without --to"),
+    ("root", "", "local root folder for `culumbus add` without --to"),
     ("ignore-defaults", "on", "built-in ignore list (lock files, temp files, ...): on | off"),
     ("ui-port", "8484", "port of the web interface: 0 (off) or 1024..65535; restart the daemon to apply"),
     ("ui-listen", "127.0.0.1", "address of the web interface (an IP address); keep 127.0.0.1 unless you know why not"),
@@ -300,7 +300,7 @@ pub fn remove_link_pick(conn: &Connection, folder: &str) -> Result<bool, String>
 pub fn check_pick_overlap(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<(), String> {
     for l in pick_links(conn)? {
         if l.drive_path == drive_path || under_path(&l.drive_path, drive_path) {
-            return Err(format!("`{drive_path}` covers the files-only link `{}`: remove that one first (`gdsync remove \"{}\"`)", l.drive_path, l.drive_path));
+            return Err(format!("`{drive_path}` covers the files-only link `{}`: remove that one first (`culumbus remove \"{}\"`)", l.drive_path, l.drive_path));
         }
         if l.local_dir == local_dir || under_path(&l.local_dir, local_dir) {
             return Err(format!("`{local_dir}` covers the local folder of the files-only link `{}`", l.drive_path));
@@ -387,7 +387,7 @@ pub fn locate(conn: &Connection, drive_path: &str) -> Result<(Link, String), Str
             return Ok((l, rel.to_string()));
         }
         if dp == l.drive_path {
-            return Err(format!("`{dp}` is the root of a link: use `gdsync remove` to stop syncing it"));
+            return Err(format!("`{dp}` is the root of a link: use `culumbus remove` to stop syncing it"));
         }
     }
     // файл прямо в корне Drive: он принадлежит связи «файлы корня», если она включена
@@ -396,7 +396,7 @@ pub fn locate(conn: &Connection, drive_path: &str) -> Result<(Link, String), Str
             return Ok((l, dp.trim_start_matches('/').to_string()));
         }
     }
-    Err(format!("`{dp}` is not inside any link (see `gdsync list`)"))
+    Err(format!("`{dp}` is not inside any link (see `culumbus list`)"))
 }
 
 /// Записать исключение. Ошибка, если оно уже есть. Забывать базу должен вызывающий (`state::forget_under`).
@@ -461,7 +461,7 @@ pub fn set_root_files(conn: &Connection, enable: bool) -> Result<(), String> {
         (true, None) => {
             let root = get(conn, "root")?;
             if root.is_empty() || !Path::new(&root).is_absolute() {
-                return Err("set the root folder first: `gdsync root set <dir>` (files of the Drive root are kept there)".into());
+                return Err("set the root folder first: `culumbus root set <dir>` (files of the Drive root are kept there)".into());
             }
             if links(conn)?.iter().any(|l| l.local_dir == root) {
                 return Err(format!("`{root}` is already the local folder of a link"));
@@ -648,20 +648,20 @@ mod tests {
     #[test]
     fn pick_links_are_files_only_and_coexist_with_sublinks() {
         let c = mem();
-        add_link(&c, "Arch/Sub", "/tmp/gdsync-pk/Arch/Sub").unwrap();
+        add_link(&c, "Arch/Sub", "/tmp/culumbus-pk/Arch/Sub").unwrap();
         // отметка файла в папке над связью: создаёт связь «отмеченные файлы», подпапочная связь остаётся
-        let l = add_pick(&c, "Arch", "/tmp/gdsync-pk/Arch", "a.pdf").unwrap();
+        let l = add_pick(&c, "Arch", "/tmp/culumbus-pk/Arch", "a.pdf").unwrap();
         assert!(l.pick);
         add_pick(&c, "Arch", "/ignored/второй вызов берёт готовую связь", "b.pdf").unwrap();
         assert_eq!(picks(&c, l.id).unwrap(), ["a.pdf", "b.pdf"]);
         assert_eq!(links(&c).unwrap().len(), 1, "обычные связи не видят связь с отметками");
         assert_eq!(pick_links(&c).unwrap().len(), 1);
         // файл внутри обычной связи отмечать нельзя: там файлы уже синхронизируются
-        assert!(add_pick(&c, "Arch/Sub", "/tmp/gdsync-pk/other", "x.txt").is_err());
+        assert!(add_pick(&c, "Arch/Sub", "/tmp/culumbus-pk/other", "x.txt").is_err());
         // обычная связь не может накрыть папку с отметками, ни по Drive, ни по диску
-        assert!(add_link(&c, "Arch", "/tmp/gdsync-pk/Arch2").is_err());
-        assert!(check_pick_overlap(&c, "Arch", "/tmp/gdsync-pk/Arch2").is_err());
-        assert!(check_pick_overlap(&c, "Arch/Deep", "/tmp/gdsync-pk/Arch/Deep").is_ok(), "подпапка не мешает");
+        assert!(add_link(&c, "Arch", "/tmp/culumbus-pk/Arch2").is_err());
+        assert!(check_pick_overlap(&c, "Arch", "/tmp/culumbus-pk/Arch2").is_err());
+        assert!(check_pick_overlap(&c, "Arch/Deep", "/tmp/culumbus-pk/Arch/Deep").is_ok(), "подпапка не мешает");
         // снятие отметок: последняя убирает связь
         assert!(!remove_pick(&c, &l, "a.pdf").unwrap());
         assert!(remove_pick(&c, &l, "b.pdf").unwrap(), "без отметок связи нет");
@@ -675,15 +675,15 @@ mod tests {
         c.execute_batch(crate::db::SCHEMA).unwrap();
         assert!(root_files_link(&c).unwrap().is_none());
         assert!(set_root_files(&c, true).is_err(), "без корневой папки нельзя");
-        put_raw(&c, "root", "/tmp/gdsync-rf-root").unwrap();
-        add_link(&c, "A", "/tmp/gdsync-rf-root/A").unwrap();
+        put_raw(&c, "root", "/tmp/culumbus-rf-root").unwrap();
+        add_link(&c, "A", "/tmp/culumbus-rf-root/A").unwrap();
         set_root_files(&c, true).unwrap();
         set_root_files(&c, true).unwrap(); // повторно: ничего
         let l = root_files_link(&c).unwrap().unwrap();
-        assert_eq!((l.drive_path.as_str(), l.local_dir.as_str()), (ROOT_FILES, "/tmp/gdsync-rf-root"));
+        assert_eq!((l.drive_path.as_str(), l.local_dir.as_str()), (ROOT_FILES, "/tmp/culumbus-rf-root"));
         assert_eq!(links(&c).unwrap().len(), 1, "папочные связи не видят связь файлов корня");
         // папочная связь рядом с корнем не конфликтует с ней
-        add_link(&c, "B", "/tmp/gdsync-rf-root/B").unwrap();
+        add_link(&c, "B", "/tmp/culumbus-rf-root/B").unwrap();
         // отдельный файл корня принадлежит связи файлов корня и исключается отдельно
         let (lk, rel) = locate(&c, "Server.docx").unwrap();
         assert_eq!((lk.drive_path.as_str(), rel.as_str()), ("/", "Server.docx"));

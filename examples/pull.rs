@@ -1,7 +1,7 @@
 //! cargo run --example pull -- sync-test ~/GDriveTest 2>/dev/null
 //! Скачивает поддерево Drive в локальную папку. Drive не меняет. Существующие файлы не трогает.
 //! Токен доступа живёт около часа: для больших деревьев не годится (демон будет обновлять).
-use gdsync::{apply, auth, drive, tree};
+use culumbus::{apply, auth, drive, tree};
 use std::path::Path;
 
 fn main() -> Result<(), String> {
@@ -9,7 +9,7 @@ fn main() -> Result<(), String> {
     let usage = "usage: pull <drive subpath> <local dir>";
     let sub = a.next().ok_or(usage)?;
     let local = a.next().ok_or(usage)?;
-    let dir = format!("{}/.config/gdsync", std::env::var("HOME").map_err(|e| e.to_string())?);
+    let dir = format!("{}/.config/culumbus", std::env::var("HOME").map_err(|e| e.to_string())?);
     let rd = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).map_err(|e| e.to_string());
     let c = auth::load_client(&rd("client.json")?)?;
     let t: serde_json::Value = serde_json::from_str(&rd("token.json")?).map_err(|e| e.to_string())?;

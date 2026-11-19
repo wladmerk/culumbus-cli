@@ -1,10 +1,10 @@
 //! Живая проверка чтения: cargo run --example probe
 //! Нужен token.json от примера login. Печатает только счётчики (прогресс в stderr), имена не выводит.
-use gdsync::{auth, drive};
+use culumbus::{auth, drive};
 
 fn main() -> Result<(), String> {
     let dir = format!(
-        "{}/.config/gdsync",
+        "{}/.config/culumbus",
         std::env::var("HOME").map_err(|e| e.to_string())?
     );
     let c = auth::load_client(

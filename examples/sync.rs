@@ -1,10 +1,10 @@
 //! cargo run --example sync -- [--apply] [--on-conflict ask|keep_local|keep_cloud|keep_both] [--loop SEC] sync-test ~/GDriveTest 2>/dev/null
-//! Без --apply печатает план. С --loop повторяет проход каждые SEC секунд; остановка: touch ~/.config/gdsync/stop
+//! Без --apply печатает план. С --loop повторяет проход каждые SEC секунд; остановка: touch ~/.config/culumbus/stop
 //! (Ctrl+C посреди --apply может оставить базу позади диска: новый файл уйдёт в Drive повторно).
 //! Нужна база от `state baseline`. Меняет Drive (выгрузка, корзина Drive) и локальную папку (корзина ОС).
-//! Копии проигравшей стороны: ~/.local/share/gdsync/conflicts/conflict-<unix>/{local,cloud}/...
+//! Копии проигравшей стороны: ~/.local/share/culumbus/conflicts/conflict-<unix>/{local,cloud}/...
 //! ponytail: один процесс на базу (блокировки нет); аккаунт id 1.
-use gdsync::{
+use culumbus::{
     apply, auth, cache,
     conflict::{self, Policy, Step},
     db, drive,
@@ -143,7 +143,7 @@ fn pass(o: &Opts) -> Result<(), String> {
     let (policy, apply_it) = (o.policy, o.apply_it);
     let (sub, local_dir): (&str, &str) = (&o.sub, &o.local_dir);
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-    let dir = format!("{home}/.config/gdsync");
+    let dir = format!("{home}/.config/culumbus");
     let rd = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).map_err(|e| e.to_string());
     let c = auth::load_client(&rd("client.json")?)?;
     let t: serde_json::Value = serde_json::from_str(&rd("token.json")?).map_err(|e| e.to_string())?;
@@ -151,7 +151,7 @@ fn pass(o: &Opts) -> Result<(), String> {
     let access = auth::refresh(&c, t["refresh_token"].as_str().ok_or("no refresh_token")?)?;
     let root = tree::root_id(&access)?;
     let mut conn = state::open_db(&format!("{dir}/state.db"))?;
-    let (items, how) = cache::refresh(&mut conn, &access, 1, std::env::var_os("GDSYNC_FULL").is_some())?;
+    let (items, how) = cache::refresh(&mut conn, &access, 1, std::env::var_os("CULUMBUS_FULL").is_some())?;
     eprintln!("drive listing: {how}, {} items", items.len());
     let tr = tree::build(&items, &root, "office");
     let pre = format!("{sub}/");
@@ -215,7 +215,7 @@ fn pass(o: &Opts) -> Result<(), String> {
     let mut skipped: Vec<String> = vec![];
     let mut jobs: Vec<(String, String, Vec<Step>)> = vec![];
     // документ в облаке, правленый совсем недавно, ещё досохраняется: действия над ним откладываем на следующий проход
-    let quiet_ms: i64 = std::env::var("GDSYNC_QUIET").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(30) * 1000;
+    let quiet_ms: i64 = std::env::var("CULUMBUS_QUIET").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(30) * 1000;
     let now_ms = now() as i64 * 1000;
     for (p, a) in &plan {
         let quiet = !matches!(a, Action::Nothing | Action::Upload)
@@ -261,7 +261,7 @@ fn pass(o: &Opts) -> Result<(), String> {
     }
 
     let stamp = now();
-    let cdir = PathBuf::from(&home).join(".local/share/gdsync/conflicts").join(format!("conflict-{stamp}"));
+    let cdir = PathBuf::from(&home).join(".local/share/culumbus/conflicts").join(format!("conflict-{stamp}"));
     let mut touched: Vec<String> = vec![];
     let mut gone: Vec<i64> = vec![];
     let mut sig: HashMap<String, scan::Local> = HashMap::new();
@@ -422,7 +422,7 @@ fn main() -> Result<(), String> {
     let o = Opts { sub, local_dir, policy, apply_it };
     let Some(secs) = every else { return pass(&o) };
 
-    let stop = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join(".config/gdsync/stop");
+    let stop = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join(".config/culumbus/stop");
     let _ = std::fs::remove_file(&stop);
     loop {
         println!("-- pass {}", now());

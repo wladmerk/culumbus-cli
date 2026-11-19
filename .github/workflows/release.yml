@@ -30,23 +30,23 @@ jobs:
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
           export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
           cargo build --release --locked --target aarch64-unknown-linux-gnu
-          file target/aarch64-unknown-linux-gnu/release/gdsync
+          file target/aarch64-unknown-linux-gnu/release/culumbus
       - name: Пакеты
         run: |
           pack() {
-            name="gdsync-$GITHUB_REF_NAME-$1-linux"
+            name="culumbus-$GITHUB_REF_NAME-$1-linux"
             mkdir "$name"
-            cp "$2" "$name/gdsync"
+            cp "$2" "$name/culumbus"
             tar czf "$name.tar.gz" "$name"
             sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           }
-          pack x86_64 target/release/gdsync
-          if [ "${{ steps.arm.outcome }}" = success ]; then pack aarch64 target/aarch64-unknown-linux-gnu/release/gdsync; else echo "::warning::сборка aarch64 не удалась, выпуск только для x86_64"; fi
+          pack x86_64 target/release/culumbus
+          if [ "${{ steps.arm.outcome }}" = success ]; then pack aarch64 target/aarch64-unknown-linux-gnu/release/culumbus; else echo "::warning::сборка aarch64 не удалась, выпуск только для x86_64"; fi
       - name: Релиз
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" gdsync-*.tar.gz gdsync-*.sha256 --title "$GITHUB_REF_NAME" --generate-notes
-  # Окно на Tauri (AppImage, x86_64): демон gdsync внутри. Ошибка здесь не отменяет выпуск программы.
+        run: gh release create "$GITHUB_REF_NAME" culumbus-*.tar.gz culumbus-*.sha256 --title "$GITHUB_REF_NAME" --generate-notes
+  # Окно на Tauri (AppImage, x86_64): демон culumbus внутри. Ошибка здесь не отменяет выпуск программы.
   appimage:
     needs: build
     runs-on: ubuntu-22.04
@@ -61,7 +61,7 @@ jobs:
         run: |
           cargo build --release --locked
           mkdir -p tauri/src-tauri/binaries
-          cp target/release/gdsync tauri/src-tauri/binaries/gdsync-x86_64-unknown-linux-gnu
+          cp target/release/culumbus tauri/src-tauri/binaries/culumbus-x86_64-unknown-linux-gnu
       - name: Версия окна
         run: |
           v="${GITHUB_REF_NAME#v}"
@@ -78,7 +78,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           f="$(ls tauri/src-tauri/target/release/bundle/appimage/*.AppImage)"
-          out="gdsync-$GITHUB_REF_NAME-x86_64.AppImage"
+          out="culumbus-$GITHUB_REF_NAME-x86_64.AppImage"
           cp "$f" "$out"
           sha256sum "$out" > "$out.sha256"
           gh release upload "$GITHUB_REF_NAME" "$out" "$out.sha256"

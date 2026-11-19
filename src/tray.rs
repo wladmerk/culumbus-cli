@@ -1,4 +1,4 @@
-//! Значок в системном трее (`gdsync tray`): отдельный процесс, который опрашивает демона и рисует состояние.
+//! Значок в системном трее (`culumbus tray`): отдельный процесс, который опрашивает демона и рисует состояние.
 //! Протокол StatusNotifierItem (GNOME с расширением AppIndicator, KDE, waybar/другие панели с модулем tray).
 //! Значок: синий с галочкой (всё хорошо), вращающиеся стрелки (идёт синхронизация), серый с паузой (пауза),
 //! серый с крестиком (демон не запущен), красная точка с «!» (проблема или конфликт, нужен вход).
@@ -251,10 +251,10 @@ fn ask(cmd: &str) {
 
 impl ksni::Tray for GdTray {
     fn id(&self) -> String {
-        "gdsync".into()
+        "culumbus".into()
     }
     fn title(&self) -> String {
-        "gdsync".into()
+        "culumbus".into()
     }
     fn category(&self) -> ksni::Category {
         ksni::Category::ApplicationStatus
@@ -273,7 +273,7 @@ impl ksni::Tray for GdTray {
         self.icon_pixmap()
     }
     fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip { title: "gdsync".into(), description: self.text.clone(), icon_name: String::new(), icon_pixmap: vec![] }
+        ksni::ToolTip { title: "culumbus".into(), description: self.text.clone(), icon_name: String::new(), icon_pixmap: vec![] }
     }
     fn activate(&mut self, _x: i32, _y: i32) {
         open_ui();
@@ -285,7 +285,7 @@ impl ksni::Tray for GdTray {
         vec![
             StandardItem { label: self.text.clone(), enabled: false, ..Default::default() }.into(),
             MenuItem::Separator,
-            StandardItem { label: "Открыть gdsync".into(), activate: Box::new(|_: &mut Self| open_ui()), ..Default::default() }.into(),
+            StandardItem { label: "Открыть culumbus".into(), activate: Box::new(|_: &mut Self| open_ui()), ..Default::default() }.into(),
             StandardItem {
                 label: "Синхронизировать сейчас".into(),
                 enabled: !paused && !offline,
@@ -302,7 +302,7 @@ impl ksni::Tray for GdTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Выйти из gdsync".into(),
+                label: "Выйти из culumbus".into(),
                 activate: Box::new(|_: &mut Self| {
                     // демон останавливается чисто (код 0), systemd его не перезапускает; на следующем входе всё запустится снова
                     let _ = daemon::request(&json!({"cmd": "stop"}), Duration::from_secs(30));
@@ -347,7 +347,7 @@ fn watcher_owner() -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// `gdsync tray`: работает, пока настройка `tray` равна `on`; сам завершается, когда её выключают.
+/// `culumbus tray`: работает, пока настройка `tray` равна `on`; сам завершается, когда её выключают.
 pub fn run() -> Result<(), String> {
     let conn = state::open_db(&config::db_path()?.to_string_lossy())?;
     let mut dark = desktop_is_dark();
@@ -403,7 +403,7 @@ pub fn run() -> Result<(), String> {
 
 fn unit_path() -> Result<std::path::PathBuf, String> {
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-    Ok(std::path::PathBuf::from(home).join(".config/systemd/user/gdsync-tray.service"))
+    Ok(std::path::PathBuf::from(home).join(".config/systemd/user/culumbus-tray.service"))
 }
 
 /// Записывает юнит службы значка для ЭТОГО бинарника (пользовательская служба systemd, стартует с графическим сеансом).
@@ -412,7 +412,7 @@ pub fn write_unit() -> Result<(), String> {
     let unit = unit_path()?;
     std::fs::create_dir_all(unit.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = format!(
-        "[Unit]\nDescription=gdsync tray icon\nAfter=graphical-session.target gdsync.service\nPartOf=graphical-session.target\n\n\
+        "[Unit]\nDescription=culumbus tray icon\nAfter=graphical-session.target culumbus.service\nPartOf=graphical-session.target\n\n\
          [Service]\nExecStart={} tray\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=graphical-session.target\n",
         exe.display()
     );
@@ -428,11 +428,11 @@ pub fn apply(on: bool) {
     if on {
         if write_unit().is_ok() {
             ctl(&["daemon-reload"]);
-            ctl(&["enable", "gdsync-tray.service"]);
-            ctl(&["restart", "gdsync-tray.service"]); // уже работающий значок должен подхватить новый бинарник
+            ctl(&["enable", "culumbus-tray.service"]);
+            ctl(&["restart", "culumbus-tray.service"]); // уже работающий значок должен подхватить новый бинарник
         }
     } else {
-        ctl(&["disable", "--now", "gdsync-tray.service"]);
+        ctl(&["disable", "--now", "culumbus-tray.service"]);
     }
 }
 
