@@ -19,7 +19,7 @@ sudo pacman -S --needed git github-cli
 # Fedora:  sudo dnf install git gh      Debian/Ubuntu:  sudo apt install git gh
 
 gh auth login                      # репозиторий приватный: войти в GitHub (HTTPS, через браузер)
-gh repo clone wladmerk/gdsync
+gh repo clone wladmerk/culumbus
 cd culumbus
 ./install.sh
 ```

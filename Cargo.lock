@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "culumbus"
-version = "0.2.12"
+version = "0.3.0"
 dependencies = [
  "base64",
  "clap",

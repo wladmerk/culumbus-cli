@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 /// Куда отправлять отчёты.
-pub const REPO: &str = "wladmerk/gdsync";
+pub const REPO: &str = "wladmerk/culumbus";
 /// Сколько символов тела помещаем в адрес страницы нового issue (длиннее браузеры не берут).
 const URL_BODY_MAX: usize = 5500;
 
