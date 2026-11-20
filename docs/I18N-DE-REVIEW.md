@@ -1,6 +1,8 @@
 # Немецкий перевод интерфейса: таблица для вычитки
 
-Сгенерировано из `web/js/i18n-de.js` (2026-11-20). Правки вносите прямо в колонку «Deutsch» или присылайте списком «№: как надо»; я перенесу их в словарь `web/js/i18n-de.js` (и в английский, если нужно). `{имя}` в фигурных скобках это подстановка, её менять нельзя; `a|b` у слов-форм числа это «единственное|множественное». Переносы строк в ячейках показаны как `⏎`.
+Сгенерировано из `web/js/i18n-de.js` (обновлено 2026-11-20 после прохода `humanizer-de` и правок пользователя). Правки вносите в колонку «Deutsch» или присылайте списком «№: как надо»; я перенесу их в словарь `web/js/i18n-de.js`. `{имя}` в фигурных скобках это подстановка, её менять нельзя; `a|b` у слов-форм числа это «единственное|множественное». Переносы строк показаны как `⏎`.
+
+Термины, о которых договорились: корень Google Drive это «Meine Ablage» (так в немецком Drive), пара «папка Drive ↔ локальная папка» это «Verbindung», локальный диск это «Datenträger», обращение на GitHub это «Issue».
 
 | № | Русский (исходник) | English | Deutsch |
 |---|---|---|---|
@@ -26,15 +28,15 @@
 | 20 | Отчёт скопирован | Report copied | Bericht kopiert |
 | 21 | Выделено: нажмите Ctrl+C | Selected: press Ctrl+C | Markiert: Strg+C drücken |
 | 22 | Сохранено:  | Saved:  | Gespeichert:  |
-| 23 | Создать обращение в  | Create an issue in  | Ein Ticket erstellen in  |
+| 23 | Создать обращение в  | Create an issue in  | Ein Issue erstellen in  |
 | 24 |  от вашего аккаунта GitHub (через gh) с этим текстом? |  from your GitHub account (via gh) with this text? |  mit Ihrem GitHub-Konto (über gh) und diesem Text? |
-| 25 | Обращение создано:  | Issue created:  | Ticket erstellt:  |
+| 25 | Обращение создано:  | Issue created:  | Issue erstellt:  |
 | 26 | Коротко: что не так (необязательно) | Briefly: what is wrong (optional) | Kurz: was ist falsch (optional) |
 | 27 | Заголовок | Title | Titel |
 | 28 | Что делали, что ожидали и что получилось | What you did, what you expected and what happened | Was Sie getan haben, was Sie erwartet haben und was passiert ist |
 | 29 | Описание | Description | Beschreibung |
 | 30 | Сообщить о проблеме | Report a problem | Problem melden |
-| 31 | Ниже текст, который уйдёт в обращение на GitHub. Токены, ключи, почта и домашняя папка уже вычищены. Ничего не отправляется, пока вы сами не нажмёте кнопку на странице GitHub. | Below is the text that will go into the GitHub issue. Tokens, keys, email and the home folder have already been removed. Nothing is sent until you press the button on the GitHub page yourself. | Unten steht der Text für das GitHub-Ticket. Token, Schlüssel, E-Mail und Home-Ordner wurden bereits entfernt. Es wird nichts gesendet, bis Sie selbst auf der GitHub-Seite den Knopf drücken. |
+| 31 | Ниже текст, который уйдёт в обращение на GitHub. Токены, ключи, почта и домашняя папка уже вычищены. Ничего не отправляется, пока вы сами не нажмёте кнопку на странице GitHub. | Below is the text that will go into the GitHub issue. Tokens, keys, email and the home folder have already been removed. Nothing is sent until you press the button on the GitHub page yourself. | Unten steht der Text für das GitHub-Issue. Token, Schlüssel, E-Mail und Home-Ordner wurden bereits entfernt. Es wird nichts gesendet, bis Sie selbst auf der GitHub-Seite den Knopf drücken. |
 | 32 | Оставить имена файлов и папок (по умолчанию скрыты) | Keep file and folder names (hidden by default) | Datei- und Ordnernamen beibehalten (standardmäßig ausgeblendet) |
 | 33 | Текст отчёта | Report text | Berichtstext |
 | 34 | Собираю отчёт… | Building the report… | Bericht wird erstellt… |
@@ -65,7 +67,7 @@
 | 59 | Пауза | Pause | Pause |
 | 60 | Ожидание | Waiting | Wartet |
 | 61 | Ошибка | Error | Fehler |
-| 62 | Остановлено защитой | Stopped by the safeguard | Durch den Schutz gestoppt |
+| 62 | Остановлено защитой | Stopped by the safeguard | Von der Schutzfunktion gestoppt |
 | 63 | Есть ошибки | There are errors | Es gibt Fehler |
 | 64 | Синхронизировано | In sync | Synchronisiert |
 | 65 | Скачано | Downloaded | Heruntergeladen |
@@ -76,7 +78,7 @@
 | 70 | Конфликты | Conflicts | Konflikte |
 | 71 | Сохранены копии | Copies saved | Kopien gespeichert |
 | 72 | Принято без пересылки | Adopted without transfer | Ohne Übertragung übernommen |
-| 73 | Файлы корня Drive | Files in the Drive root | Dateien im Drive-Stamm |
+| 73 | Файлы корня Drive | Files in the Drive root | Dateien in „Meine Ablage“ |
 | 74 | {v}: и ещё {v2} таких же за этот проход | {v}: and {v2} more like this in this pass | {v}: und {v2} weitere dieser Art in diesem Durchlauf |
 | 75 | Скачано: {p}{d} | Downloaded: {p}{d} | Heruntergeladen: {p}{d} |
 | 76 | Скачано: {detail} | Downloaded: {detail} | Heruntergeladen: {detail} |
@@ -89,7 +91,7 @@
 | 83 | Сохранена копия: {p} | Copy saved: {p} | Kopie gespeichert: {p} |
 | 84 | Принято без пересылки: {p} | Adopted without transfer: {p} | Ohne Übertragung übernommen: {p} |
 | 85 | Принято без пересылки: {detail} | Adopted without transfer: {detail} | Ohne Übertragung übernommen: {detail} |
-| 86 | Остановлено защитой: {detail} | Stopped by the safeguard: {detail} | Durch den Schutz gestoppt: {detail} |
+| 86 | Остановлено защитой: {detail} | Stopped by the safeguard: {detail} | Von der Schutzfunktion gestoppt: {detail} |
 | 87 | Ошибка{v}{v2} | Error{v}{v2} | Fehler{v}{v2} |
 | 88 | Внимание | Warning | Achtung |
 | 89 | Готово | Done | Fertig |
@@ -108,7 +110,7 @@
 | 102 | Конфликтов ждёт вашего решения: {pending_conflicts} | Conflicts waiting for your decision: {pending_conflicts} | Konflikte warten auf Ihre Entscheidung: {pending_conflicts} |
 | 103 | Файл изменён и на компьютере, и в облаке; пока вы не выберете версию, он не трогается.  | The file changed both on the computer and in the cloud; it is left alone until you choose a version.  | Die Datei wurde auf dem Computer und in der Cloud geändert; sie bleibt unangetastet, bis Sie eine Version wählen.  |
 | 104 | Выбрать версию | Choose a version | Version wählen |
-| 105 | Остановлено защитой: {drive_path} | Stopped by the safeguard: {drive_path} | Durch den Schutz gestoppt: {drive_path} |
+| 105 | Остановлено защитой: {drive_path} | Stopped by the safeguard: {drive_path} | Von der Schutzfunktion gestoppt: {drive_path} |
 | 106 | Включено | Enabled | Aktiviert |
 | 107 |  · только отмеченные файлы: {picked} |  · only marked files: {picked} |  · nur markierte Dateien: {picked} |
 | 108 |  · исключено: {length} |  · excluded: {length} |  · ausgeschlossen: {length} |
@@ -119,7 +121,7 @@
 | 113 | Синхронизировать сейчас | Sync now | Jetzt synchronisieren |
 | 114 | Папок | Folders | Ordner |
 | 115 | Элементов | Items | Elemente |
-| 116 | На диске | On disk | Auf der Platte |
+| 116 | На диске | On disk | Auf dem Datenträger |
 | 117 | Все папки | All folders | Alle Ordner |
 | 118 | Нужен вход | Sign-in needed | Anmeldung nötig |
 | 119 | Ошибка, повтор | Error, retrying | Fehler, neuer Versuch |
@@ -155,7 +157,7 @@
 | 149 | Войдёт в добавляемую | Part of the folder being added | Teil des hinzugefügten Ordners |
 | 150 | Уйдёт вместе с папкой | Goes away with the folder | Verschwindet mit dem Ordner |
 | 151 | Отмечено файлов: {picked} | Marked files: {picked} | Markierte Dateien: {picked} |
-| 152 | Есть связи внутри | Contains links inside | Enthält Verknüpfungen |
+| 152 | Есть связи внутри | Contains links inside | Enthält Verbindungen |
 | 153 | Часть: исключено {excluded_count} | Partly: {excluded_count} excluded | Teilweise: {excluded_count} ausgeschlossen |
 | 154 | Исключена | Excluded | Ausgeschlossen |
 | 155 | Исключена выше | Excluded above | Oben ausgeschlossen |
@@ -176,7 +178,7 @@
 | 170 | Синхронизировать {name} | Sync {name} | {name} synchronisieren |
 | 171 | Свернуть {name} | Collapse {name} | {name} einklappen |
 | 172 | Развернуть {name} | Expand {name} | {name} aufklappen |
-| 173 |  · вне корня |  · outside the root |  · außerhalb des Stamms |
+| 173 |  · вне корня |  · outside the root |  · außerhalb des Stammordners |
 | 174 | Папок нет | No folders | Keine Ordner |
 | 175 | Корневая папка сохранена | Root folder saved | Stammordner gespeichert |
 | 176 | убрана {path} | removed {path} | {path} entfernt |
@@ -192,7 +194,7 @@
 | 186 | Как это работает | How it works | So funktioniert es |
 | 187 | Отметьте папки Drive, которые нужно держать на этом компьютере, и нажмите «Применить». Подпапки внутри синхронизируемой папки можно исключить: снимите с них галочку. | Tick the Drive folders you want to keep on this computer and press “Apply”. Subfolders inside a synced folder can be excluded: untick them. | Haken Sie die Drive-Ordner an, die auf diesem Computer liegen sollen, und klicken Sie auf „Anwenden“. Unterordner eines synchronisierten Ordners lassen sich ausschließen: Haken entfernen. |
 | 188 | Снятие галочки безопасно | Unticking is safe | Das Entfernen des Hakens ist sicher |
-| 189 | Файлы на диске и в Drive остаются как есть, папка просто перестаёт синхронизироваться. Вернуть её можно в любой момент. | Files on disk and in Drive stay as they are; the folder simply stops syncing. You can bring it back at any time. | Dateien auf der Platte und in Drive bleiben unverändert, der Ordner wird nur nicht mehr synchronisiert. Sie können ihn jederzeit wieder hinzufügen. |
+| 189 | Файлы на диске и в Drive остаются как есть, папка просто перестаёт синхронизироваться. Вернуть её можно в любой момент. | Files on disk and in Drive stay as they are; the folder simply stops syncing. You can bring it back at any time. | Dateien auf dem Datenträger und in Drive bleiben unverändert, der Ordner wird nur nicht mehr synchronisiert. Sie können ihn jederzeit wieder hinzufügen. |
 | 190 | Добавить «{path}» | Add “{path}” | „{path}“ hinzufügen |
 | 191 | {v} файлов, {v2} | {v} files, {v2} | {v} Dateien, {v2} |
 | 192 | Включить «{path}» | Include “{path}” | „{path}“ einschließen |
@@ -203,32 +205,32 @@
 | 197 | Будет скачано | Will be downloaded | Wird heruntergeladen |
 | 198 | Применяю… | Applying… | Wird angewendet… |
 | 199 | Применить | Apply | Anwenden |
-| 200 | Отменить | Undo | Rückgängig |
+| 200 | Отменить | Undo | Verwerfen |
 | 201 | Не хватит места | Not enough space | Nicht genug Platz |
 | 202 | Свободного места меньше, чем нужно для загрузки. | There is less free space than the download needs. | Es ist weniger Platz frei, als der Download braucht. |
 | 203 | Большая загрузка | Large download | Großer Download |
 | 204 | Первая загрузка займёт заметное время. Подпапки, которые не нужны на этом компьютере, можно исключить заранее: снимите с них галочки. | The first download will take a while. Subfolders you do not need on this computer can be excluded in advance: untick them. | Der erste Download dauert eine Weile. Unterordner, die Sie auf diesem Computer nicht brauchen, können Sie vorab ausschließen: Haken entfernen. |
-| 205 | Папка на диске для {name} | Folder on disk for {name} | Ordner auf der Platte für {name} |
+| 205 | Папка на диске для {name} | Folder on disk for {name} | Ordner auf dem Datenträger für {name} |
 | 206 | /mnt/data/папка | /mnt/data/folder | /mnt/data/ordner |
 | 207 | Куда сохранить «{name}» | Where to save “{name}” | Wohin „{name}“ gespeichert wird |
 | 208 | В корневую папку | Into the root folder | In den Stammordner |
 | 209 | корневая папка не задана: задайте её вверху или выберите свою | no root folder set: set one at the top or choose your own | kein Stammordner festgelegt: oben festlegen oder einen eigenen wählen |
-| 210 | В другую папку на диске | Into another folder on disk | In einen anderen Ordner auf der Platte |
-| 211 | любая, вне корня; путь начинается с / | any folder, outside the root; the path starts with / | beliebig, außerhalb des Stamms; der Pfad beginnt mit / |
+| 210 | В другую папку на диске | Into another folder on disk | In einen anderen Ordner auf dem Datenträger |
+| 211 | любая, вне корня; путь начинается с / | any folder, outside the root; the path starts with / | beliebig, außerhalb des Stammordners; der Pfad beginnt mit / |
 | 212 | Выбрать… | Choose… | Wählen… |
 | 213 | Папка не должна лежать внутри другой синхронизируемой. Если в ней уже есть такие же файлы, они принимаются без скачивания. | The folder must not lie inside another synced folder. If it already holds identical files, they are adopted without downloading. | Der Ordner darf nicht in einem anderen synchronisierten Ordner liegen. Enthält er schon gleiche Dateien, werden sie ohne Download übernommen. |
-| 214 | Файлы корня диска синхронизируются | Drive root files are synced | Dateien im Drive-Stamm werden synchronisiert |
-| 215 | Синхронизация файлов корня выключена | Syncing root files is off | Synchronisierung der Stammdateien ist aus |
+| 214 | Файлы корня диска синхронизируются | Drive root files are synced | Dateien aus „Meine Ablage“ werden synchronisiert |
+| 215 | Синхронизация файлов корня выключена | Syncing root files is off | Synchronisierung der Dateien aus „Meine Ablage“ ist aus |
 | 216 | Файл «{name}» снова синхронизируется | File “{name}” is synced again | Datei „{name}“ wird wieder synchronisiert |
 | 217 | Файл «{name}» исключён: на компьютере и в Drive он остаётся как есть | File “{name}” excluded: it stays as it is on the computer and in Drive | Datei „{name}“ ausgeschlossen: sie bleibt auf dem Computer und in Drive unverändert |
-| 218 | Файлы из корня диска | Files from the Drive root | Dateien aus dem Drive-Stamm |
-| 219 | Сначала задайте корневую папку (вверху справа): файлы корня будут лежать в ней. | Set the root folder first (top right): the root files will live in it. | Legen Sie zuerst den Stammordner fest (oben rechts): Die Stammdateien liegen dann darin. |
-| 220 | Файлы, которые лежат прямо в корне Google Drive, вне папок: {v} шт., {v2}. На компьютере они появятся прямо в {v3}, подпапки корня эта галочка не трогает. | Files that lie directly in the Google Drive root, outside folders: {v} files, {v2}. On the computer they will appear directly in {v3}; this checkbox does not touch the root’s subfolders. | Dateien, die direkt im Google-Drive-Stamm außerhalb von Ordnern liegen: {v} Stück, {v2}. Auf dem Computer erscheinen sie direkt in {v3}; die Unterordner des Stamms berührt dieses Kästchen nicht. |
+| 218 | Файлы из корня диска | Files from the Drive root | Dateien aus „Meine Ablage“ |
+| 219 | Сначала задайте корневую папку (вверху справа): файлы корня будут лежать в ней. | Set the root folder first (top right): the root files will live in it. | Legen Sie zuerst den Stammordner fest (oben rechts): Die Dateien aus „Meine Ablage“ liegen dann darin. |
+| 220 | Файлы, которые лежат прямо в корне Google Drive, вне папок: {v} шт., {v2}. На компьютере они появятся прямо в {v3}, подпапки корня эта галочка не трогает. | Files that lie directly in the Google Drive root, outside folders: {v} files, {v2}. On the computer they will appear directly in {v3}; this checkbox does not touch the root’s subfolders. | Dateien, die direkt in „Meine Ablage“ von Google Drive außerhalb von Ordnern liegen: {v} Stück, {v2}. Auf dem Computer erscheinen sie direkt in {v3}; die Unterordner von „Meine Ablage“ berührt dieses Kästchen nicht. |
 | 221 |  Исключено файлов: {off}. |  Excluded files: {off}. |  Ausgeschlossene Dateien: {off}. |
 | 222 | Скрыть список файлов | Hide the file list | Dateiliste ausblenden |
 | 223 | Выбрать файлы… | Choose files… | Dateien wählen… |
 | 224 | Корневая папка | Root folder | Stammordner |
-| 225 | Корень | Root | Stamm |
+| 225 | Корень | Root | Stammordner |
 | 226 | Сохранить | Save | Speichern |
 | 227 | не задан | not set | nicht festgelegt |
 | 228 | Изменить | Change | Ändern |
@@ -313,11 +315,11 @@
 | 307 | 30 секунд | 30 seconds | 30 Sekunden |
 | 308 | 1 минуту | 1 minute | 1 Minute |
 | 309 | 5 минут | 5 minutes | 5 Minuten |
-| 310 | Изменения на диске замечаются сразу. | Changes on disk are noticed immediately. | Änderungen auf der Platte werden sofort bemerkt. |
+| 310 | Изменения на диске замечаются сразу. | Changes on disk are noticed immediately. | Änderungen auf dem Datenträger werden sofort bemerkt. |
 | 311 | Ждать после правки документа в облаке | Wait after a document is edited in the cloud | Nach Bearbeitung eines Dokuments in der Cloud warten |
 | 312 | 10 секунд | 10 seconds | 10 Sekunden |
 | 313 | Google ещё досохраняет документ после закрытия. | Google keeps saving the document for a moment after it is closed. | Google speichert das Dokument nach dem Schließen noch kurz weiter. |
-| 314 | Google-документы на диске | Google documents on disk | Google-Dokumente auf der Platte |
+| 314 | Google-документы на диске | Google documents on disk | Google-Dokumente auf dem Datenträger |
 | 315 | Сменить формат можно только пока нет подключённых папок. | The format can only be changed while no folders are connected. | Das Format lässt sich nur ändern, solange keine Ordner verbunden sind. |
 | 316 | Ярлыки вместо файлов не создаются. | Shortcuts are not created instead of files. | Es werden keine Verknüpfungen statt Dateien angelegt. |
 | 317 | Оформление | Appearance | Darstellung |
@@ -407,16 +409,16 @@
 | 401 | Вход через Tailscale | Signing in over Tailscale | Anmeldung über Tailscale |
 | 402 | Открыли интерфейс с другого устройства? Google вернёт вас на адрес 127.0.0.1 именно того устройства. Просто скопируйте этот адрес и вставьте его в поле выше. | Opened the interface from another device? Google will send you back to 127.0.0.1 of that very device. Just copy that address and paste it into the field above. | Oberfläche von einem anderen Gerät geöffnet? Google leitet Sie an 127.0.0.1 genau dieses Geräts zurück. Kopieren Sie diese Adresse einfach und fügen Sie sie oben ins Feld ein. |
 | 403 | Начало работы | Getting started | Erste Schritte |
-| 404 | Culumbus синхронизирует папки Google Drive с папками на этом компьютере. Одна пара «папка на Drive ↔ папка на диске» называется связью. | Culumbus syncs Google Drive folders with folders on this computer. One “Drive folder ↔ folder on disk” pair is called a link. | Culumbus synchronisiert Google-Drive-Ordner mit Ordnern auf diesem Computer. Ein Paar „Drive-Ordner ↔ Ordner auf der Platte“ heißt Verknüpfung. |
+| 404 | Culumbus синхронизирует папки Google Drive с папками на этом компьютере. Одна пара «папка на Drive ↔ папка на диске» называется связью. | Culumbus syncs Google Drive folders with folders on this computer. One “Drive folder ↔ folder on disk” pair is called a link. | Culumbus synchronisiert Google-Drive-Ordner mit Ordnern auf diesem Computer. Ein Paar „Drive-Ordner ↔ Ordner auf dem Datenträger“ heißt Verbindung. |
 | 405 | Откройте «Настройки» → «Подключение Google», вставьте ключи клиента и выполните вход. | Open “Settings” → “Connect Google”, paste the client keys and sign in. | Öffnen Sie „Einstellungen“ → „Google verbinden“, fügen Sie die Client-Schlüssel ein und melden Sie sich an. |
 | 406 | На экране «Папки» отметьте папки Drive, которые нужны на этом компьютере. | On the “Folders” screen tick the Drive folders you need on this computer. | Haken Sie auf dem Bildschirm „Ordner“ die Drive-Ordner an, die Sie auf diesem Computer brauchen. |
-| 407 | Всё остальное делает программа: она раз в полминуты проверяет Drive, а изменения на диске замечает сразу. | The program does the rest: it checks Drive every half minute and notices changes on disk at once. | Den Rest erledigt das Programm: Es prüft Drive alle 30 Sekunden und bemerkt Änderungen auf der Platte sofort. |
+| 407 | Всё остальное делает программа: она раз в полминуты проверяет Drive, а изменения на диске замечает сразу. | The program does the rest: it checks Drive every half minute and notices changes on disk at once. | Den Rest erledigt das Programm: Es prüft Drive alle 30 Sekunden und bemerkt Änderungen auf dem Datenträger sofort. |
 | 408 | Пока папка синхронизируется в первый раз, пустая локальная папка заполняется из Drive. Если файл с таким же содержимым уже есть с обеих сторон, он принимается без пересылки. Если содержимое разное, это конфликт. | During the first sync an empty local folder is filled from Drive. If a file with identical content already exists on both sides, it is adopted without transfer. If the content differs, it is a conflict. | Bei der ersten Synchronisierung wird ein leerer lokaler Ordner aus Drive gefüllt. Existiert eine Datei mit gleichem Inhalt schon auf beiden Seiten, wird sie ohne Übertragung übernommen. Ist der Inhalt verschieden, ist das ein Konflikt. |
-| 409 | Галочка у папки подключает её целиком. Подпапку можно исключить, тогда она не скачивается и не загружается. Связи не должны пересекаться ни на Drive, ни на диске. | A tick on a folder connects it as a whole. A subfolder can be excluded; it is then neither downloaded nor uploaded. Links must not overlap, neither on Drive nor on disk. | Der Haken an einem Ordner verbindet ihn vollständig. Ein Unterordner lässt sich ausschließen, dann wird er weder herunter- noch hochgeladen. Verknüpfungen dürfen sich weder in Drive noch auf der Platte überschneiden. |
-| 410 | «Файлы из корня диска» синхронизирует файлы, лежащие прямо в корне Drive, без его подпапок. | “Files from the Drive root” syncs files lying directly in the Drive root, without its subfolders. | „Dateien aus dem Drive-Stamm“ synchronisiert Dateien direkt im Drive-Stamm, ohne dessen Unterordner. |
+| 409 | Галочка у папки подключает её целиком. Подпапку можно исключить, тогда она не скачивается и не загружается. Связи не должны пересекаться ни на Drive, ни на диске. | A tick on a folder connects it as a whole. A subfolder can be excluded; it is then neither downloaded nor uploaded. Links must not overlap, neither on Drive nor on disk. | Der Haken an einem Ordner verbindet ihn vollständig. Ein Unterordner lässt sich ausschließen, dann wird er weder herunter- noch hochgeladen. Verbindungen dürfen sich weder in Drive noch auf dem Datenträger überschneiden. |
+| 410 | «Файлы из корня диска» синхронизирует файлы, лежащие прямо в корне Drive, без его подпапок. | “Files from the Drive root” syncs files lying directly in the Drive root, without its subfolders. | „Dateien aus ‚Meine Ablage‘“ synchronisiert Dateien, die direkt in „Meine Ablage“ liegen, ohne deren Unterordner. |
 | 411 | Если папка не подключена целиком, отметьте в ней только нужные файлы. Новые файлы такой папки сами не добавляются: их надо отмечать. | If a folder is not connected as a whole, mark only the files you need in it. New files in such a folder are not added by themselves: you have to mark them. | Ist ein Ordner nicht vollständig verbunden, markieren Sie darin nur die benötigten Dateien. Neue Dateien eines solchen Ordners kommen nicht von selbst hinzu: Sie müssen markiert werden. |
 | 412 | Папку синхронизации нельзя выбрать поверх каталогов самой программы (в них лежит ваш вход в Google), в том числе поверх домашней папки. | A sync folder cannot be placed over the program’s own directories (they hold your Google sign-in), including over the home folder. | Ein Synchronisierungsordner darf nicht über den eigenen Verzeichnissen des Programms liegen (dort liegt Ihre Google-Anmeldung), auch nicht über dem Home-Ordner. |
-| 413 | Перестав синхронизировать папку, вы ничего не удаляете: файлы остаются и на Drive, и на диске. | When you stop syncing a folder you delete nothing: the files stay both on Drive and on disk. | Wenn Sie einen Ordner nicht mehr synchronisieren, löschen Sie nichts: Die Dateien bleiben in Drive und auf der Platte. |
+| 413 | Перестав синхронизировать папку, вы ничего не удаляете: файлы остаются и на Drive, и на диске. | When you stop syncing a folder you delete nothing: the files stay both on Drive and on disk. | Wenn Sie einen Ordner nicht mehr synchronisieren, löschen Sie nichts: Die Dateien bleiben in Drive und auf dem Datenträger. |
 | 414 | Конфликты и сохранённые копии | Conflicts and saved copies | Konflikte und gespeicherte Kopien |
 | 415 | Конфликт возникает, когда файл изменили и в облаке, и на этом компьютере. Настройка «Конфликты» решает, что делать: побеждает облако (по умолчанию), побеждает этот компьютер или программа спрашивает вас. | A conflict occurs when a file was changed both in the cloud and on this computer. The “Conflicts” setting decides what to do: the cloud wins (default), this computer wins, or the program asks you. | Ein Konflikt entsteht, wenn eine Datei in der Cloud und auf diesem Computer geändert wurde. Die Einstellung „Konflikte“ legt fest, was geschieht: Die Cloud gewinnt (Standard), dieser Computer gewinnt, oder das Programm fragt Sie. |
 | 416 | Проигравшая версия не пропадает: она сохраняется и видна в «Журнале» → «Сохранённые копии». Кнопка «Восстановить» возвращает её на место, а текущий файл при этом сам уходит в новую копию. | The losing version is not lost: it is saved and visible in “Journal” → “Saved copies”. The “Restore” button puts it back, and the current file itself goes into a new copy. | Die unterlegene Version geht nicht verloren: Sie wird gespeichert und ist unter „Protokoll“ → „Gespeicherte Kopien“ sichtbar. „Wiederherstellen“ spielt sie zurück, und die aktuelle Datei wird dabei selbst zu einer neuen Kopie. |
@@ -438,7 +440,7 @@
 | 432 | Нет значка в GNOME: включите расширение AppIndicator. | No icon in GNOME: enable the AppIndicator extension. | Kein Symbol unter GNOME: Aktivieren Sie die Erweiterung AppIndicator. |
 | 433 | Синхронизация остановилась из-за массовых удалений: посмотрите папки и выполните culumbus sync --allow-deletes. | Sync stopped because of mass deletions: look at the folders and run culumbus sync --allow-deletes. | Die Synchronisierung hielt wegen Massenlöschungen an: Prüfen Sie die Ordner und führen Sie culumbus sync --allow-deletes aus. |
 | 434 | Демон не запущен: culumbus service install. | The daemon is not running: culumbus service install. | Der Daemon läuft nicht: culumbus service install. |
-| 435 | Не помогло: «Настройки» → «Сообщить о проблеме». Отчёт скрывает токены, почту, домашнюю папку и имена файлов и папок (их можно вернуть галочкой). Программа сама ничего не отправляет: вы читаете отчёт, копируете его, сохраняете файлом или открываете страницу нового обращения на GitHub. | Did not help: “Settings” → “Report a problem”. The report hides tokens, email, the home folder and file and folder names (you can bring the names back with a checkbox). The program sends nothing by itself: you read the report, copy it, save it as a file or open the new-issue page on GitHub. | Hat nicht geholfen: „Einstellungen“ → „Problem melden“. Der Bericht verbirgt Token, E-Mail, den Home-Ordner sowie Datei- und Ordnernamen (die Namen lassen sich per Kästchen zurückholen). Das Programm sendet nichts von selbst: Sie lesen den Bericht, kopieren ihn, speichern ihn als Datei oder öffnen die Seite für ein neues Ticket auf GitHub. |
+| 435 | Не помогло: «Настройки» → «Сообщить о проблеме». Отчёт скрывает токены, почту, домашнюю папку и имена файлов и папок (их можно вернуть галочкой). Программа сама ничего не отправляет: вы читаете отчёт, копируете его, сохраняете файлом или открываете страницу нового обращения на GitHub. | Did not help: “Settings” → “Report a problem”. The report hides tokens, email, the home folder and file and folder names (you can bring the names back with a checkbox). The program sends nothing by itself: you read the report, copy it, save it as a file or open the new-issue page on GitHub. | Wenn das nicht hilft: „Einstellungen“ → „Problem melden“. Der Bericht verbirgt Token, E-Mail, den Home-Ordner sowie Datei- und Ordnernamen (die Namen lassen sich per Kästchen zurückholen). Das Programm sendet nichts von selbst: Sie lesen den Bericht, kopieren ihn, speichern ihn als Datei oder öffnen die Seite für ein neues Issue auf GitHub. |
 | 436 | Команды терминала | Terminal commands | Terminal-Befehle |
 | 437 | culumbus status          состояние демона и последние проблемы⏎culumbus log             что синхронизировано (--problems, --link, --limit)⏎culumbus sync            проход сейчас (--dry-run: только показать план)⏎culumbus pause / resume  пауза и продолжение⏎culumbus add "Папка"     подключить папку Drive (--to путь, --exclude подпапка)⏎culumbus ui              ссылка для входа в интерфейс⏎culumbus <команда> --help   подробности и все параметры | culumbus status          daemon state and recent problems⏎culumbus log             what was synced (--problems, --link, --limit)⏎culumbus sync            a pass now (--dry-run: only show the plan)⏎culumbus pause / resume  pause and resume⏎culumbus add "Folder"    connect a Drive folder (--to path, --exclude subfolder)⏎culumbus ui              link to sign in to the interface⏎culumbus <command> --help   details and all options | culumbus status          Daemon-Zustand und letzte Probleme⏎culumbus log             was synchronisiert wurde (--problems, --link, --limit)⏎culumbus sync            jetzt ein Durchlauf (--dry-run: nur den Plan zeigen)⏎culumbus pause / resume  Pause und Fortsetzen⏎culumbus add "Ordner"    Drive-Ordner verbinden (--to Pfad, --exclude Unterordner)⏎culumbus ui              Link zur Anmeldung an der Oberfläche⏎culumbus <Befehl> --help   Details und alle Optionen |
 | 438 | Где что лежит | Where things live | Wo was liegt |
