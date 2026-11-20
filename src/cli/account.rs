@@ -55,6 +55,39 @@ pub(crate) fn login_cmd(json: bool, client_file: Option<PathBuf>, no_login: bool
     Ok(0)
 }
 
+/// Вход в Dropbox: адрес входа печатается, адрес после входа вставляется обратно (как `login --manual` у Google).
+pub(crate) fn login_dropbox_cmd(json: bool) -> Result<u8, String> {
+    let conn = db()?;
+    let key = config::get(&conn, "dropbox-key")?;
+    if key.is_empty() {
+        return Err("set the Dropbox app key first: `culumbus config set dropbox-key <App key>` (create the app: docs/PROVIDERS.md)".into());
+    }
+    let redirect = "http://127.0.0.1:1/";
+    let (url, verifier, state) = culumbus::dropbox::begin(&key, redirect)?;
+    println!("1. Open this address in a browser on any computer and sign in to Dropbox:\n\n{url}\n");
+    println!("2. Dropbox then sends the browser to an address that does not load (it starts with {redirect}?code=). Copy the WHOLE address from the browser bar.");
+    eprint!("3. Paste it here and press Enter: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    let (code, st) = culumbus::web::parse_redirect(&line)?;
+    if st != state {
+        return Err("this address belongs to another sign-in attempt: run `culumbus login --cloud dropbox` again and use the new address".into());
+    }
+    let (access, refresh) = culumbus::dropbox::finish(&key, &code, redirect, &verifier)?;
+    use culumbus::provider::Provider;
+    let (email, name) = culumbus::dropbox::Dropbox::new(access).whoami()?;
+    if email.is_empty() {
+        return Err("Dropbox did not tell which account this is: try again".into());
+    }
+    let id = config::find_or_add_account(&conn, "dropbox", &email)?;
+    config::save_token_in(&config::dir()?, id, &refresh)?;
+    if daemon::is_running() {
+        let _ = daemon::request(&json!({"cmd": "reload"}), Duration::from_secs(3600));
+    }
+    out(json, || format!("signed in to Dropbox as {name} <{email}> (account {id})"), || json!({"account": id, "email": email, "name": name}));
+    Ok(0)
+}
+
 pub(crate) fn logout_cmd(account: Option<String>) -> Result<u8, String> {
     let id = match db() {
         Ok(c) => config::resolve_account(&c, account.as_deref()).or_else(|e| if account.is_some() { Err(e) } else { Ok(1) })?,

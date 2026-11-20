@@ -23,6 +23,9 @@ pub struct Item {
     pub trashed: bool,
     /// Время головной ревизии (только Google-документы). Заполняет вызывающий через `head_revision_ms`, в листинге его нет.
     pub head_rev_ms: Option<i64>,
+    /// Путь элемента в облаке без учёта регистра (`/папка/файл`): у облаков, где родитель задаётся путём (Dropbox), а не номером.
+    /// Кеш по нему находит `parent`. У Google None.
+    pub path: Option<String>,
 }
 
 impl Item {
@@ -114,6 +117,7 @@ pub fn parse_item(v: &Value) -> Result<Item, String> {
         version: num("version"),
         trashed: v["trashed"].as_bool().unwrap_or(false),
         head_rev_ms: None,
+        path: None,
     })
 }
 

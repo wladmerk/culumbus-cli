@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod desktop;
 pub mod db;
 pub mod drive;
+pub mod dropbox;
 pub mod engine;
 pub mod events;
 pub mod hash;

@@ -95,7 +95,7 @@ pub(crate) enum Cmd {
         #[command(subcommand)]
         action: ServiceCmd,
     },
-    /// Sign in to Google (opens a browser)
+    /// Sign in to a cloud: Google (default) or Dropbox
     #[command(
         long_about = "Open the browser for the Google sign-in (OAuth, full Drive access) and save the refresh token \
                       in ~/.config/culumbus/token.json (mode 0600).\n\
@@ -116,6 +116,9 @@ sign in and agree, and Google sends that browser to an address that does not loa
         /// No browser here (server): print the sign-in address, open it on any computer, paste the final address back
         #[arg(long)]
         manual: bool,
+        /// Which cloud: google (default) or dropbox. Dropbox needs your app's key first: `culumbus config set dropbox-key <App key>`; the sign-in is always the "paste the address" kind (the redirect addresses http://127.0.0.1:1/ and http://127.0.0.1:8484/ must be registered in your Dropbox app)
+        #[arg(long, value_parser = ["google", "dropbox"], default_value = "google")]
+        cloud: String,
     },
     /// Update culumbus from its git clone and restart the service
     #[command(
@@ -445,6 +448,7 @@ SETTINGS
   tray-style      auto (default) | light | dark | color
                                             icon colours: auto follows the desktop theme (white icon on a dark
                                             panel, black on a light one); light = for dark panels, dark = for light panels
+  dropbox-key     the App key of your Dropbox app (letters and digits); needed for `culumbus login --cloud dropbox`
   lang            auto (default) | ru | en | de
                                             language of the web interface and tray menu (auto follows the system)
   ui-port         8484 (default); 0 = off   port of the web interface (restart the daemon to apply)
