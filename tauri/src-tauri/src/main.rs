@@ -227,6 +227,18 @@ fn integrate_desktop(exe: &PathBuf) {
     let _ = Command::new("update-desktop-database").arg(home.join(".local/share/applications")).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+/// Без `install.sh` команды `culumbus` в PATH нет: даём ссылку на постоянную копию. Чужой файл с этим именем не трогаем.
+fn link_cli() {
+    let Ok(home) = std::env::var("HOME") else { return };
+    let home = PathBuf::from(home);
+    let target = home.join(".local/share/culumbus/bin/culumbus");
+    let link = home.join(".local/bin/culumbus");
+    if target.is_file() && std::fs::symlink_metadata(&link).is_err() {
+        let _ = std::fs::create_dir_all(home.join(".local/bin"));
+        let _ = std::os::unix::fs::symlink(&target, &link);
+    }
+}
+
 /// Записывает путь к этому приложению: значок в трее открывает окно через него.
 fn remember_self() {
     let me = std::env::var("APPIMAGE").ok().map(PathBuf::from).or_else(|| std::env::current_exe().ok());
@@ -234,6 +246,7 @@ fn remember_self() {
     if let (Some(me), Some(dir)) = (me, dir) {
         if std::env::var("APPIMAGE").is_ok() {
             integrate_desktop(&me);
+            link_cli();
         }
         if dir.is_dir() {
             let _ = std::fs::write(dir.join("window-cmd"), me.to_string_lossy().as_bytes());
