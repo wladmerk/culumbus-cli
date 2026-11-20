@@ -197,6 +197,8 @@ pub fn access_token_for(id: i64) -> Result<String, String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
     pub id: i64,
+    /// "ok" | "error" | "needs_reauth" (по итогу последнего прохода).
+    pub state: String,
     /// "google" | "dropbox" | "onedrive"
     pub provider: String,
     pub email: String,
@@ -205,8 +207,8 @@ pub struct Account {
 }
 
 pub fn accounts(conn: &Connection) -> Result<Vec<Account>, String> {
-    let mut st = conn.prepare("SELECT id,provider,email,label FROM accounts ORDER BY id").map_err(e)?;
-    let rows = st.query_map([], |r| Ok(Account { id: r.get(0)?, provider: r.get(1)?, email: r.get(2)?, label: r.get(3)? })).map_err(e)?;
+    let mut st = conn.prepare("SELECT id,provider,email,label,state FROM accounts ORDER BY id").map_err(e)?;
+    let rows = st.query_map([], |r| Ok(Account { id: r.get(0)?, provider: r.get(1)?, email: r.get(2)?, label: r.get(3)?, state: r.get(4)? })).map_err(e)?;
     rows.collect::<Result<_, _>>().map_err(e)
 }
 
@@ -239,6 +241,29 @@ pub fn access_token() -> Result<String, String> {
 /// Единственный (или первый по номеру) аккаунт: для команд и экранов, которые пока работают с одним облаком.
 pub fn default_account(conn: &Connection) -> Result<i64, String> {
     conn.query_row("SELECT id FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).optional().map_err(e)?.ok_or_else(|| "not signed in: run `culumbus login`".to_string())
+}
+
+/// Аккаунт по аргументу `--account` (номер, метка, почта или название облака, если оно одно). Не указан: единственный аккаунт;
+/// их несколько: ошибка со списком.
+pub fn resolve_account(conn: &Connection, arg: Option<&str>) -> Result<i64, String> {
+    let all = accounts(conn)?;
+    let list = || all.iter().map(|a| format!("{}: {} {}", a.id, a.provider, a.label)).collect::<Vec<_>>().join("; ");
+    match arg.map(str::trim).filter(|a| !a.is_empty()) {
+        None => match all.len() {
+            0 => Err("not signed in: run `culumbus login`".into()),
+            1 => Ok(all[0].id),
+            _ => Err(format!("there are several accounts ({}): choose one with `--account`", list())),
+        },
+        Some(a) => {
+            let hits: Vec<&Account> = all.iter().filter(|x| x.id.to_string() == a || x.label == a || x.email == a).collect();
+            let hits = if hits.is_empty() { all.iter().filter(|x| x.provider == a).collect() } else { hits };
+            match hits.len() {
+                1 => Ok(hits[0].id),
+                0 => Err(format!("no account `{a}` (accounts: {})", list())),
+                _ => Err(format!("`{a}` matches several accounts ({}): use the number", list())),
+            }
+        }
+    }
 }
 
 /// Аккаунт Google с этой почтой (добавляется, если его нет). Возвращает id.
@@ -394,9 +419,9 @@ pub fn picks(conn: &Connection, link_id: i64) -> Result<Vec<String>, String> {
 
 /// Отметить файл папки: при первой отметке создаётся связь «отмеченные файлы» с локальной папкой `local_dir`.
 /// Папка не должна лежать внутри обычной связи (там файлы уже синхронизируются) и не должна совпадать с ней или накрывать её.
-pub fn add_pick(conn: &Connection, folder: &str, local_dir: &str, name: &str) -> Result<Link, String> {
+pub fn add_pick(conn: &Connection, acc: i64, folder: &str, local_dir: &str, name: &str) -> Result<Link, String> {
     let folder = normalize_drive_path(folder)?;
-    let link = match pick_links(conn)?.into_iter().find(|l| l.drive_path == folder) {
+    let link = match pick_links(conn)?.into_iter().find(|l| l.account_id == acc && l.drive_path == folder) {
         Some(l) => l,
         None => {
             let local_dir = local_dir.trim_end_matches('/').to_string();
@@ -405,7 +430,7 @@ pub fn add_pick(conn: &Connection, folder: &str, local_dir: &str, name: &str) ->
             }
             check_not_app_dir(&local_dir)?;
             for l in links(conn)? {
-                if overlaps(&l.drive_path, &folder) && !under_path(&l.drive_path, &folder) {
+                if l.account_id == acc && overlaps(&l.drive_path, &folder) && !under_path(&l.drive_path, &folder) {
                     return Err(format!("`{folder}` is inside the link `{}`: its files are already synced there", l.drive_path));
                 }
                 if l.local_dir == local_dir || under_path(&local_dir, &l.local_dir) {
@@ -418,10 +443,10 @@ pub fn add_pick(conn: &Connection, folder: &str, local_dir: &str, name: &str) ->
             }
             conn.execute(
                 "INSERT INTO links(account_id,drive_path,local_dir,added_at,pick) VALUES(?3,?1,?2,strftime('%s','now'),1)",
-                params![folder, local_dir, default_account(conn)?],
+                params![folder, local_dir, acc],
             )
             .map_err(e)?;
-            Link { id: conn.last_insert_rowid(), account_id: default_account(conn)?, drive_path: folder, local_dir, pick: true }
+            Link { id: conn.last_insert_rowid(), account_id: acc, drive_path: folder, local_dir, pick: true }
         }
     };
     conn.execute("INSERT OR IGNORE INTO picks(link_id,path) VALUES(?1,?2)", params![link.id, name]).map_err(e)?;
@@ -438,24 +463,24 @@ fn under_path(a: &str, b: &str) -> bool {
 pub fn remove_pick(conn: &Connection, link: &Link, name: &str) -> Result<bool, String> {
     conn.execute("DELETE FROM picks WHERE link_id=?1 AND path=?2", params![link.id, name]).map_err(e)?;
     if picks(conn, link.id)?.is_empty() {
-        remove_link(conn, &link.drive_path)?;
+        remove_link(conn, link.account_id, &link.drive_path)?;
         return Ok(true);
     }
     Ok(false)
 }
 
 /// Убрать связь «отмеченные файлы» папки целиком. false: такой связи нет.
-pub fn remove_link_pick(conn: &Connection, folder: &str) -> Result<bool, String> {
-    match pick_links(conn)?.into_iter().find(|l| l.drive_path == folder) {
-        Some(l) => Ok(remove_link(conn, &l.drive_path)?.is_some()),
+pub fn remove_link_pick(conn: &Connection, acc: i64, folder: &str) -> Result<bool, String> {
+    match pick_links(conn)?.into_iter().find(|l| l.account_id == acc && l.drive_path == folder) {
+        Some(l) => Ok(remove_link(conn, acc, &l.drive_path)?.is_some()),
         None => Ok(false),
     }
 }
 
 /// Проверка перед созданием обычной связи: она не должна накрывать связь «отмеченные файлы» (папка совпадает или лежит выше).
-pub fn check_pick_overlap(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<(), String> {
+pub fn check_pick_overlap(conn: &Connection, acc: i64, drive_path: &str, local_dir: &str) -> Result<(), String> {
     for l in pick_links(conn)? {
-        if l.drive_path == drive_path || under_path(&l.drive_path, drive_path) {
+        if l.account_id == acc && (l.drive_path == drive_path || under_path(&l.drive_path, drive_path)) {
             return Err(format!("`{drive_path}` covers the files-only link `{}`: remove that one first (`culumbus remove \"{}\"`)", l.drive_path, l.drive_path));
         }
         if l.local_dir == local_dir || under_path(&l.local_dir, local_dir) {
@@ -535,10 +560,36 @@ pub fn exclusions(conn: &Connection, link_id: i64) -> Result<Vec<String>, String
     rows.collect::<Result<_, _>>().map_err(e)
 }
 
-/// Связь, внутри которой лежит `drive_path` (строго внутри), и путь относительно неё.
+/// Связь, внутри которой лежит `drive_path` (строго внутри), и путь относительно неё. Аккаунт не указан: ищем по всем;
+/// если один и тот же путь есть у связей разных аккаунтов, нужно указать аккаунт.
 pub fn locate(conn: &Connection, drive_path: &str) -> Result<(Link, String), String> {
+    locate_in(conn, None, drive_path)
+}
+
+pub fn locate_in(conn: &Connection, acc: Option<i64>, drive_path: &str) -> Result<(Link, String), String> {
     let dp = normalize_drive_path(drive_path)?;
-    for l in links(conn)? {
+    let accs: Vec<i64> = match acc {
+        Some(a) => vec![a],
+        None => accounts(conn)?.iter().map(|a| a.id).collect(),
+    };
+    let mut found: Vec<(Link, String)> = vec![];
+    let mut root_err = None;
+    for a in accs {
+        match locate_one(conn, a, &dp) {
+            Ok(x) => found.push(x),
+            Err(m) if m.contains("is the root of a link") => root_err = Some(m),
+            Err(_) => {}
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(root_err.unwrap_or_else(|| format!("`{dp}` is not inside any link (see `culumbus list`)"))),
+        _ => Err(format!("`{dp}` is in the links of several accounts: say which one (`--account`)")),
+    }
+}
+
+fn locate_one(conn: &Connection, acc: i64, dp: &str) -> Result<(Link, String), String> {
+    for l in links(conn)?.into_iter().filter(|l| l.account_id == acc) {
         if let Some(rel) = dp.strip_prefix(&format!("{}/", l.drive_path)) {
             return Ok((l, rel.to_string()));
         }
@@ -548,7 +599,7 @@ pub fn locate(conn: &Connection, drive_path: &str) -> Result<(Link, String), Str
     }
     // файл прямо в корне Drive: он принадлежит связи «файлы корня», если она включена
     if !dp.trim_start_matches('/').contains('/') {
-        if let Some(l) = root_files_link(conn)? {
+        if let Some(l) = root_files_link(conn, acc)? {
             return Ok((l, dp.trim_start_matches('/').to_string()));
         }
     }
@@ -570,17 +621,17 @@ pub fn remove_exclusion(conn: &Connection, link: &Link, rel: &str) -> Result<boo
 }
 
 /// Добавляет связь. Второй результат: сколько узлов старой базы без связи (из примеров) отдано этой связи.
-pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<(Link, usize), String> {
+pub fn add_link(conn: &Connection, acc: i64, drive_path: &str, local_dir: &str) -> Result<(Link, usize), String> {
     let drive_path = normalize_drive_path(drive_path)?;
     let local_dir = local_dir.trim_end_matches('/').to_string();
     if !Path::new(&local_dir).is_absolute() {
         return Err(format!("local dir must be an absolute path: {local_dir}"));
     }
     check_not_app_dir(&local_dir)?;
-    check_pick_overlap(conn, &drive_path, &local_dir)?;
+    check_pick_overlap(conn, acc, &drive_path, &local_dir)?;
     let existing = links(conn)?;
     for l in &existing {
-        if overlaps(&l.drive_path, &drive_path) {
+        if l.account_id == acc && overlaps(&l.drive_path, &drive_path) {
             return Err(format!("`{drive_path}` overlaps the link `{}`", l.drive_path));
         }
         if overlaps(&l.local_dir, &local_dir) {
@@ -589,7 +640,7 @@ pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<
     }
     conn.execute(
         "INSERT INTO links(account_id,drive_path,local_dir,added_at) VALUES(?3,?1,?2,strftime('%s','now'))",
-        params![drive_path, local_dir, default_account(conn)?],
+        params![drive_path, local_dir, acc],
     )
     .map_err(e)?;
     let id = conn.last_insert_rowid();
@@ -599,20 +650,27 @@ pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<
     } else {
         0
     };
-    Ok((Link { id, account_id: default_account(conn)?, drive_path, local_dir, pick: false }, adopted))
+    Ok((Link { id, account_id: acc, drive_path, local_dir, pick: false }, adopted))
 }
 
 /// Связь «файлы корня Drive»: синхронизирует только файлы (не папки), лежащие прямо в корне Drive, с файлами
 /// прямо в корневой папке программы (настройка `root`, без подпапок).
-pub fn root_files_link(conn: &Connection) -> Result<Option<Link>, String> {
-    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick,account_id FROM links WHERE drive_path='/'").map_err(e)?;
-    let mut rows = st.query_map([], link_row).map_err(e)?;
+pub fn root_files_link(conn: &Connection, acc: i64) -> Result<Option<Link>, String> {
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick,account_id FROM links WHERE drive_path='/' AND account_id=?1").map_err(e)?;
+    let mut rows = st.query_map([acc], link_row).map_err(e)?;
     rows.next().transpose().map_err(e)
 }
 
+/// Связи «файлы корня» всех аккаунтов (по одной на аккаунт).
+pub fn root_files_links(conn: &Connection) -> Result<Vec<Link>, String> {
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick,account_id FROM links WHERE drive_path='/' ORDER BY id").map_err(e)?;
+    let rows = st.query_map([], link_row).map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
 /// Включает или выключает синхронизацию файлов корня. При включении нужна корневая папка (`root`).
-pub fn set_root_files(conn: &Connection, enable: bool) -> Result<(), String> {
-    let cur = root_files_link(conn)?;
+pub fn set_root_files(conn: &Connection, acc: i64, enable: bool) -> Result<(), String> {
+    let cur = root_files_link(conn, acc)?;
     match (enable, cur) {
         (true, Some(_)) | (false, None) => Ok(()),
         (true, None) => {
@@ -620,12 +678,12 @@ pub fn set_root_files(conn: &Connection, enable: bool) -> Result<(), String> {
             if root.is_empty() || !Path::new(&root).is_absolute() {
                 return Err("set the root folder first: `culumbus root set <dir>` (files of the Drive root are kept there)".into());
             }
-            if links(conn)?.iter().any(|l| l.local_dir == root) {
+            if links(conn)?.iter().any(|l| l.local_dir == root) || root_files_links(conn)?.iter().any(|l| l.local_dir == root) {
                 return Err(format!("`{root}` is already the local folder of a link"));
             }
             conn.execute(
                 "INSERT INTO links(account_id,drive_path,local_dir,added_at) VALUES(?2,'/',?1,strftime('%s','now'))",
-                params![root, default_account(conn)?],
+                params![root, acc],
             )
             .map_err(e)?;
             Ok(())
@@ -647,9 +705,9 @@ pub fn set_root_files(conn: &Connection, enable: bool) -> Result<(), String> {
 }
 
 /// Удаляет связь и её базу. Файлы на диске и в облаке не трогаются.
-pub fn remove_link(conn: &Connection, drive_path: &str) -> Result<Option<Link>, String> {
+pub fn remove_link(conn: &Connection, acc: i64, drive_path: &str) -> Result<Option<Link>, String> {
     let drive_path = normalize_drive_path(drive_path)?;
-    let Some(l) = links(conn)?.into_iter().chain(pick_links(conn)?).find(|l| l.drive_path == drive_path) else { return Ok(None) };
+    let Some(l) = links(conn)?.into_iter().chain(pick_links(conn)?).find(|l| l.account_id == acc && l.drive_path == drive_path) else { return Ok(None) };
     // узлы связаны родитель-ребёнок (RESTRICT): в одной транзакции с отложенной проверкой порядок удаления не важен
     conn.execute_batch("BEGIN; PRAGMA defer_foreign_keys=ON;").map_err(e)?;
     let r = conn
@@ -698,23 +756,23 @@ mod tests {
     #[test]
     fn link_rules() {
         let c = mem();
-        let (a, adopted) = add_link(&c, "/1.Project//", "/tmp/g/1.Project").unwrap();
+        let (a, adopted) = add_link(&c, 1, "/1.Project//", "/tmp/g/1.Project").unwrap();
         assert_eq!((a.drive_path.as_str(), adopted), ("1.Project", 0));
         // тот же путь, вложенный и объемлющий пути Диска и диска отвергаются
-        assert!(add_link(&c, "1.Project", "/tmp/other").is_err());
-        assert!(add_link(&c, "1.Project/sub", "/tmp/other").is_err());
-        assert!(add_link(&c, "x", "/tmp/g/1.Project/inner").is_err());
-        assert!(add_link(&c, "x", "/tmp/g").is_err());
-        assert!(add_link(&c, "x", "relative").is_err());
-        assert!(add_link(&c, "", "/tmp/z").is_err());
+        assert!(add_link(&c, 1, "1.Project", "/tmp/other").is_err());
+        assert!(add_link(&c, 1, "1.Project/sub", "/tmp/other").is_err());
+        assert!(add_link(&c, 1, "x", "/tmp/g/1.Project/inner").is_err());
+        assert!(add_link(&c, 1, "x", "/tmp/g").is_err());
+        assert!(add_link(&c, 1, "x", "relative").is_err());
+        assert!(add_link(&c, 1, "", "/tmp/z").is_err());
         // похожий префикс без границы компонента не пересечение
-        assert!(add_link(&c, "1.Project2", "/tmp/g/1.Project2").is_ok());
+        assert!(add_link(&c, 1, "1.Project2", "/tmp/g/1.Project2").is_ok());
         assert_eq!(links(&c).unwrap().len(), 2);
         // docs-format меняется только без связей
         assert!(set(&c, "docs-format", "opendocument").is_err());
-        assert_eq!(remove_link(&c, "1.Project").unwrap().unwrap().id, a.id);
-        assert!(remove_link(&c, "nope").unwrap().is_none());
-        remove_link(&c, "1.Project2").unwrap();
+        assert_eq!(remove_link(&c, 1, "1.Project").unwrap().unwrap().id, a.id);
+        assert!(remove_link(&c, 1, "nope").unwrap().is_none());
+        remove_link(&c, 1, "1.Project2").unwrap();
         assert_eq!(set(&c, "docs-format", "opendocument").unwrap(), "opendocument");
     }
 
@@ -752,7 +810,7 @@ mod tests {
         assert!(!is_excluded("a", &[]));
 
         let c = mem();
-        let (l, _) = add_link(&c, "4.Archive", "/tmp/a").unwrap();
+        let (l, _) = add_link(&c, 1, "4.Archive", "/tmp/a").unwrap();
         assert_eq!(locate(&c, "4.Archive/2020/x").unwrap(), (l.clone(), "2020/x".to_string()));
         assert!(locate(&c, "4.Archive").unwrap_err().contains("root of a link"));
         assert!(locate(&c, "Other/x").unwrap_err().contains("not inside"));
@@ -764,7 +822,7 @@ mod tests {
         assert!(remove_exclusion(&c, &l, "2021").unwrap());
         assert!(!remove_exclusion(&c, &l, "2021").unwrap());
         // удаление связи уносит её исключения
-        remove_link(&c, "4.Archive").unwrap();
+        remove_link(&c, 1, "4.Archive").unwrap();
         let n: i64 = c.query_row("SELECT count(*) FROM exclusions", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
     }
@@ -773,12 +831,12 @@ mod tests {
     fn remove_link_with_nested_nodes() {
         // у настоящей связи узлы вложены друг в друга (папка, файлы внутри): родителя нельзя удалять раньше детей
         let c = mem();
-        let (l, _) = add_link(&c, "Tree", "/tmp/tree").unwrap();
+        let (l, _) = add_link(&c, 1, "Tree", "/tmp/tree").unwrap();
         c.execute("INSERT INTO nodes(id,account_id,parent_id,link_id) VALUES(1,1,NULL,?1)", [l.id]).unwrap();
         for i in 2..=6 {
             c.execute("INSERT INTO nodes(id,account_id,parent_id,link_id) VALUES(?1,1,?2,?3)", rusqlite::params![i, i - 1, l.id]).unwrap();
         }
-        assert!(remove_link(&c, "Tree").unwrap().is_some());
+        assert!(remove_link(&c, 1, "Tree").unwrap().is_some());
         let n: i64 = c.query_row("SELECT count(*) FROM nodes", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
         assert!(links(&c).unwrap().is_empty());
@@ -789,15 +847,15 @@ mod tests {
         let c = mem();
         c.execute("INSERT INTO nodes(account_id,sync) VALUES(1,1)", []).unwrap();
         c.execute("INSERT INTO nodes(account_id,sync) VALUES(1,1)", []).unwrap();
-        let (l, adopted) = add_link(&c, "sync-test", "/tmp/t").unwrap();
+        let (l, adopted) = add_link(&c, 1, "sync-test", "/tmp/t").unwrap();
         assert_eq!(adopted, 2);
         let n: i64 = c.query_row("SELECT count(*) FROM nodes WHERE link_id=?1", [l.id], |r| r.get(0)).unwrap();
         assert_eq!(n, 2);
         // вторая связь ничего не забирает
         c.execute("INSERT INTO nodes(account_id,sync) VALUES(1,1)", []).unwrap();
-        assert_eq!(add_link(&c, "other", "/tmp/o").unwrap().1, 0);
+        assert_eq!(add_link(&c, 1, "other", "/tmp/o").unwrap().1, 0);
         // удаление связи убирает её узлы
-        remove_link(&c, "sync-test").unwrap();
+        remove_link(&c, 1, "sync-test").unwrap();
         let left: i64 = c.query_row("SELECT count(*) FROM nodes", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 1);
     }
@@ -805,20 +863,20 @@ mod tests {
     #[test]
     fn pick_links_are_files_only_and_coexist_with_sublinks() {
         let c = mem();
-        add_link(&c, "Arch/Sub", "/tmp/culumbus-pk/Arch/Sub").unwrap();
+        add_link(&c, 1, "Arch/Sub", "/tmp/culumbus-pk/Arch/Sub").unwrap();
         // отметка файла в папке над связью: создаёт связь «отмеченные файлы», подпапочная связь остаётся
-        let l = add_pick(&c, "Arch", "/tmp/culumbus-pk/Arch", "a.pdf").unwrap();
+        let l = add_pick(&c, 1, "Arch", "/tmp/culumbus-pk/Arch", "a.pdf").unwrap();
         assert!(l.pick);
-        add_pick(&c, "Arch", "/ignored/второй вызов берёт готовую связь", "b.pdf").unwrap();
+        add_pick(&c, 1, "Arch", "/ignored/второй вызов берёт готовую связь", "b.pdf").unwrap();
         assert_eq!(picks(&c, l.id).unwrap(), ["a.pdf", "b.pdf"]);
         assert_eq!(links(&c).unwrap().len(), 1, "обычные связи не видят связь с отметками");
         assert_eq!(pick_links(&c).unwrap().len(), 1);
         // файл внутри обычной связи отмечать нельзя: там файлы уже синхронизируются
-        assert!(add_pick(&c, "Arch/Sub", "/tmp/culumbus-pk/other", "x.txt").is_err());
+        assert!(add_pick(&c, 1, "Arch/Sub", "/tmp/culumbus-pk/other", "x.txt").is_err());
         // обычная связь не может накрыть папку с отметками, ни по Drive, ни по диску
-        assert!(add_link(&c, "Arch", "/tmp/culumbus-pk/Arch2").is_err());
-        assert!(check_pick_overlap(&c, "Arch", "/tmp/culumbus-pk/Arch2").is_err());
-        assert!(check_pick_overlap(&c, "Arch/Deep", "/tmp/culumbus-pk/Arch/Deep").is_ok(), "подпапка не мешает");
+        assert!(add_link(&c, 1, "Arch", "/tmp/culumbus-pk/Arch2").is_err());
+        assert!(check_pick_overlap(&c, 1, "Arch", "/tmp/culumbus-pk/Arch2").is_err());
+        assert!(check_pick_overlap(&c, 1, "Arch/Deep", "/tmp/culumbus-pk/Arch/Deep").is_ok(), "подпапка не мешает");
         // снятие отметок: последняя убирает связь
         assert!(!remove_pick(&c, &l, "a.pdf").unwrap());
         assert!(remove_pick(&c, &l, "b.pdf").unwrap(), "без отметок связи нет");
@@ -831,17 +889,17 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(crate::db::SCHEMA).unwrap();
         ensure_account(&c, "a").unwrap();
-        assert!(root_files_link(&c).unwrap().is_none());
-        assert!(set_root_files(&c, true).is_err(), "без корневой папки нельзя");
+        assert!(root_files_link(&c, 1).unwrap().is_none());
+        assert!(set_root_files(&c, 1, true).is_err(), "без корневой папки нельзя");
         put_raw(&c, "root", "/tmp/culumbus-rf-root").unwrap();
-        add_link(&c, "A", "/tmp/culumbus-rf-root/A").unwrap();
-        set_root_files(&c, true).unwrap();
-        set_root_files(&c, true).unwrap(); // повторно: ничего
-        let l = root_files_link(&c).unwrap().unwrap();
+        add_link(&c, 1, "A", "/tmp/culumbus-rf-root/A").unwrap();
+        set_root_files(&c, 1, true).unwrap();
+        set_root_files(&c, 1, true).unwrap(); // повторно: ничего
+        let l = root_files_link(&c, 1).unwrap().unwrap();
         assert_eq!((l.drive_path.as_str(), l.local_dir.as_str()), (ROOT_FILES, "/tmp/culumbus-rf-root"));
         assert_eq!(links(&c).unwrap().len(), 1, "папочные связи не видят связь файлов корня");
         // папочная связь рядом с корнем не конфликтует с ней
-        add_link(&c, "B", "/tmp/culumbus-rf-root/B").unwrap();
+        add_link(&c, 1, "B", "/tmp/culumbus-rf-root/B").unwrap();
         // отдельный файл корня принадлежит связи файлов корня и исключается отдельно
         let (lk, rel) = locate(&c, "Server.docx").unwrap();
         assert_eq!((lk.drive_path.as_str(), rel.as_str()), ("/", "Server.docx"));
@@ -849,9 +907,9 @@ mod tests {
         add_exclusion(&c, &lk, &rel).unwrap();
         assert!(is_excluded("Server.docx", &exclusions(&c, lk.id).unwrap()));
         assert!(!is_excluded("Other.docx", &exclusions(&c, lk.id).unwrap()));
-        assert!(remove_link(&c, "/").is_err(), "обычным удалением её не убрать");
-        set_root_files(&c, false).unwrap();
-        assert!(root_files_link(&c).unwrap().is_none());
+        assert!(remove_link(&c, 1, "/").is_err(), "обычным удалением её не убрать");
+        set_root_files(&c, 1, false).unwrap();
+        assert!(root_files_link(&c, 1).unwrap().is_none());
         assert!(locate(&c, "Server.docx").is_err(), "без связи файлов корня файл ничей");
         assert_eq!(links(&c).unwrap().len(), 2);
     }
@@ -919,5 +977,41 @@ mod tests {
         let list = accounts(&c).unwrap();
         assert_eq!(list.iter().map(|a| (a.id, a.provider.as_str())).collect::<Vec<_>>(), vec![(g, "google"), (d, "dropbox"), (other, "google")]);
         assert_eq!(list[0].label, "me@x.com");
+    }
+
+    #[test]
+    fn same_drive_path_in_two_accounts() {
+        let c = mem();
+        let g = 1;
+        let d = find_or_add_account(&c, "dropbox", "me@x.com").unwrap();
+        // один путь Drive у двух аккаунтов: можно, пока локальные папки разные
+        add_link(&c, g, "Docs", "/tmp/culumbus-2a/g/Docs").unwrap();
+        add_link(&c, d, "Docs", "/tmp/culumbus-2a/d/Docs").unwrap();
+        assert!(add_link(&c, d, "Docs", "/tmp/culumbus-2a/d/Other").is_err(), "в одном аккаунте путь занят");
+        assert!(add_link(&c, d, "Other", "/tmp/culumbus-2a/g/Docs").is_err(), "локальная папка занята связью другого аккаунта");
+        assert!(add_link(&c, d, "Docs/sub", "/tmp/culumbus-2a/d/x").is_err(), "пересечение путей внутри аккаунта");
+        assert_eq!(links(&c).unwrap().len(), 2);
+        // поиск связи по пути
+        assert!(locate(&c, "Docs/a.txt").unwrap_err().contains("several accounts"), "без аккаунта неоднозначно");
+        let (l, rel) = locate_in(&c, Some(d), "Docs/a.txt").unwrap();
+        assert_eq!((l.account_id, rel.as_str()), (d, "a.txt"));
+        add_link(&c, g, "OnlyG", "/tmp/culumbus-2a/g/OnlyG").unwrap();
+        assert_eq!(locate(&c, "OnlyG/x").unwrap().0.account_id, g, "путь только у одного аккаунта находится без указания");
+        // убрать связь одного аккаунта не трогает другой
+        assert!(remove_link(&c, d, "Docs").unwrap().is_some());
+        assert_eq!(links(&c).unwrap().iter().filter(|l| l.drive_path == "Docs").count(), 1);
+        // выбор аккаунта по аргументу
+        assert!(resolve_account(&c, None).unwrap_err().contains("several accounts"));
+        assert_eq!(resolve_account(&c, Some("dropbox")).unwrap(), d);
+        assert_eq!(resolve_account(&c, Some(&g.to_string())).unwrap(), g);
+        find_or_add_account(&c, "google", "me@x.com").unwrap();
+        assert!(resolve_account(&c, Some("me@x.com")).unwrap_err().contains("several"), "одна почта у двух облаков");
+        assert!(resolve_account(&c, Some("nope")).is_err());
+        // файлы корня у каждого аккаунта свои
+        put_raw(&c, "root", "/tmp/culumbus-2a/root").unwrap();
+        set_root_files(&c, g, true).unwrap();
+        assert!(set_root_files(&c, d, true).is_err(), "та же локальная корневая папка занята");
+        assert!(root_files_link(&c, d).unwrap().is_none());
+        assert_eq!(root_files_links(&c).unwrap().len(), 1);
     }
 }

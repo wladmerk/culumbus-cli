@@ -451,7 +451,7 @@ pub fn run_link(
         rep.skipped = skipped;
         if o.apply {
             evs.push(Ev::new(t_now, &rep.link, "guard", "", rep.guard.as_deref().unwrap_or(""), "warn"));
-            events::add_many(conn, &events::compact(evs, 30))?;
+            events::add_many(conn, &events::compact(evs, 30).into_iter().map(|e| e.for_account(link.account_id)).collect::<Vec<_>>())?;
         }
         return Ok(rep);
     }
@@ -951,7 +951,7 @@ fn commit(cx: &Pass, conn: &mut Connection, sd: &Sides, jobs: &[Job], adopt: &[S
             evs.push(Ev::new(t_now, &rep.link, "adopt", p, "identical on both sides: nothing transferred", "ok"));
         }
     }
-    events::add_many(conn, &events::compact(evs, 30))?;
+    events::add_many(conn, &events::compact(evs, 30).into_iter().map(|e| e.for_account(link.account_id)).collect::<Vec<_>>())?;
     Ok(())
 }
 
@@ -999,7 +999,7 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
             return Err(format!("no link for `{only}`"));
         }
     } else {
-        all.extend(config::root_files_link(conn)?); // файлы корня идут последними
+        all.extend(config::root_files_links(conn)?); // файлы корня идут последними
     }
     let dir = config::dir()?;
     let mut out = vec![];
@@ -1021,8 +1021,17 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
             Ok(mut r) => {
                 succeeded += 1;
                 out.append(&mut r);
+                if !c.dry_run {
+                    let _ = conn.execute("UPDATE accounts SET state='ok' WHERE id=?1", [acc.id]);
+                }
             }
-            Err(e) => failed.push((acc, e, links)),
+            Err(e) => {
+                if !c.dry_run {
+                    let st = if e.contains("invalid_grant") { "needs_reauth" } else { "error" };
+                    let _ = conn.execute("UPDATE accounts SET state=?2 WHERE id=?1", rusqlite::params![acc.id, st]);
+                }
+                failed.push((acc, e, links))
+            }
         }
         if live.is_paused() && !c.dry_run {
             break;
@@ -1033,7 +1042,7 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
     }
     for (acc, e, links) in failed {
         if o.as_ref().map_or(false, |o| o.apply) {
-            events::log_problem(conn, &acc.label, &e);
+            events::log_problem(conn, acc.id, &acc.label, &e);
         }
         for l in links {
             out.push(Report { link: l.drive_path.clone(), error: Some(e.clone()), ..Default::default() });
@@ -1070,7 +1079,7 @@ fn run_account(
             Ok(r) => r,
             Err(e) => {
                 if o.apply {
-                    events::log_problem(conn, &l.drive_path, &e);
+                    events::log_problem(conn, l.account_id, &l.drive_path, &e);
                 }
                 Report { link: l.drive_path.clone(), error: Some(e), ..Default::default() }
             }
@@ -1082,7 +1091,7 @@ fn run_account(
 /// Запоминает итог прохода в настройках: `culumbus status` показывает его и без демона.
 pub fn record_pass(conn: &mut Connection, result: &Result<Vec<Report>, String>) {
     if let Err(e) = result {
-        events::log_problem(conn, "", e);
+        events::log_problem(conn, 0, "", e);
     }
     let v = match result {
         Ok(r) => json!({ "time": now(), "reports": r.iter().map(Report::to_json).collect::<Vec<_>>(), "error": null }),
@@ -1176,7 +1185,7 @@ mod tests {
         let loc = d.join("loc");
         std::fs::create_dir_all(&loc).unwrap();
         config::ensure_account(&conn, "t@example.com").unwrap();
-        let (link, _) = config::add_link(&conn, "sub", &loc.to_string_lossy()).unwrap();
+        let (link, _) = config::add_link(&conn, 1, "sub", &loc.to_string_lossy()).unwrap();
         (conn, link, loc, vec![item("F", "sub", "R", 1, "", 0)])
     }
 

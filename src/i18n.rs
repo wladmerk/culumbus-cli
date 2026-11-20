@@ -60,6 +60,9 @@ pub fn tr(lang: &str, ru: &str) -> String {
             return pick(format!("Syncing: {done} of {total}"), format!("Synchronisierung: {done} von {total}"));
         }
     }
+    if let Some(l) = ru.strip_prefix("Проблема с аккаунтом: ") {
+        return pick(format!("Problem with the account: {l}"), format!("Problem mit dem Konto: {l}"));
+    }
     if let Some(n) = ru.strip_prefix("Конфликтов ждёт вашего решения: ") {
         return pick(format!("Conflicts waiting for your decision: {n}"), format!("Konflikte warten auf Ihre Entscheidung: {n}"));
     }
@@ -80,6 +83,7 @@ mod tests {
         assert_eq!(tr("de", "Синхронизация: 3 из 10"), "Synchronisierung: 3 von 10");
         assert_eq!(tr("en", "Конфликтов ждёт вашего решения: 2"), "Conflicts waiting for your decision: 2");
         assert_eq!(tr("de", "Всё синхронизировано"), "Alles synchronisiert");
+        assert_eq!(tr("en", "Проблема с аккаунтом: Dropbox"), "Problem with the account: Dropbox");
         assert_eq!(tr("en", "что-то новое"), "что-то новое", "unknown text is left as it is");
     }
 

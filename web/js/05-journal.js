@@ -1,5 +1,5 @@
 /* ---------- экран «Журнал» ---------- */
-const J = { pending: [], filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '', attention: [], top: 0, view: 'events', ncopies: 12, sel: {} };
+const J = { acc: 0, pending: [], filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '', attention: [], top: 0, view: 'events', ncopies: 12, sel: {} };
 const JPAGE = 10, JMORE = 25; // журнал короткий: десять последних событий, дальше по кнопке
 const JF = [['all', T('Все'), {}], ['load', T('Загрузки'), { kind: 'download,upload' }], ['del', T('Удаления'), { kind: 'trash_cloud,trash_local' }], ['conf', T('Конфликты'), { kind: 'conflict,conflict_copy' }], ['err', T('Ошибки'), { problems: '1' }]];
 async function loadJournal(more) {
@@ -7,6 +7,7 @@ async function loadJournal(more) {
   J.loading = true;
   try {
     const q = new URLSearchParams({ limit: String(more ? JMORE : JPAGE), ...JF.find((x) => x[0] === J.filter)[2] });
+    if (J.acc) q.set('account', String(J.acc));
     if (more && J.next) q.set('before', J.next);
     const r = await api('GET', '/api/log?' + q);
     J.events = more ? J.events.concat(r.events) : r.events; J.next = r.next;
@@ -26,6 +27,7 @@ async function freshJournal() {
   try {
     if (S.st && S.st.pending_conflicts !== J.pending.length) { const c = await api('GET', '/api/conflicts'); J.pending = c.pending || []; redrawPage('journal'); }
     const q = new URLSearchParams({ limit: '50', after: String(J.top), ...JF.find((x) => x[0] === J.filter)[2] });
+    if (J.acc) q.set('account', String(J.acc));
     const r = await api('GET', '/api/log?' + q);
     if (!r.events.length) return;
     J.events = r.events.concat(J.events); J.top = r.events[0].id;
@@ -79,6 +81,8 @@ async function setSetting(key, value, msg) {
 }
 function eventsView(rows, cols) {
   return h('div', { style: 'display:flex;flex-direction:column;gap:20px' },
+    accounts().length > 1 ? h('div', { class: 'acct-tabs', role: 'group', 'aria-label': t('Облака') },
+      [[0, t('Все')], ...accounts().map((a) => [a.id, acctName(a)])].map(([id, text]) => h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.acc === id), onclick: () => { J.acc = id; J.loaded = false; J.next = null; loadJournal(false); }, text }))) : null,
     h('div', { class: 'chips', role: 'group', 'aria-label': t('Фильтр событий') }, JF.map(([id, label]) => h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.filter === id), onclick: () => { J.filter = id; J.loaded = false; J.next = null; loadJournal(false); }, text: t(label) })),
       J.events.length ? h('button', { class: 'pill', type: 'button', style: 'margin-left:auto', onclick: () => clearJournal(J.filter), text: J.filter === 'all' ? t('Очистить журнал') : t('Очистить: {v}', { v: t(JCLEAR[J.filter][1]) }) }) : null),
     h('div', { class: 'card', style: 'padding:8px 8px 8px' }, h('div', { class: 'table' }, h('div', { class: 'in', style: 'min-width:640px' },
@@ -122,7 +126,7 @@ function pageJournal() {
   if (!J.loaded && !J.loading) loadJournal(false);
   const cols = 'grid-template-columns: 130px 1.1fr 2.6fr 120px';
   const rows = J.events.map((e, i) => h('div', { class: 'tr' + (i === J.events.length - 1 && !J.next ? ' last' : ''), style: cols },
-    h('div', { class: 'muted', text: when(e.ts) }), h('div', { class: 'b', text: linkName(e.link) }), h('div', { text: eventText(e) }), levelCell(e.level)));
+    h('div', { class: 'muted', text: when(e.ts) }), h('div', { class: 'b' }, (accounts().length > 1 && acctById(e.account)) ? h('span', { class: 'badge-cl' }, cloudMark(acctById(e.account).provider)) : null, linkName(e.link)), h('div', { text: eventText(e) }), levelCell(e.level)));
   const main = h('main', { class: 'main' },
     h('div', { class: 'head' }, h('div', null, h('h1', { text: t('Журнал') }), h('div', { class: 'sub', text: t('Что программа сделала с файлами. Удаления идут только в корзину, ничего не стирается насовсем.') }))),
     pendingCard(),

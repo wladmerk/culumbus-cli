@@ -35,6 +35,7 @@ const ICONS = {
   alert: ['M12 3l10 18H2z', 'M12 10v5', 'M12 18v.5'],
   file: ['M6 3h8l4 4v14H6z', 'M14 3v4h4'],
   help: ['M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18', 'M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8', 'M12 16.8v.2'],
+  plus: ['M12 5v14M5 12h14'],
   chev: ['M9 6l6 6-6 6'],
   pause: ['M8 5v14M16 5v14'],
   play: ['M7 4l13 8-13 8z'],
@@ -46,6 +47,16 @@ function icon(name, size = 20) {
   for (const d of ICONS[name] || []) { const p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', d); s.append(p); }
   return s;
 }
+/* ---------- облака и аккаунты ---------- */
+const PROV = { google: ['Google Drive', 'G'], dropbox: ['Dropbox', 'D'], onedrive: ['OneDrive', 'O'] };
+const accounts = () => (S.st && S.st.accounts) || [];
+const acctById = (id) => accounts().find((a) => a.id === id);
+const provName = (p) => (PROV[p] || [p])[0];
+const acctName = (a) => `${provName(a.provider)} · ${a.label || a.email}`;
+const acctState = (a) => (!a.signed_in || a.state === 'needs_reauth' ? 'warn' : a.state === 'error' ? 'err' : 'ok');
+const acctStateText = (a) => (acctState(a) === 'warn' ? t('Нужен вход') : acctState(a) === 'err' ? t('Ошибка') : t('Работает'));
+/* значок облака: буква на цветном круге (цвет задаёт класс cl-google, cl-dropbox, cl-onedrive) */
+function cloudMark(provider) { return h('span', { class: 'cl-mark cl-' + provider, 'aria-hidden': 'true', title: provName(provider), text: (PROV[provider] || ['', '?'])[1] }); }
 function bytes(n) {
   if (n == null) return '—';
   const u = [t('Б'), t('КБ'), t('МБ'), t('ГБ'), t('ТБ')];

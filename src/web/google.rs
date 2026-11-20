@@ -114,8 +114,12 @@ pub(super) fn api_google_finish(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Str
     Ok(json!({"ok": true, "email": email}))
 }
 
-pub(super) fn api_google_logout(ctx: &Ctx) -> Result<Value, (u16, String)> {
-    let id = db(ctx).ok().and_then(|c| config::default_account(&c).ok()).unwrap_or(1);
+pub(super) fn api_google_logout(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req).unwrap_or(Value::Null);
+    let id = match db(ctx) {
+        Ok(c) => acc_arg(&c, b.get("account")).or_else(|e| if b.get("account").map_or(false, |v| !v.is_null()) { Err(e) } else { Ok(1) })?,
+        Err(_) => 1,
+    };
     config::remove_token_in(&ctx.dir, id).map_err(|e| (500, e))?;
     Ok(json!({"ok": true}))
 }

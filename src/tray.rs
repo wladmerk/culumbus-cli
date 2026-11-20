@@ -371,7 +371,16 @@ pub fn run() -> Result<(), String> {
         let pal = palette(&style_now(&conn), dark);
         let status = daemon::request(&json!({"cmd": "status"}), Duration::from_secs(2)).ok();
         let signed_in = config::dir().map_or(false, |d| config::any_token_in(&d));
-        let (look0, text0) = classify(status.as_ref(), signed_in);
+        let (mut look0, mut text0) = classify(status.as_ref(), signed_in);
+        // проблема в одном из аккаунтов (нужен вход или сбой прохода) важнее «всё синхронизировано»
+        if look0 == Look::Ok {
+            if let Ok(a) = config::accounts(&conn) {
+                if let Some(bad) = a.iter().find(|a| a.state != "ok") {
+                    look0 = Look::Problem;
+                    text0 = format!("Проблема с аккаунтом: {}", bad.label);
+                }
+            }
+        }
         let lang = crate::i18n::current(&conn);
         let now = (look0, crate::i18n::tr(lang, &text0), pal, lang);
         if now != last {

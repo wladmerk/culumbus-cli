@@ -11,6 +11,20 @@ const NAV = [
 const route = () => { const r = location.hash.replace(/^#\/?/, '').split('?')[0]; return r === 'connect' || NAV.some((n) => n[0] === r) ? r : 'status'; };
 
 /* ---------- каркас ---------- */
+function cloudsBlock(initials, email, acc) {
+  const accs = accounts();
+  if (!accs.length) {
+    return h('div', { class: 'account' },
+      h('div', { class: 'who' }, h('div', { class: 'avatar', text: initials }), h('div', { class: 'name', text: acc && acc.signed_in ? 'Google Drive' : t('Нет входа') })),
+      h('div', { class: 'mail', text: email || (acc && acc.signed_in ? t('Вход выполнен') : t('Вход в Google не выполнен')) }));
+  }
+  return h('div', { class: 'clouds' }, h('div', { class: 'cl-h', text: t('Облака') }),
+    accs.map((a) => h('a', { class: 'cl-item', href: '#/folders?account=' + a.id, title: acctName(a) },
+      cloudMark(a.provider), h('span', { class: 'cl-name', text: a.label || a.email }),
+      h('span', { class: 'dot ' + acctState(a), role: 'img', 'aria-label': acctStateText(a), title: acctStateText(a) }))),
+    h('a', { class: 'cl-add', href: '#/connect' }, icon('plus', 16), t('Добавить облако')));
+}
+
 function shell(page, main, side) {
   const st = S.st, acc = st && st.account;
   const email = acc && acc.email && acc.email.includes('@') ? acc.email : '';
@@ -18,10 +32,7 @@ function shell(page, main, side) {
   const nav = h('nav', { class: 'nav', 'aria-label': t('Разделы') },
     h('div', { class: 'brand' }, h('img', { class: 'logo', src: LOGO, alt: '' }), h('div', null, h('div', { text: 'Culumbus' }), st && st.version ? h('div', { class: 'ver', text: t('версия ') + st.version }) : null)),
     h('div', { class: 'menu' }, NAV.map(([id, title, ic]) => h('a', { href: '#/' + id, 'aria-current': id === page || (page === 'connect' && id === 'settings') ? 'page' : null }, icon(ic), t(title)))),
-    h('div', { class: 'navfoot' },
-      h('div', { class: 'account' },
-        h('div', { class: 'who' }, h('div', { class: 'avatar', text: initials }), h('div', { class: 'name', text: acc && acc.signed_in ? 'Google Drive' : t('Нет входа') })),
-        h('div', { class: 'mail', text: email || (acc && acc.signed_in ? t('Вход выполнен') : t('Вход в Google не выполнен')) }))));
+    h('div', { class: 'navfoot' }, cloudsBlock(initials, email, acc)));
   return h('div', { class: 'wrap' }, h('div', { class: 'shell' + (side ? '' : ' noside') }, nav, main, side));
 }
 
@@ -95,8 +106,9 @@ function pageStatus() {
   const folders = (st.links_list.length || rfRow)
     ? h('div', { class: 'rows' }, topLinks.map((l) => {
         const [cls, label] = linkState(l);
+        const ac = accounts().length > 1 ? acctById(l.account) : null;
         return h('div', { class: 'row' },
-          h('div', { class: 'tile' }, icon('folder', 22)),
+          h('div', { class: 'tile' }, ac ? cloudMark(ac.provider) : icon('folder', 22)),
           h('div', { class: 'grow' }, h('div', { class: 't', text: l.drive_path }), h('div', { class: 's', text: l.local_dir + (l.files_only ? t(' · только отмеченные файлы: {picked}', { picked: l.picked }) : '') + (l.excluded.length ? t(' · исключено: {length}', { length: l.excluded.length }) : '') })),
           h('div', { class: 'size', text: bytes(l.size) }),
           h('span', { class: 'chip ' + cls, text: label }));

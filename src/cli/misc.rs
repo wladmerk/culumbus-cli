@@ -131,7 +131,7 @@ pub(crate) fn log_cmd(json: bool, limit: usize, link: Option<String>, kind: Opti
         out(json, || format!("cleared {n} event(s)"), || json!({"cleared": n}));
         return Ok(0);
     }
-    let rows = events::list(&conn, &events::Filter { link, kind, problems, before_id: None, after_id: None, since_ts: None }, limit)?;
+    let rows = events::list(&conn, &events::Filter { link, kind, problems, before_id: None, after_id: None, since_ts: None, account: None }, limit)?;
     if json {
         println!("{}", json!({"events": rows.iter().map(|(id, e)| e.to_json(*id)).collect::<Vec<_>>()}));
     } else if rows.is_empty() {

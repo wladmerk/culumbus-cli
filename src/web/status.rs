@@ -33,7 +33,7 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
         let excluded = config::exclusions(&conn, l.id).unwrap_or_default();
         let report = reports.iter().find(|r| r["link"] == l.drive_path.as_str()).cloned();
         let picked = if l.pick { config::picks(&conn, l.id).map(|p| p.len() as i64).ok() } else { None };
-        rows.push(json!({"id": l.id, "drive_path": l.drive_path, "local_dir": l.local_dir, "items": items, "size": size,
+        rows.push(json!({"id": l.id, "account": l.account_id, "drive_path": l.drive_path, "local_dir": l.local_dir, "items": items, "size": size,
                          "excluded": excluded, "last": report, "files_only": l.pick, "picked": picked}));
     }
     let email: Option<String> = conn.query_row("SELECT email FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).ok();
@@ -41,7 +41,7 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let accounts: Vec<Value> = config::accounts(&conn)
         .unwrap_or_default()
         .iter()
-        .map(|a| json!({"id": a.id, "provider": a.provider, "email": a.email, "label": a.label, "signed_in": config::has_token_in(&ctx.dir, a.id)}))
+        .map(|a| json!({"id": a.id, "provider": a.provider, "email": a.email, "label": a.label, "state": a.state, "signed_in": config::has_token_in(&ctx.dir, a.id)}))
         .collect();
     let free = links.first().and_then(|l| disk_free(&l.local_dir));
     st["ok"] = json!(true);
@@ -50,7 +50,7 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     st["links_list"] = json!(rows);
     st["totals"] = json!({"links": links.len(), "items": items_total, "size": size_total, "disk_free": free});
     st["pending_conflicts"] = json!(crate::pending::count(&conn));
-    st["root_files"] = json!({"enabled": config::root_files_link(&conn).ok().flatten().map(|l| l.local_dir)});
+    st["root_files"] = json!({"enabled": config::root_files_links(&conn).ok().and_then(|v| v.into_iter().next()).map(|l| l.local_dir)});
     st["account"] = json!({"signed_in": signed_in, "email": email, "client": ctx.dir.join("client.json").exists()});
     st["accounts"] = json!(accounts);
     st["settings"] = json!({"conflict": config::get(&conn, "conflict").ok(), "poll_interval": config::get(&conn, "poll-interval").ok(),
@@ -67,6 +67,7 @@ pub(super) fn api_log(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         before_id: req.query.get("before").and_then(|v| v.parse().ok()),
         after_id: req.query.get("after").and_then(|v| v.parse().ok()),
         since_ts: req.query.get("since").and_then(|v| v.parse().ok()),
+        account: req.query.get("account").and_then(|v| v.parse().ok()),
     };
     let limit = req.query.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 500);
     let rows = events::list(&conn, &f, limit).map_err(|e| (500, e))?;

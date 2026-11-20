@@ -16,16 +16,23 @@ pub struct Ev {
     pub detail: String,
     /// "ok" | "warn" | "error"
     pub level: String,
+    /// Аккаунт облака (0: не относится к аккаунту).
+    pub account: i64,
 }
 
 impl Ev {
     pub fn new(ts: i64, link: &str, kind: &str, path: &str, detail: &str, level: &str) -> Ev {
-        Ev { ts, link: link.into(), kind: kind.into(), path: path.into(), detail: detail.into(), level: level.into() }
+        Ev { ts, link: link.into(), kind: kind.into(), path: path.into(), detail: detail.into(), level: level.into(), account: 1 }
+    }
+
+    pub fn for_account(mut self, account: i64) -> Ev {
+        self.account = account;
+        self
     }
 
     pub fn to_json(&self, id: i64) -> Value {
         json!({"id": id, "ts": self.ts, "link": self.link, "kind": self.kind, "path": self.path,
-               "detail": self.detail, "level": self.level})
+               "detail": self.detail, "level": self.level, "account": self.account})
     }
 }
 
@@ -41,8 +48,8 @@ pub fn add_many(conn: &mut Connection, evs: &[Ev]) -> Result<(), String> {
     let tx = conn.transaction().map_err(e)?;
     for v in evs {
         tx.execute(
-            "INSERT INTO events(ts,link,kind,path,detail,level) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![v.ts, v.link, v.kind, v.path, v.detail, v.level],
+            "INSERT INTO events(ts,link,kind,path,detail,level,account_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![v.ts, v.link, v.kind, v.path, v.detail, v.level, v.account],
         )
         .map_err(e)?;
     }
@@ -80,19 +87,19 @@ pub fn compact(evs: Vec<Ev>, max: usize) -> Vec<Ev> {
 
 /// Записать проблему (ошибка прохода и т. п.), но не повторять ту же самую чаще, чем раз в 10 минут:
 /// при долгом сбое сети журнал не должен зарастать одинаковыми строками.
-pub fn log_problem(conn: &mut Connection, link: &str, detail: &str) {
+pub fn log_problem(conn: &mut Connection, account: i64, link: &str, detail: &str) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let last: Option<(i64, String)> = conn
         .query_row(
-            "SELECT ts,detail FROM events WHERE link=?1 AND kind='error' AND path='' ORDER BY id DESC LIMIT 1",
-            [link],
+            "SELECT ts,detail FROM events WHERE link=?1 AND account_id=?2 AND kind='error' AND path='' ORDER BY id DESC LIMIT 1",
+            params![link, account],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok();
     if matches!(&last, Some((t, d)) if d == detail && ts - t < 600) {
         return;
     }
-    let _ = add_many(conn, &[Ev::new(ts, link, "error", "", detail, "error")]);
+    let _ = add_many(conn, &[Ev::new(ts, link, "error", "", detail, "error").for_account(account)]);
 }
 
 /// Отбор событий для показа.
@@ -109,6 +116,8 @@ pub struct Filter {
     pub after_id: Option<i64>,
     /// Только события не старше этого времени (секунды Unix).
     pub since_ts: Option<i64>,
+    /// Только события этого аккаунта.
+    pub account: Option<i64>,
 }
 
 /// Удалить события (все, либо только указанных видов, либо только предупреждения и ошибки); возвращает число удалённых.
@@ -125,17 +134,17 @@ pub fn clear(conn: &Connection, kind: Option<&str>, problems: bool) -> Result<us
 pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<(i64, Ev)>, String> {
     let mut st = conn
         .prepare(
-            "SELECT id,ts,link,kind,path,detail,level FROM events
-             WHERE (?1 IS NULL OR link=?1) AND (?2 IS NULL OR instr(',' || ?2 || ',', ',' || kind || ',') > 0) AND (?3=0 OR level<>'ok')
+            "SELECT id,ts,link,kind,path,detail,level,account_id FROM events
+             WHERE (?8 IS NULL OR account_id=?8) AND (?1 IS NULL OR link=?1) AND (?2 IS NULL OR instr(',' || ?2 || ',', ',' || kind || ',') > 0) AND (?3=0 OR level<>'ok')
                AND (?4 IS NULL OR id<?4) AND (?6 IS NULL OR id>?6) AND (?7 IS NULL OR ts>=?7)
              ORDER BY id DESC LIMIT ?5",
         )
         .map_err(e)?;
     let rows = st
-        .query_map(params![f.link, f.kind, f.problems as i64, f.before_id, limit as i64, f.after_id, f.since_ts], |r| {
+        .query_map(params![f.link, f.kind, f.problems as i64, f.before_id, limit as i64, f.after_id, f.since_ts, f.account], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
-                Ev { ts: r.get(1)?, link: r.get(2)?, kind: r.get(3)?, path: r.get(4)?, detail: r.get(5)?, level: r.get(6)? },
+                Ev { ts: r.get(1)?, link: r.get(2)?, kind: r.get(3)?, path: r.get(4)?, detail: r.get(5)?, level: r.get(6)?, account: r.get(7)? },
             ))
         })
         .map_err(e)?;
@@ -165,9 +174,9 @@ mod tests {
         assert_eq!(c.iter().filter(|e| e.link == "B").count(), 1);
 
         let mut db = mem();
-        log_problem(&mut db, "", "network down");
-        log_problem(&mut db, "", "network down");
-        log_problem(&mut db, "", "other");
+        log_problem(&mut db, 1, "", "network down");
+        log_problem(&mut db, 1, "", "network down");
+        log_problem(&mut db, 1, "", "other");
         let n: i64 = db.query_row("SELECT count(*) FROM events", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 2, "та же ошибка подряд пишется один раз");
     }
