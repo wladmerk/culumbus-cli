@@ -610,6 +610,10 @@ fn every_interface_string_is_translated() {
             keys.insert(k);
         }
         let rest = without_keys_and_comments(&src);
+        // локальная переменная или параметр `t` перекрыла бы функцию перевода t()
+        for bad in ["const t ", "let t ", " t = ", ", t =", "(t) =>", "(t,", " t =>", "(t)"] {
+            assert!(!rest.contains(bad), "{name}: `{bad}` shadows the translation function t()");
+        }
         let cyr: Vec<&str> = rest.lines().filter(|l| !l.starts_with("const LANGS")).filter(|l| l.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))).collect();
         assert!(cyr.is_empty(), "{name}: Russian text outside t()/T(): {cyr:?}");
     }

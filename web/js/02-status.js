@@ -69,7 +69,7 @@ async function doSync() {
 }
 
 function pageStatus() {
-  const st = S.st, p = st.progress, t = st.totals, acc = st.account;
+  const st = S.st, p = st.progress, tot = st.totals, acc = st.account;
   const state = st.state;
 
   const banners = [];
@@ -111,9 +111,9 @@ function pageStatus() {
         h('button', { class: 'btn primary' + (p.active ? ' busy' : ''), type: 'button', disabled: st.paused || p.active || !acc.signed_in, 'aria-busy': p.active ? 'true' : null, onclick: doSync }, icon('sync', 18), t('Синхронизировать сейчас')))),
     banners,
     h('div', { class: 'cards' },
-      h('div', { class: 'stat' }, h('div', { class: 'l', text: t('Папок') }), h('div', { class: 'v', text: nf.format(t.links) })),
-      h('div', { class: 'stat' }, h('div', { class: 'l', text: t('Элементов') }), h('div', { class: 'v', text: nf.format(t.items) })),
-      h('div', { class: 'stat' }, h('div', { class: 'l', text: t('На диске') }), h('div', { class: 'v', text: bytes(t.size) }))),
+      h('div', { class: 'stat' }, h('div', { class: 'l', text: t('Папок') }), h('div', { class: 'v', text: nf.format(tot.links) })),
+      h('div', { class: 'stat' }, h('div', { class: 'l', text: t('Элементов') }), h('div', { class: 'v', text: nf.format(tot.items) })),
+      h('div', { class: 'stat' }, h('div', { class: 'l', text: t('На диске') }), h('div', { class: 'v', text: bytes(tot.size) }))),
     h('section', { class: 'rows' }, h('div', { class: 'section-head' }, h('h2', { text: t('Папки') }), h('a', { class: 'more', href: '#/folders', text: t('Все папки') })), folders));
 
   /* правая панель */
@@ -126,7 +126,7 @@ function pageStatus() {
     h('div', { class: 'kv' }, h('span', { text: t('Следит за') }), h('span', { text: count(st.watching, [T('папкой'), T('папками'), T('папками')]) })),
     h('div', { class: 'kv' }, h('span', { text: t('Проверка Drive каждые') }), h('span', { text: t('{poll_interval} с', { poll_interval: st.poll_interval }) })),
     h('div', { class: 'kv' }, h('span', { text: t('Следующая через') }), h('span', { id: 'countdown', text: st.paused ? '—' : t('{v} с', { v: Math.max(0, Math.round(S.nextAt - Date.now() / 1000)) }) })),
-    h('div', { class: 'kv' }, h('span', { text: t('Свободно на диске') }), h('span', { text: bytes(t.disk_free) })),
+    h('div', { class: 'kv' }, h('span', { text: t('Свободно на диске') }), h('span', { text: bytes(tot.disk_free) })),
     h('div', { class: 'kv' }, h('span', { text: t('Побеждает при конфликте') }), h('span', { text: st.settings.conflict === 'local' ? t('этот компьютер') : t('облако') })));
 
   const parts = [h('h2', { text: t('Сводка') }), summary];

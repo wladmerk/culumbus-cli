@@ -70,10 +70,10 @@ function ago(ts) {
   return new Date(ts * 1000).toLocaleDateString(LOCALES[LANG]);
 }
 function when(ts) {
-  const d = new Date(ts * 1000), t = new Date();
+  const d = new Date(ts * 1000), now = new Date();
   const hm = d.toLocaleTimeString(LOCALES[LANG], { hour: '2-digit', minute: '2-digit' });
   const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((day(t) - day(d)) / 864e5);
+  const diff = Math.round((day(now) - day(d)) / 864e5);
   if (diff === 0) return t('сегодня {hm}', { hm: hm });
   if (diff === 1) return t('вчера {hm}', { hm: hm });
   return d.toLocaleDateString(LOCALES[LANG], { day: '2-digit', month: '2-digit' }) + ' ' + hm;
@@ -81,10 +81,10 @@ function when(ts) {
 let toastTimer = 0;
 function toast(msg, isErr) {
   document.querySelector('.toast')?.remove();
-  const t = h('div', { class: 'toast' + (isErr ? ' err' : ''), role: 'status', text: msg });
-  document.body.append(t);
+  const el = h('div', { class: 'toast' + (isErr ? ' err' : ''), role: 'status', text: msg });
+  document.body.append(el);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.remove(), 4500);
+  toastTimer = setTimeout(() => el.remove(), 4500);
 }
 
 /* ---------- выбор папки на диске ---------- */
@@ -190,9 +190,9 @@ async function api(method, path, body) {
 /* ---------- тема ---------- */
 const THEMES = [['light', T('Светлая'), T('Светлая тема')], ['dark', T('Тёмная'), T('Тёмная тема')], ['system', T('Авто'), T('Как в системе')]];
 function getTheme() { try { return localStorage.getItem('culumbus-theme') || localStorage.getItem('gdsync-theme') || 'system'; } catch { return 'system'; } }
-function setTheme(t) {
-  try { localStorage.setItem('culumbus-theme', t); } catch { /* нет хранилища: тема только на сессию */ }
-  document.documentElement.dataset.theme = t;
+function setTheme(theme) {
+  try { localStorage.setItem('culumbus-theme', theme); } catch { /* нет хранилища: тема только на сессию */ }
+  document.documentElement.dataset.theme = theme;
   render(true);
 }
 document.documentElement.dataset.theme = getTheme();
