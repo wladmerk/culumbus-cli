@@ -39,7 +39,18 @@ use {conflicts::*, fs::*, google::*, http::*, links::*, status::*, drive_tree::*
 
 const INDEX: &str = include_str!("../../web/index.html");
 const CSS: &str = include_str!("../../web/app.css");
-const JS: &str = include_str!("../../web/app.js");
+/// Скрипт интерфейса склеен из частей `web/js/` по порядку: все они лежат в одной области видимости (одно замыкание
+/// открывается в первой части и закрывается в последней).
+const JS: &str = concat!(
+    include_str!("../../web/js/01-core.js"),
+    include_str!("../../web/js/02-status.js"),
+    include_str!("../../web/js/03-folders.js"),
+    include_str!("../../web/js/04-redraw.js"),
+    include_str!("../../web/js/05-journal.js"),
+    include_str!("../../web/js/06-settings.js"),
+    include_str!("../../web/js/07-connect.js"),
+    include_str!("../../web/js/08-main.js"),
+);
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
 
