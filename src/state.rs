@@ -33,7 +33,7 @@ pub fn fs_sig(l: &Local) -> (i64, i64) {
 }
 
 pub fn cl_of(i: &Item) -> Cl {
-    Cl { gdoc: i.is_gdoc(), modified_ms: i.modified_ms, md5: i.md5.clone(), rev_ms: i.head_rev_ms }
+    Cl { gdoc: i.is_gdoc(), modified_ms: i.modified_ms, hash: i.hash.clone(), rev_ms: i.head_rev_ms }
 }
 
 /// Версия схемы: 1 = первая; 2 = fs_items.ino и cl_items.rev_ms (переименования и ревизии документов);
@@ -159,7 +159,7 @@ pub fn record_in(
             "INSERT INTO cl_items(node_id,cl_id,name,kind,mime,modified_ms,version,md5,size,rev_ms)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
              ON CONFLICT(node_id) DO UPDATE SET cl_id=?2,name=?3,kind=?4,mime=?5,modified_ms=?6,version=?7,md5=?8,size=?9,rev_ms=?10",
-            params![node, it.id, it.name, ck, it.mime, it.modified_ms, it.version, it.md5, it.size, it.head_rev_ms],
+            params![node, it.id, it.name, ck, it.mime, it.modified_ms, it.version, it.hash, it.size, it.head_rev_ms],
         )
         .map_err(e)?;
         ids.insert(rel.clone(), node);
@@ -221,7 +221,7 @@ pub fn load_base_in(conn: &Connection, link: Option<i64>) -> Result<HashMap<Stri
                 node: r.0,
                 cl_id: r.5.clone(),
                 fs: (r.3, r.4),
-                cl: Cl { gdoc: r.6 == "gdoc", modified_ms: r.7, md5: r.8.clone(), rev_ms: r.11 },
+                cl: Cl { gdoc: r.6 == "gdoc", modified_ms: r.7, hash: r.8.clone(), rev_ms: r.11 },
                 ino: r.9.map(|i| i as u64),
                 dir: r.10 == "dir",
             },
@@ -436,7 +436,7 @@ mod tests {
             mime: mime.into(),
             parent: None,
             modified_ms: version.unwrap_or(0) * 10_000,
-            md5: md5.map(String::from),
+            hash: md5.map(String::from),
             size: None,
             version,
             trashed: false,
@@ -456,7 +456,7 @@ mod tests {
             node,
             cl_id: cl_id.into(),
             fs,
-            cl: Cl { gdoc: false, modified_ms: 0, md5: None, rev_ms: None },
+            cl: Cl { gdoc: false, modified_ms: 0, hash: None, rev_ms: None },
             ino,
             dir,
         }

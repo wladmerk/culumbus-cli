@@ -33,11 +33,11 @@ fn fetch(access: &str, it: &drive::Item, dest: &Path) -> Result<bool, String> {
     if it.is_folder() {
         std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     } else if let Some(m) = drive::export_mime(&it.mime, "office") {
-        apply::store_over(dest, &it.id, it.modified_ms, None, |w| drive::export(access, &it.id, m, w))?;
+        apply::store_over(dest, &it.id, it.modified_ms, None, culumbus::hash::HashKind::Md5, |w| drive::export(access, &it.id, m, w))?;
     } else if it.mime.starts_with("application/vnd.google-apps.") {
         return Ok(false);
     } else {
-        apply::store_over(dest, &it.id, it.modified_ms, it.md5.as_deref(), |w| drive::download(access, &it.id, w))?;
+        apply::store_over(dest, &it.id, it.modified_ms, it.hash.as_deref(), culumbus::hash::HashKind::Md5, |w| drive::download(access, &it.id, w))?;
     }
     Ok(true)
 }

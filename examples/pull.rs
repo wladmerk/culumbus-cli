@@ -39,12 +39,12 @@ fn main() -> Result<(), String> {
         }
         let id = it.id.as_str();
         let r = if let Some(m) = drive::export_mime(&it.mime, "office") {
-            apply::store(&dest, id, it.modified_ms, None, |w| drive::export(&access, id, m, w))
+            apply::store(&dest, id, it.modified_ms, None, culumbus::hash::HashKind::Md5, |w| drive::export(&access, id, m, w))
         } else if it.mime.starts_with("application/vnd.google-apps.") {
             skipped += 1;
             continue;
         } else {
-            apply::store(&dest, id, it.modified_ms, it.md5.as_deref(), |w| {
+            apply::store(&dest, id, it.modified_ms, it.hash.as_deref(), culumbus::hash::HashKind::Md5, |w| {
                 drive::download(&access, id, w)
             })
         };

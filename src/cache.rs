@@ -20,7 +20,7 @@ fn put(conn: &Connection, i: &Item) -> Result<(), String> {
     conn.execute(
         "INSERT INTO drive_cache(id,name,mime,parent,modified_ms,version,md5,size) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
          ON CONFLICT(id) DO UPDATE SET name=?2,mime=?3,parent=?4,modified_ms=?5,version=?6,md5=?7,size=?8",
-        params![i.id, i.name, i.mime, i.parent, i.modified_ms, i.version, i.md5, i.size],
+        params![i.id, i.name, i.mime, i.parent, i.modified_ms, i.version, i.hash, i.size],
     )
     .map_err(e)?;
     Ok(())
@@ -81,7 +81,7 @@ pub fn load(conn: &Connection) -> Result<Vec<Item>, String> {
                 parent: r.get(3)?,
                 modified_ms: r.get(4)?,
                 version: r.get(5)?,
-                md5: r.get(6)?,
+                hash: r.get(6)?,
                 size: r.get(7)?,
                 trashed: false,
                 head_rev_ms: None,
@@ -153,7 +153,7 @@ mod tests {
             mime: "text/plain".into(),
             parent: Some("root".into()),
             modified_ms: 1,
-            md5: None,
+            hash: None,
             size: Some(3),
             version: Some(2),
             trashed,

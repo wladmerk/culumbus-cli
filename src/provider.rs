@@ -4,6 +4,7 @@
 use crate::{
     config,
     drive::{self, Changes, Item},
+    hash::HashKind,
     push, tree,
 };
 use std::{io::Write, path::Path};
@@ -11,6 +12,8 @@ use std::{io::Write, path::Path};
 pub trait Provider {
     /// "google" | "dropbox" | "onedrive"
     fn kind(&self) -> &'static str;
+    /// Каким алгоритмом облако считает хеш содержимого (`Item.hash`).
+    fn hash_kind(&self) -> HashKind;
     /// (почта, имя) владельца аккаунта.
     fn whoami(&self) -> Result<(String, String), String>;
     fn root_id(&self) -> Result<String, String>;
@@ -51,6 +54,9 @@ impl Google {
 impl Provider for Google {
     fn kind(&self) -> &'static str {
         "google"
+    }
+    fn hash_kind(&self) -> HashKind {
+        HashKind::Md5
     }
     fn whoami(&self) -> Result<(String, String), String> {
         let r = drive::get(&self.access, "https://www.googleapis.com/drive/v3/about", &[("fields", "user(emailAddress,displayName)")])?;

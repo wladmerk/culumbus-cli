@@ -10,6 +10,7 @@ pub mod db;
 pub mod drive;
 pub mod engine;
 pub mod events;
+pub mod hash;
 pub mod i18n;
 pub mod legacy;
 pub mod pending;

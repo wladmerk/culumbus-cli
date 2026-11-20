@@ -51,13 +51,13 @@ pub fn local_side(base: Option<(i64, i64)>, now: Option<(i64, i64)>) -> Side {
     }
 }
 
-/// Облако: G сравнивается по modifiedTime (version растёт от просмотра в вебе), остальное по md5. Хеш экспорта G не использовать.
+/// Облако: G сравнивается по modifiedTime (version растёт от просмотра в вебе), остальное по хешу провайдера (`Cl.hash`; в таблице колонка `md5`: унаследованное имя). Хеш экспорта G не использовать.
 /// `rev_ms`: время головной ревизии G; у `now` заполняется вызывающим только когда modifiedTime разошёлся.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Cl {
     pub gdoc: bool,
     pub modified_ms: i64,
-    pub md5: Option<String>,
+    pub hash: Option<String>,
     pub rev_ms: Option<i64>,
 }
 
@@ -81,7 +81,7 @@ pub fn cloud_side(base: Option<&Cl>, now: Option<&Cl>) -> Side {
     match (base, now) {
         (_, None) => Side::Missing,
         (Some(b), Some(n)) => {
-            let same = if n.gdoc { gdoc_same(b, n) } else { b.md5 == n.md5 };
+            let same = if n.gdoc { gdoc_same(b, n) } else { b.hash == n.hash };
             if same {
                 Side::Same
             } else {
@@ -117,7 +117,7 @@ mod tests {
         assert_eq!(local_side(Some((1, 2)), Some((1, 2))), Side::Same);
         assert_eq!(local_side(Some((1, 2)), Some((1, 3))), Side::Changed);
         assert_eq!(local_side(Some((1, 2)), None), Side::Missing);
-        let g = |v| Cl { gdoc: true, modified_ms: v, md5: None, rev_ms: None };
+        let g = |v| Cl { gdoc: true, modified_ms: v, hash: None, rev_ms: None };
         assert_eq!(cloud_side(Some(&g(1)), Some(&g(1))), Side::Same);
         assert_eq!(cloud_side(Some(&g(1)), Some(&g(5000))), Side::Changed);
         assert_eq!(cloud_side(Some(&g(1)), None), Side::Missing);
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(cloud_side(Some(&g(10_000)), Some(&g(10_340))), Side::Same);
         assert_eq!(cloud_side(Some(&g(10_000)), Some(&g(11_000))), Side::Changed);
         // время файла ушло, но головная ревизия та же: правки нет
-        let r = |m, rev| Cl { gdoc: true, modified_ms: m, md5: None, rev_ms: rev };
+        let r = |m, rev| Cl { gdoc: true, modified_ms: m, hash: None, rev_ms: rev };
         assert_eq!(cloud_side(Some(&r(10_000, Some(10_050))), Some(&r(18_000, Some(10_050)))), Side::Same);
         // ревизия тоже ушла (настоящая новая ревизия) или данных нет: изменён
         assert_eq!(cloud_side(Some(&r(10_000, Some(10_050))), Some(&r(18_000, Some(18_000)))), Side::Changed);

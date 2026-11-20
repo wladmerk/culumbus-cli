@@ -17,7 +17,7 @@ pub struct Item {
     pub mime: String,
     pub parent: Option<String>,
     pub modified_ms: i64,
-    pub md5: Option<String>,
+    pub hash: Option<String>,
     pub size: Option<i64>,
     pub version: Option<i64>,
     pub trashed: bool,
@@ -109,7 +109,7 @@ pub fn parse_item(v: &Value) -> Result<Item, String> {
         modified_ms: s("modifiedTime")
             .and_then(parse_time)
             .ok_or("bad modifiedTime")?,
-        md5: s("md5Checksum").map(String::from),
+        hash: s("md5Checksum").map(String::from),
         size: num("size"),
         version: num("version"),
         trashed: v["trashed"].as_bool().unwrap_or(false),

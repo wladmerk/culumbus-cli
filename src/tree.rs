@@ -115,7 +115,7 @@ mod tests {
             mime: mime.into(),
             parent: Some(parent.into()),
             modified_ms: 0,
-            md5: None,
+            hash: None,
             size: None,
             version: None,
             trashed: false,

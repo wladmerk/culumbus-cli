@@ -3,6 +3,7 @@
 //! -> защита от массовых удалений -> применение -> запись в базу.
 //! ponytail: один процесс на базу (демон держит сокет); аккаунт id 1; конфликты папок не решаются.
 use crate::{
+    hash::{hash_file, HashKind},
     provider::Provider,
     apply, cache,
     config::{self, Link},
@@ -219,38 +220,23 @@ fn fetch(p: &dyn Provider, it: &drive::Item, dest: &Path, mode: &str) -> Result<
     if it.is_folder() {
         std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     } else if let Some(m) = p.export_mime(&it.mime, mode) {
-        apply::store_over(dest, &it.id, it.modified_ms, None, |w| p.export(&it.id, m, w))?;
+        apply::store_over(dest, &it.id, it.modified_ms, None, p.hash_kind(), |w| p.export(&it.id, m, w))?;
     } else if it.mime.starts_with("application/vnd.google-apps.") {
         return Ok(false);
     } else {
-        apply::store_over(dest, &it.id, it.modified_ms, it.md5.as_deref(), |w| p.download(&it.id, w))?;
+        apply::store_over(dest, &it.id, it.modified_ms, it.hash.as_deref(), p.hash_kind(), |w| p.download(&it.id, w))?;
     }
     Ok(true)
 }
 
-fn md5_file(path: &Path) -> Option<String> {
-    use md5::{Digest, Md5};
-    use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
-    let (mut h, mut buf) = (Md5::new(), vec![0u8; 1 << 20]);
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Файл с обеих сторон одинаков: размер и md5 совпали. Только обычные файлы: у Google-документа в облаке нет md5.
-fn same_content(dir: &str, p: &str, c: Option<&drive::Item>, l: Option<&scan::Local>) -> bool {
+/// Файл с обеих сторон одинаков: размер и хеш (алгоритм облака) совпали. Только обычные файлы: у Google-документа в облаке нет хеша.
+fn same_content(kind: HashKind, dir: &str, p: &str, c: Option<&drive::Item>, l: Option<&scan::Local>) -> bool {
     let (Some(c), Some(l)) = (c, l) else { return false };
     if l.dir || c.is_folder() || c.is_gdoc() {
         return false;
     }
-    let (Some(md5), Some(size)) = (c.md5.as_deref(), c.size) else { return false };
-    l.size == size && md5_file(&Path::new(dir).join(p)).as_deref() == Some(md5)
+    let (Some(hash), Some(size)) = (c.hash.as_deref(), c.size) else { return false };
+    l.size == size && hash_file(kind, &Path::new(dir).join(p)).as_deref() == Some(hash)
 }
 
 /// Время головной ревизии документа. Ревизия не может быть новее файла: если новее (больше допуска), документ
@@ -601,7 +587,7 @@ fn make_plan(cx: &Pass, s: &Sides, rep: &mut Report) -> (Vec<(String, Action)>, 
             if !matches!(a, Action::Conflict(Kind::LocalEditCloudEdit)) || s.base.contains_key(&p) {
                 return Some((p, a));
             }
-            if same_content(local_dir, &p, s.cloud.get(&p), s.local.get(&p)) {
+            if same_content(cx.p.hash_kind(), local_dir, &p, s.cloud.get(&p), s.local.get(&p)) {
                 adopt.push(p);
                 return None;
             }
@@ -1119,7 +1105,7 @@ mod tests {
             mime: if md5.is_empty() { drive::FOLDER.into() } else { "text/plain".into() },
             parent: Some(parent.into()),
             modified_ms: ms,
-            md5: (!md5.is_empty()).then(|| md5.to_string()),
+            hash: (!md5.is_empty()).then(|| md5.to_string()),
             size: (!md5.is_empty()).then_some(size),
             version: None,
             trashed: false,
