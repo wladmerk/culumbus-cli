@@ -15,7 +15,7 @@ function shell(page, main, side) {
   const email = acc && acc.email && acc.email.includes('@') ? acc.email : '';
   const initials = email ? email.slice(0, 2).toUpperCase() : acc && acc.signed_in ? 'G' : '—';
   const nav = h('nav', { class: 'nav', 'aria-label': 'Разделы' },
-    h('div', { class: 'brand' }, h('div', { class: 'logo', text: 'C' }), h('div', null, h('div', { text: 'Culumbus' }), st && st.version ? h('div', { class: 'ver', text: 'версия ' + st.version }) : null)),
+    h('div', { class: 'brand' }, h('img', { class: 'logo', src: LOGO, alt: '' }), h('div', null, h('div', { text: 'Culumbus' }), st && st.version ? h('div', { class: 'ver', text: 'версия ' + st.version }) : null)),
     h('div', { class: 'menu' }, NAV.map(([id, title, ic]) => h('a', { href: '#/' + id, 'aria-current': id === page || (page === 'connect' && id === 'settings') ? 'page' : null }, icon(ic), title))),
     h('div', { class: 'navfoot' },
       h('div', { class: 'account' },
