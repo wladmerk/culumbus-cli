@@ -10,7 +10,7 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("Синхронизация…", "Syncing…", "Synchronisierung…"),
     ("Была авария: откройте интерфейс и отправьте отчёт", "There was a crash: open the interface and send a report", "Es gab einen Absturz: Oberfläche öffnen und Bericht senden"),
     ("Ошибка последнего прохода", "The last pass failed", "Der letzte Durchlauf ist fehlgeschlagen"),
-    ("Есть проблемы или конфликты: откройте журнал", "There are problems or conflicts: open the journal", "Es gibt Probleme oder Konflikte: Protokoll öffnen"),
+    ("Есть проблемы или конфликты: откройте журнал", "There are problems or conflicts: open the activity log", "Es gibt Probleme oder Konflikte: Protokoll öffnen"),
     ("Всё синхронизировано", "Everything is in sync", "Alles synchronisiert"),
     ("Запуск…", "Starting…", "Start…"),
     ("Открыть culumbus", "Open culumbus", "culumbus öffnen"),

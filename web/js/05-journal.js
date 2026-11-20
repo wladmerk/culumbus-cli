@@ -1,5 +1,5 @@
 /* ---------- экран «Журнал» ---------- */
-const J = { pending: [], filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '', attention: [], top: 0, view: 'events', ncopies: 12 };
+const J = { pending: [], filter: 'all', events: [], next: null, loaded: false, loading: false, copies: [], cdir: '', attention: [], top: 0, view: 'events', ncopies: 12, sel: {} };
 const JPAGE = 10, JMORE = 25; // журнал короткий: десять последних событий, дальше по кнопке
 const JF = [['all', T('Все'), {}], ['load', T('Загрузки'), { kind: 'download,upload' }], ['del', T('Удаления'), { kind: 'trash_cloud,trash_local' }], ['conf', T('Конфликты'), { kind: 'conflict,conflict_copy' }], ['err', T('Ошибки'), { problems: '1' }]];
 async function loadJournal(more) {
@@ -86,21 +86,36 @@ function eventsView(rows, cols) {
       rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: J.loading ? t('Загрузка…') : t('Событий нет.') }))))),
     J.next ? h('div', null, h('button', { class: 'btn', type: 'button', disabled: J.loading, onclick: () => loadJournal(true), text: J.loading ? t('Загрузка…') : t('Показать ещё') })) : null);
 }
-// проигравшие версии, которые программа сберегла перед заменой: та же таблица, что и у журнала
+// проигравшие версии, которые программа сберегла перед заменой: одна строка на файл, версии в выпадающем списке
+function copyGroups() {
+  const m = new Map(); // J.copies идут от новых проходов к старым
+  for (const c of J.copies) { if (!m.has(c.path)) m.set(c.path, []); m.get(c.path).push(c); }
+  return [...m.entries()].map(([path, vs]) => ({ path, vs }));
+}
+const copyLabel = (c) => `${when(c.ts)} · ${c.side === 'local' ? t('с этого компьютера') : t('из облака')} · ${bytes(c.size)}`;
 function copiesView() {
-  const cols = 'grid-template-columns: 130px 2.6fr 1.3fr 90px 130px';
-  const list = J.copies.slice(0, J.ncopies);
-  const rows = list.map((c, i) => h('div', { class: 'tr' + (i === list.length - 1 ? ' last' : ''), style: cols },
-    h('div', { class: 'muted', text: when(c.ts) }), h('div', { class: 'b', style: 'overflow-wrap:anywhere', text: c.path }),
-    h('div', { text: c.side === 'local' ? t('с этого компьютера') : t('из облака') }), h('div', { class: 'muted', text: bytes(c.size) }),
-    c.restorable ? h('button', { class: 'linkbtn', type: 'button', onclick: () => restoreCopy(c), text: t('Восстановить') }) : h('span')));
+  const cols = 'grid-template-columns: minmax(140px, 1.3fr) minmax(250px, 2fr) 110px';
+  const groups = copyGroups();
+  const list = groups.slice(0, J.ncopies);
+  const rows = list.map((g, i) => {
+    let sel = J.sel[g.path];
+    if (sel == null || sel >= g.vs.length) sel = Math.max(0, g.vs.findIndex((c) => c.restorable)); // по умолчанию: самая новая, которую можно вернуть
+    const c = g.vs[sel];
+    const pick = g.vs.length > 1
+      ? h('select', { class: 'select', style: 'width:100%;min-width:0;text-overflow:ellipsis', 'aria-label': t('Версия'), onchange: (e) => { J.sel[g.path] = +e.target.value; redrawPage('journal'); } },
+        g.vs.map((v, k) => h('option', { value: String(k), selected: k === sel, disabled: !v.restorable, text: copyLabel(v) })))
+      : h('div', { text: copyLabel(c) });
+    return h('div', { class: 'tr' + (i === list.length - 1 ? ' last' : ''), style: cols },
+      h('div', { class: 'b', style: 'overflow-wrap:anywhere', text: g.path }), pick,
+      c.restorable ? h('button', { class: 'linkbtn', type: 'button', onclick: () => restoreCopy(c), text: t('Восстановить') }) : h('span'));
+  });
   return h('div', { style: 'display:flex;flex-direction:column;gap:20px' },
     h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: t('Версия, которую программа сохранила перед заменой. Пустые файлы (0 Б) восстанавливать не нужно: они затрут рабочий файл.') + (J.cdir ? t(' Папка: ') + J.cdir : '') }),
-    h('div', { class: 'card', style: 'padding:8px 8px 8px' }, h('div', { class: 'table' }, h('div', { class: 'in', style: 'min-width:640px' },
-      h('div', { class: 'tr h', style: cols }, h('div', { text: t('Когда') }), h('div', { text: t('Файл') }), h('div', { text: t('Версия') }), h('div', { text: t('Размер') }), h('div')),
+    h('div', { class: 'card', style: 'padding:8px 8px 8px' }, h('div', { class: 'table' }, h('div', { class: 'in', style: 'min-width:520px' },
+      h('div', { class: 'tr h', style: cols }, h('div', { text: t('Файл') }), h('div', { text: t('Версия') }), h('div')),
       rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: t('Копий пока нет: конфликтов не было.') }))))),
     h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
-      J.copies.length > J.ncopies ? h('button', { class: 'btn', type: 'button', onclick: () => { J.ncopies += 25; redrawPage('journal'); }, text: t('Показать ещё ({v})', { v: J.copies.length - J.ncopies }) }) : null,
+      groups.length > J.ncopies ? h('button', { class: 'btn', type: 'button', onclick: () => { J.ncopies += 25; redrawPage('journal'); }, text: t('Показать ещё ({v})', { v: groups.length - J.ncopies }) }) : null,
       J.copies.length ? h('button', { class: 'btn danger', type: 'button', onclick: clearCopies, text: t('Убрать копии в корзину') }) : null));
 }
 function pageJournal() {
@@ -117,7 +132,7 @@ function pageJournal() {
       h('div', null, h('button', { class: 'btn sm', type: 'button', onclick: () => clearJournal('err'), text: t('Убрать из списка') }))) : null,
     h('div', { class: 'chips', role: 'group', 'aria-label': t('Раздел') },
       h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.view === 'events'), onclick: () => { J.view = 'events'; redrawPage('journal'); }, text: t('События') }),
-      h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.view === 'copies'), onclick: () => { J.view = 'copies'; redrawPage('journal'); }, text: J.copies.length ? t('Сохранённые копии ({length})', { length: J.copies.length }) : t('Сохранённые копии') })),
+      h('button', { class: 'pill', type: 'button', 'aria-pressed': String(J.view === 'copies'), onclick: () => { J.view = 'copies'; redrawPage('journal'); }, text: J.copies.length ? t('Сохранённые копии ({length})', { length: copyGroups().length }) : t('Сохранённые копии') })),
     J.view === 'copies' ? copiesView() : eventsView(rows, cols));
   const win = S.st ? S.st.settings.conflict : 'cloud';
   const opt = (v, label, off) => h('label', { class: 'opt', style: off ? 'opacity:.6;cursor:default' : '' },
