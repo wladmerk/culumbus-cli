@@ -1,6 +1,6 @@
 //! Общие помощники команд: база, вывод, вход, проход синхронизации.
 use culumbus::{
-    config, daemon, drive, state,
+    config, daemon, state,
     sync::{self, CycleOpts, Report},
 };
 use rusqlite::Connection;
@@ -132,10 +132,8 @@ pub(crate) fn ago(t: u64) -> String {
 }
 
 pub(crate) fn about(access: &str) -> Result<(String, String), String> {
-    let r = drive::get(access, "https://www.googleapis.com/drive/v3/about", &[("fields", "user(emailAddress,displayName)")])?;
-    let j: Value = r.into_json().map_err(|e| e.to_string())?;
-    let g = |k: &str| j["user"][k].as_str().unwrap_or("").to_string();
-    Ok((g("emailAddress"), g("displayName")))
+    use culumbus::provider::Provider;
+    culumbus::provider::Google::new(access.to_string()).whoami()
 }
 
 pub(crate) fn need_login(conn: &Connection) -> Result<(), String> {

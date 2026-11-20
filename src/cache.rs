@@ -1,7 +1,8 @@
 //! Кеш листинга Диска: полный листинг один раз, дальше только changes.list.
 //! Токен изменений лежит в accounts.page_token и сдвигается в одной транзакции с записью кеша.
 //! ponytail: при ошибке токена (протух) нужен ручной CULUMBUS_FULL=1; автоматического отката на полный листинг нет.
-use crate::drive::{self, Change, Item};
+use crate::drive::{Change, Item};
+use crate::provider::Provider;
 use rusqlite::{params, Connection};
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS drive_cache(id TEXT PRIMARY KEY, name TEXT NOT NULL,
@@ -90,12 +91,12 @@ pub fn load(conn: &Connection) -> Result<Vec<Item>, String> {
     rows.collect::<Result<_, _>>().map_err(e)
 }
 
-fn full(conn: &mut Connection, access: &str, acc: i64) -> Result<(), String> {
+fn full(conn: &mut Connection, p: &dyn Provider, acc: i64) -> Result<(), String> {
     // токен берём ДО листинга: правки, сделанные во время него, придут в changes и применятся повторно без вреда
-    let start = drive::start_token(access)?;
+    let start = p.start_token()?;
     let (mut all, mut page) = (vec![], None::<String>);
     loop {
-        let (v, next) = drive::list_page(access, page.as_deref())?;
+        let (v, next) = p.list_page(page.as_deref())?;
         all.extend(v);
         eprintln!("listed {}", all.len());
         match next {
@@ -113,18 +114,18 @@ fn full(conn: &mut Connection, access: &str, acc: i64) -> Result<(), String> {
 }
 
 /// Актуальный листинг Диска и как он получен ("full" или "changes").
-pub fn refresh(conn: &mut Connection, access: &str, acc: i64, force_full: bool) -> Result<(Vec<Item>, &'static str), String> {
+pub fn refresh(conn: &mut Connection, p: &dyn Provider, acc: i64, force_full: bool) -> Result<(Vec<Item>, &'static str), String> {
     ensure(conn)?;
     let cached: i64 = conn.query_row("SELECT count(*) FROM drive_cache", [], |r| r.get(0)).map_err(e)?;
     let tok = if force_full || cached == 0 { None } else { token_get(conn, acc)? };
     let how = match tok {
         None => {
-            full(conn, access, acc)?;
+            full(conn, p, acc)?;
             "full"
         }
         Some(mut t) => {
             loop {
-                let ch = drive::changes_page(access, &t)?;
+                let ch = p.changes_page(&t)?;
                 let next = ch.next.clone().or(ch.new_start.clone()).ok_or("changes page without token")?;
                 let tx = conn.transaction().map_err(e)?;
                 apply_changes(&tx, &ch.changes)?;

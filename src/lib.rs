@@ -13,6 +13,7 @@ pub mod events;
 pub mod i18n;
 pub mod legacy;
 pub mod pending;
+pub mod provider;
 pub mod push;
 pub mod report;
 pub mod rules;

@@ -3,13 +3,14 @@
 //! -> защита от массовых удалений -> применение -> запись в базу.
 //! ponytail: один процесс на базу (демон держит сокет); аккаунт id 1; конфликты папок не решаются.
 use crate::{
+    provider::Provider,
     apply, cache,
     config::{self, Link},
     conflict::{self, Policy, Step},
     db, drive,
     engine::{Action, Kind},
     events::{self, Ev},
-    pending, push, scan, state, tree,
+    pending, scan, state, tree,
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -214,15 +215,15 @@ fn now() -> u64 {
 }
 
 /// Положить элемент Drive в `dest` (папка, экспорт Google-документа или обычный файл). false = тип не поддержан.
-fn fetch(access: &str, it: &drive::Item, dest: &Path, mode: &str) -> Result<bool, String> {
+fn fetch(p: &dyn Provider, it: &drive::Item, dest: &Path, mode: &str) -> Result<bool, String> {
     if it.is_folder() {
         std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    } else if let Some(m) = drive::export_mime(&it.mime, mode) {
-        apply::store_over(dest, &it.id, it.modified_ms, None, |w| drive::export(access, &it.id, m, w))?;
+    } else if let Some(m) = p.export_mime(&it.mime, mode) {
+        apply::store_over(dest, &it.id, it.modified_ms, None, |w| p.export(&it.id, m, w))?;
     } else if it.mime.starts_with("application/vnd.google-apps.") {
         return Ok(false);
     } else {
-        apply::store_over(dest, &it.id, it.modified_ms, it.md5.as_deref(), |w| drive::download(access, &it.id, w))?;
+        apply::store_over(dest, &it.id, it.modified_ms, it.md5.as_deref(), |w| p.download(&it.id, w))?;
     }
     Ok(true)
 }
@@ -255,11 +256,11 @@ fn same_content(dir: &str, p: &str, c: Option<&drive::Item>, l: Option<&scan::Lo
 /// Время головной ревизии документа. Ревизия не может быть новее файла: если новее (больше допуска), документ
 /// успели изменить после листинга, и записывать её нельзя, иначе эта правка осталась бы незамеченной.
 /// Старше файла бывает (переименование сдвигает время файла, ревизию не трогает), это нормально.
-fn rev_for(access: &str, it: &drive::Item) -> Result<Option<i64>, String> {
+fn rev_for(p: &dyn Provider, it: &drive::Item) -> Result<Option<i64>, String> {
     if !it.is_gdoc() {
         return Ok(None);
     }
-    Ok(drive::head_revision_ms(access, &it.id)?.filter(|r| *r <= it.modified_ms + db::TIME_TOLERANCE_MS))
+    Ok(p.head_revision_ms(&it.id)?.filter(|r| *r <= it.modified_ms + db::TIME_TOLERANCE_MS))
 }
 
 /// Переименование/перемещение: делает его на другой стороне, обновляет базу и подгоняет пути в памяти,
@@ -267,7 +268,7 @@ fn rev_for(access: &str, it: &drive::Item) -> Result<Option<i64>, String> {
 /// Без `apply_it` ничего не меняет, только подгоняет пути (для показа плана).
 #[allow(clippy::too_many_arguments)]
 fn do_move(
-    access: &str,
+    p: &dyn Provider,
     conn: &Connection,
     m: &state::Move,
     base: &mut HashMap<String, state::Base>,
@@ -312,11 +313,11 @@ fn do_move(
             let moved = if apply_it {
                 let changed = !old_parent.is_empty() && new_parent != old_parent;
                 let (add, rem) = if changed { (Some(new_parent.as_str()), Some(old_parent.as_str())) } else { (None, None) };
-                let mut new = push::rename_move(access, &item.id, &cname, add, rem)?;
+                let mut new = p.rename_move(&item.id, &cname, add, rem)?;
                 cache::upsert(conn, &new)?;
                 if synced {
                     new.head_rev_ms =
-                        drive::head_revision_ms(access, &new.id)?.filter(|r| *r <= base_mod + db::TIME_TOLERANCE_MS);
+                        p.head_revision_ms(&new.id)?.filter(|r| *r <= base_mod + db::TIME_TOLERANCE_MS);
                     sig = Some(new.clone());
                 }
                 state::apply_move(conn, m.node, parent_node, name, &new.name, local.get(&m.to).map(|l| l.ino), sig.as_ref())?;
@@ -391,7 +392,7 @@ pub fn guard_trips(dels: usize, base_len: usize) -> bool {
 
 /// Неизменяемые данные одного прохода связи.
 struct Pass<'a> {
-    access: &'a str,
+    p: &'a dyn Provider,
     link: &'a Link,
     o: &'a Opts,
     live: &'a Live,
@@ -433,7 +434,7 @@ struct Applied {
 
 /// Проход одной связи. `items`: актуальный листинг Диска, `root`: id корня Диска.
 pub fn run_link(
-    access: &str,
+    p: &dyn Provider,
     conn: &mut Connection,
     link: &Link,
     items: &[drive::Item],
@@ -443,7 +444,7 @@ pub fn run_link(
 ) -> Result<Report, String> {
     let mut rep = Report { link: link.drive_path.clone(), applied: o.apply, ..Default::default() };
     let mut evs: Vec<Ev> = vec![];
-    let cx = Pass { access, link, o, live, t_now: now() as i64, mode: o.doc_mode.as_str() };
+    let cx = Pass { p, link, o, live, t_now: now() as i64, mode: o.doc_mode.as_str() };
     live.phase("scanning", &link.drive_path);
     let mut sides = gather(&cx, conn, items, root, &mut rep)?;
     replay_moves(&cx, conn, &mut sides, &mut rep, &mut evs)?;
@@ -489,7 +490,7 @@ pub fn run_link(
 
 /// Облако, диск и база связи, очищенные от неподдерживаемого, исключённого, неотмеченного и игнорируемого.
 fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: &mut Report) -> Result<Sides, String> {
-    let (access, link, o, mode) = (cx.access, cx.link, cx.o, cx.mode);
+    let (link, o, mode) = (cx.link, cx.o, cx.mode);
     let (sub, local_dir) = (link.drive_path.as_str(), link.local_dir.as_str());
     // нет папки на диске (отключённый диск, удалили вручную): всё выглядело бы удалением, не продолжаем
     if !Path::new(local_dir).is_dir() {
@@ -550,7 +551,7 @@ fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: 
     for (p, it) in cloud.iter_mut() {
         if let Some(b) = base.get(p) {
             if it.is_gdoc() && (b.cl.modified_ms - it.modified_ms).abs() >= db::TIME_TOLERANCE_MS {
-                it.head_rev_ms = drive::head_revision_ms(access, &it.id)?;
+                it.head_rev_ms = cx.p.head_revision_ms(&it.id)?;
             }
         }
     }
@@ -559,7 +560,7 @@ fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: 
 
 /// Переименования и перемещения идут до плана: узел опознан по cl_id/inode, это не «удалить + создать».
 fn replay_moves(cx: &Pass, conn: &Connection, s: &mut Sides, rep: &mut Report, evs: &mut Vec<Ev>) -> Result<(), String> {
-    let (access, o, mode, t_now) = (cx.access, cx.o, cx.mode, cx.t_now);
+    let (p, o, mode, t_now) = (cx.p, cx.o, cx.mode, cx.t_now);
     let local_dir = cx.link.local_dir.as_str();
     let moves = {
         let cref: HashMap<String, &drive::Item> = s.cloud.iter().map(|(k, v)| (k.clone(), v)).collect();
@@ -568,7 +569,7 @@ fn replay_moves(cx: &Pass, conn: &Connection, s: &mut Sides, rep: &mut Report, e
     for m in &moves {
         rep.lines.push(format!("Move({:?}) {} -> {}", m.side, m.from, m.to));
         // ошибка прерывает проход: откат к «удалить + создать» после сбоя сети мог бы выбросить документ в корзину
-        if do_move(access, conn, m, &mut s.base, &mut s.cloud, &mut s.local, &s.sub_id, local_dir, mode, o.apply)? {
+        if do_move(p, conn, m, &mut s.base, &mut s.cloud, &mut s.local, &s.sub_id, local_dir, mode, o.apply)? {
             rep.moves += 1;
             if o.apply {
                 let how = match m.side {
@@ -782,16 +783,16 @@ fn apply_jobs(
 /// Один шаг над одним путём.
 #[allow(clippy::too_many_arguments)]
 fn exec_step(cx: &Pass, sd: &mut Sides, ap: &mut Applied, skipped: &mut Vec<String>, steps: &[Step], p: &String, s: &Step, dest: &Path) -> Result<(), String> {
-    let (access, mode) = (cx.access, cx.mode);
+    let (pr, mode) = (cx.p, cx.mode);
     let local_dir = cx.link.local_dir.as_str();
     match s {
         Step::Download => {
             let mut it = sd.cloud.get(p).ok_or("no cloud item")?.clone();
             // ревизию читаем ДО скачивания: правка между запросами тогда даст лишнюю перекачку, а не потерянную правку
             if it.head_rev_ms.is_none() {
-                it.head_rev_ms = rev_for(access, &it)?;
+                it.head_rev_ms = rev_for(pr, &it)?;
             }
-            if fetch(access, &it, &dest, mode)? {
+            if fetch(pr, &it, &dest, mode)? {
                 sd.cloud.insert(p.clone(), it);
                 ap.touched.push(p.clone());
             } else {
@@ -800,7 +801,7 @@ fn exec_step(cx: &Pass, sd: &mut Sides, ap: &mut Applied, skipped: &mut Vec<Stri
         }
         Step::SaveCloud => {
             let it = sd.cloud.get(p).ok_or("no cloud item")?.clone();
-            fetch(access, &it, &ap.cdir.join("cloud").join(p), mode)?;
+            fetch(pr, &it, &ap.cdir.join("cloud").join(p), mode)?;
             record_origin(&ap.cdir, "cloud", p, local_dir);
         }
         Step::SaveLocal => {
@@ -830,32 +831,32 @@ fn exec_step(cx: &Pass, sd: &mut Sides, ap: &mut Applied, skipped: &mut Vec<Stri
                 sd.cloud.get(pp).ok_or("cloud parent missing")?.id.clone()
             };
             let item = if l.dir {
-                push::create_folder(access, name, &parent_id)?
+                pr.create_folder(name, &parent_id)?
             } else {
                 match sd.cloud.get(p).cloned() {
                     Some(e) => {
                         // список Drive мог отстать: если файл в облаке только что правили, поверх него не пишем
                         // (обычная загрузка; при «оставить моё» копию облака уже сохранили шагом SaveCloud)
                         if !steps.contains(&Step::SaveCloud) {
-                            let now_item = push::get_item(access, &e.id)?;
+                            let now_item = pr.get_item(&e.id)?;
                             if (now_item.modified_ms - e.modified_ms).abs() >= db::TIME_TOLERANCE_MS {
                                 skipped.push(format!("{p}: the cloud copy changed meanwhile, next pass decides"));
                                 return Ok(());
                             }
                         }
-                        push::update_content(access, &e.id, &dest)?
+                        pr.update_content(&e.id, &dest)?
                     }
                     None => {
                         // облачный файл удалён, база помнит старый узел: заменяем новым
                         if let Some(b) = sd.base.get(p) {
                             ap.gone.push(b.node);
                         }
-                        push::create_file(access, name, &parent_id, &dest)?
+                        pr.create_file(name, &parent_id, &dest)?
                     }
                 }
             };
             let mut item = item;
-            item.head_rev_ms = rev_for(access, &item)?;
+            item.head_rev_ms = rev_for(pr, &item)?;
             sd.cloud.insert(p.clone(), item);
             ap.sig.insert(p.clone(), l.clone());
             ap.touched.push(p.clone());
@@ -872,7 +873,7 @@ fn exec_step(cx: &Pass, sd: &mut Sides, ap: &mut Applied, skipped: &mut Vec<Stri
                     return Ok(());
                 }
             }
-            push::trash(access, &it.id)?;
+            pr.trash(&it.id)?;
             ap.trashed_cloud.insert(p.clone());
             ap.gone.push(sd.base.get(p).ok_or("no base")?.node);
         }
@@ -1017,26 +1018,26 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
         // связей ещё нет, но вход выполнен: загрузить список Drive, на нём строится дерево в интерфейсе
         if !c.dry_run && config::token_path().map_or(false, |p| p.exists()) {
             live.phase("listing", "");
-            let access = config::access_token()?;
-            let root = tree::root_id(&access)?;
+            let prov = crate::provider::Google::from_config()?;
+            let root = prov.root_id()?;
             let _ = config::put_raw(conn, "drive_root", &root);
-            cache::refresh(conn, &access, 1, false)?;
+            cache::refresh(conn, &prov, 1, false)?;
         }
         return Ok(vec![]);
     }
     let o = opts_from_settings(conn, c)?;
     live.phase("listing", "");
-    let access = config::access_token()?;
-    let root = tree::root_id(&access)?;
+    let prov = crate::provider::Google::from_config()?;
+    let root = prov.root_id()?;
     let _ = config::put_raw(conn, "drive_root", &root); // дерево в веб-интерфейсе строится по кешу без сети
     let force_full = std::env::var_os("CULUMBUS_FULL").is_some();
-    let (items, _how) = cache::refresh(conn, &access, 1, force_full)?;
+    let (items, _how) = cache::refresh(conn, &prov, 1, force_full)?;
     let mut out = vec![];
     for l in &links {
         if live.is_paused() && !c.dry_run {
             break;
         }
-        out.push(match run_link(&access, conn, l, &items, &root, &o, live) {
+        out.push(match run_link(&prov, conn, l, &items, &root, &o, live) {
             Ok(r) => r,
             Err(e) => {
                 if o.apply {
@@ -1158,7 +1159,7 @@ mod tests {
         let (mut conn, link, loc, mut items) = setup("new");
         put(&loc, "up.txt", "abc", 1_000_000);
         items.push(item("c1", "down.txt", "F", 5_000, "900150983cd24fb0d6963f7d28e17f72", 3));
-        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
         assert_eq!(r.counts.get("Upload"), Some(&1), "{r:?}");
         assert_eq!(r.counts.get("Download"), Some(&1), "{r:?}");
         let l = lines(&r);
@@ -1171,7 +1172,7 @@ mod tests {
     fn dry_run_fresh_file_is_hot() {
         let (mut conn, link, loc, items) = setup("hot");
         std::fs::write(loc.join("now.txt"), "x").unwrap();
-        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
         assert_eq!(r.hot, 1, "{r:?}");
         assert!(r.skipped.iter().any(|s| s.contains("now.txt") && s.contains("being written")), "{r:?}");
         assert!(lines(&r).contains("Upload now.txt -> skip"), "{r:?}");
@@ -1182,7 +1183,7 @@ mod tests {
         let (mut conn, link, loc, mut items) = setup("adopt");
         put(&loc, "same.txt", "hello", 1_000_000);
         items.push(item("c1", "same.txt", "F", 5_000, "5d41402abc4b2a76b9719d911017c592", 5));
-        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
         assert_eq!(r.adopted, 1, "{r:?}");
         assert!(lines(&r).contains("Adopt same.txt (same content)"), "{r:?}");
         assert!(r.counts.is_empty(), "{r:?}");
@@ -1195,7 +1196,7 @@ mod tests {
         put(&loc, "ex/inner.txt", "2", 1_000_000);
         items.push(item("c1", "b.skip", "F", 5_000, "c4ca4238a0b923820dcc509a6f75849b", 1));
         config::add_exclusion(&conn, &link, "ex").unwrap();
-        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &["*.skip".to_string()]), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &["*.skip".to_string()]), &Live::default()).unwrap();
         assert_eq!(r.ignored, 2, "{r:?}");
         assert!(r.counts.is_empty() && r.lines.is_empty(), "{r:?}");
     }
@@ -1204,7 +1205,7 @@ mod tests {
     fn dry_run_missing_local_folder_is_an_error() {
         let (mut conn, link, loc, items) = setup("missing");
         std::fs::remove_dir_all(&loc).unwrap();
-        let e = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap_err();
+        let e = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap_err();
         assert!(e.starts_with("local folder is missing"), "{e}");
     }
 
@@ -1212,7 +1213,7 @@ mod tests {
     fn dry_run_unknown_drive_folder_is_an_error() {
         let (mut conn, mut link, _loc, items) = setup("nofolder");
         link.drive_path = "other".into();
-        let e = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap_err();
+        let e = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap_err();
         assert_eq!(e, "drive folder not found: other");
     }
 
@@ -1235,7 +1236,7 @@ mod tests {
     #[test]
     fn dry_run_conflict_waits_when_policy_is_ask() {
         let (mut conn, link, items) = edited_both_sides("ask");
-        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::Ask, &[]), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::Ask, &[]), &Live::default()).unwrap();
         assert_eq!(r.counts.get("Conflict(LocalEditCloudEdit)"), Some(&1), "{r:?}");
         assert!(lines(&r).contains("Conflict(LocalEditCloudEdit) c.txt -> skip"), "{r:?}");
         assert!(r.skipped.iter().any(|s| s.contains("policy Ask")), "{r:?}");
@@ -1245,7 +1246,7 @@ mod tests {
     #[test]
     fn dry_run_conflict_follows_policy() {
         let (mut conn, link, items) = edited_both_sides("cloudwins");
-        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
         let l = lines(&r);
         assert!(l.contains("Conflict(LocalEditCloudEdit) c.txt -> ["), "{l}");
         assert!(l.contains("SaveLocal") && l.contains("Download"), "{l}");
@@ -1263,7 +1264,7 @@ mod tests {
         let rows: Vec<(String, &drive::Item, &scan::Local)> = (0..10).map(|i| (format!("f{i}.txt"), &cloud[i], &local[&format!("f{i}.txt")])).collect();
         state::record_in(&mut conn, 1, Some(link.id), &rows).unwrap();
         // в облаке файлов больше нет, на диске лежат без изменений: план «убрать с диска» ×10
-        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
         assert!(r.guard.as_deref().unwrap_or("").starts_with("10 deletions planned against 10 synced items"), "{r:?}");
         assert!(!r.ok());
     }
@@ -1290,7 +1291,7 @@ mod tests {
         state::record_in(&mut conn, 1, Some(link.id), &[("gone.txt".to_string(), &it, &local["gone.txt"])]).unwrap();
         std::fs::remove_file(loc.join("gone.txt")).unwrap();
         assert_eq!(node_count(&conn), 1);
-        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
         assert!(r.ok() && r.applied, "{r:?}");
         assert_eq!((r.recorded, r.deleted), (0, 1), "{r:?}");
         assert_eq!(node_count(&conn), 0);
@@ -1302,7 +1303,7 @@ mod tests {
         config::ensure_account(&conn, "t@example.com").unwrap();
         put(&loc, "same.txt", "hello", 1_000_000);
         items.push(item("c1", "same.txt", "F", 5_000, "5d41402abc4b2a76b9719d911017c592", 5));
-        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
         assert!(r.ok(), "{r:?}");
         assert_eq!((r.adopted, r.recorded, r.deleted), (1, 1, 0), "{r:?}");
         let base = state::load_base_in(&conn, Some(link.id)).unwrap();
@@ -1311,7 +1312,7 @@ mod tests {
         let ev: i64 = conn.query_row("SELECT COUNT(*) FROM events WHERE kind='adopt'", [], |r| r.get(0)).unwrap();
         assert_eq!(ev, 1);
         // второй проход: всё совпадает, делать нечего
-        let r2 = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        let r2 = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
         assert!(r2.counts.keys().all(|k| k == "Nothing"), "{r2:?}");
         assert_eq!((r2.recorded, r2.deleted), (0, 0));
     }
@@ -1324,7 +1325,7 @@ mod tests {
         let folder = item("d1", "d", "F", 2_000, "", 0);
         let (local, _) = scan::scan(&loc).unwrap();
         state::record_in(&mut conn, 1, Some(link.id), &[("d".to_string(), &folder, &local["d"])]).unwrap();
-        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
         assert!(r.ok(), "{r:?}");
         assert!(!loc.join("d").exists());
         assert_eq!(r.deleted, 1, "{r:?}");
@@ -1340,7 +1341,7 @@ mod tests {
         let (local, _) = scan::scan(&loc).unwrap();
         state::record_in(&mut conn, 1, Some(link.id), &[("d".to_string(), &folder, &local["d"])]).unwrap();
         put(&loc, "d/new.txt", "x", 1_000_000); // ещё не выгружен: папку убирать нельзя
-        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
         assert!(loc.join("d/new.txt").exists());
         assert!(r.skipped.iter().any(|s| s.contains("folder kept on disk")), "{r:?}");
     }
@@ -1351,7 +1352,7 @@ mod tests {
         put(&loc, "a.txt", "1", 1_000_000);
         put(&loc, "b.txt", "2", 1_000_000);
         let live = Live::new(true);
-        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &live).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &apply_opts(), &live).unwrap();
         assert!(r.ok(), "{r:?}");
         assert!(r.skipped.iter().any(|s| s.starts_with("paused: 2 action(s) left")), "{r:?}");
         assert_eq!((r.recorded, r.deleted), (0, 0));

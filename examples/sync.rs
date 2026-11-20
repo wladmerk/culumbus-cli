@@ -151,7 +151,7 @@ fn pass(o: &Opts) -> Result<(), String> {
     let access = auth::refresh(&c, t["refresh_token"].as_str().ok_or("no refresh_token")?)?;
     let root = tree::root_id(&access)?;
     let mut conn = state::open_db(&format!("{dir}/state.db"))?;
-    let (items, how) = cache::refresh(&mut conn, &access, 1, std::env::var_os("CULUMBUS_FULL").is_some())?;
+    let (items, how) = cache::refresh(&mut conn, &culumbus::provider::Google::new(access.clone()), 1, std::env::var_os("CULUMBUS_FULL").is_some())?;
     eprintln!("drive listing: {how}, {} items", items.len());
     let tr = tree::build(&items, &root, "office");
     let pre = format!("{sub}/");

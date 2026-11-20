@@ -1,7 +1,8 @@
 //! Команды с собственной логикой: status, tree, self-update, service.
 use culumbus::{
-    cache, config, daemon, tray,
-    tree,
+    cache, config, daemon,
+    provider::Provider,
+    tray, tree,
 };
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -13,10 +14,10 @@ use crate::cli::{args::*, util::*};
 
 /// Путь есть на Диске (папка, а при `folder_only == false` и файл)? Подсказывает ближайшее имя, если нет.
 pub(crate) fn check_drive_path(conn: &mut Connection, dp: &str, folder_only: bool) -> Result<(), String> {
-    let access = config::access_token()?;
+    let prov = culumbus::provider::Google::from_config()?;
     let mode = config::get(conn, "docs-format")?;
-    let root = tree::root_id(&access)?;
-    let (items, _) = cache::refresh(conn, &access, 1, false)?;
+    let root = prov.root_id()?;
+    let (items, _) = cache::refresh(conn, &prov, 1, false)?;
     let tr = tree::build(&items, &root, &mode);
     if tr.list.iter().any(|(i, p)| p == dp && (!folder_only || i.is_folder())) {
         return Ok(());
@@ -27,11 +28,11 @@ pub(crate) fn check_drive_path(conn: &mut Connection, dp: &str, folder_only: boo
 }
 
 pub(crate) fn tree_cmd(conn: &mut Connection, path: Option<String>, depth: usize, files: bool, json: bool) -> Result<(), String> {
-    let access = config::access_token()?;
+    let prov = culumbus::provider::Google::from_config()?;
     let mode = config::get(conn, "docs-format")?;
-    let root = tree::root_id(&access)?;
+    let root = prov.root_id()?;
     let _ = config::put_raw(conn, "drive_root", &root); // интерфейс строит дерево по этому корню
-    let (items, _) = cache::refresh(conn, &access, 1, false)?;
+    let (items, _) = cache::refresh(conn, &prov, 1, false)?;
     let tr = tree::build(&items, &root, &mode);
     let base = match &path {
         Some(p) => config::normalize_drive_path(p)?,
