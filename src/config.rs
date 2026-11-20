@@ -114,14 +114,126 @@ fn check_not_in(local_dir: &str, app_dirs: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-/// access token по сохранённому refresh token. Ошибка с "invalid_grant": нужен `culumbus login`.
-pub fn access_token() -> Result<String, String> {
+// ---- аккаунты облаков ----
+
+/// Каталог входа аккаунта: `<настройки>/accounts/<id>/` (токен). Ключи приложения Google (`client.json`) общие, лежат в `<настройки>/`.
+pub fn account_dir_in(dir: &Path, id: i64) -> PathBuf {
+    dir.join("accounts").join(id.to_string())
+}
+
+/// Где лежит токен аккаунта: новое место; у аккаунта 1, пока там нет файла, прежний `token.json` (после отката на старую
+/// версию программы вход не пропадает, и обновление с прежней версией до переноса файлов работает).
+pub fn token_file_in(dir: &Path, id: i64) -> PathBuf {
+    let new = account_dir_in(dir, id).join("token.json");
+    let legacy = dir.join("token.json");
+    if !new.exists() && id == 1 && legacy.exists() {
+        legacy
+    } else {
+        new
+    }
+}
+
+pub fn has_token_in(dir: &Path, id: i64) -> bool {
+    token_file_in(dir, id).exists()
+}
+
+/// Сохранить токен обновления аккаунта (права 0600, каталог 0700). У аккаунта 1 заодно прежний `token.json`: для отката.
+pub fn save_token_in(dir: &Path, id: i64, refresh_token: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let d = account_dir_in(dir, id);
+    std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+    let body = serde_json::json!({ "refresh_token": refresh_token }).to_string();
+    write_private(&d.join("token.json"), body.as_bytes())?;
+    if id == 1 {
+        write_private(&dir.join("token.json"), body.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Забыть вход аккаунта (токен; связи и файлы не трогаются). true: токен был.
+pub fn remove_token_in(dir: &Path, id: i64) -> Result<bool, String> {
+    let mut had = false;
+    let mut files = vec![account_dir_in(dir, id).join("token.json")];
+    if id == 1 {
+        files.push(dir.join("token.json"));
+    }
+    for f in files {
+        match std::fs::remove_file(&f) {
+            Ok(()) => had = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", f.display())),
+        }
+    }
+    Ok(had)
+}
+
+/// Перенос файлов входа прежней версии: `token.json` аккаунта 1 копируется в `accounts/1/`. Прежний файл остаётся (откат).
+pub fn migrate_account_files_in(dir: &Path) -> Result<(), String> {
+    let legacy = dir.join("token.json");
+    let new = account_dir_in(dir, 1).join("token.json");
+    if legacy.exists() && !new.exists() {
+        let text = std::fs::read(&legacy).map_err(|e| format!("{}: {e}", legacy.display()))?;
+        std::fs::create_dir_all(new.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
+        write_private(&new, &text)?;
+    }
+    Ok(())
+}
+
+/// access token по сохранённому refresh token аккаунта Google. Ошибка с "invalid_grant": нужен `culumbus login`.
+pub fn access_token_in(dir: &Path, id: i64) -> Result<String, String> {
     let rd = |p: PathBuf, what: &str| {
         std::fs::read_to_string(&p).map_err(|e| format!("{what} ({}): {e}; run `culumbus login`", p.display()))
     };
-    let c = auth::load_client(&rd(client_path()?, "client.json")?)?;
-    let t: serde_json::Value = serde_json::from_str(&rd(token_path()?, "token.json")?).map_err(|e| e.to_string())?;
+    let c = auth::load_client(&rd(dir.join("client.json"), "client.json")?)?;
+    let t: serde_json::Value = serde_json::from_str(&rd(token_file_in(dir, id), "token.json")?).map_err(|e| e.to_string())?;
     auth::refresh(&c, t["refresh_token"].as_str().ok_or("no refresh_token in token.json")?)
+}
+
+pub fn access_token_for(id: i64) -> Result<String, String> {
+    access_token_in(&dir()?, id)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub id: i64,
+    /// "google" | "dropbox" | "onedrive"
+    pub provider: String,
+    pub email: String,
+    /// Подпись в интерфейсе (по умолчанию почта).
+    pub label: String,
+}
+
+pub fn accounts(conn: &Connection) -> Result<Vec<Account>, String> {
+    let mut st = conn.prepare("SELECT id,provider,email,label FROM accounts ORDER BY id").map_err(e)?;
+    let rows = st.query_map([], |r| Ok(Account { id: r.get(0)?, provider: r.get(1)?, email: r.get(2)?, label: r.get(3)? })).map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
+/// Аккаунт по облаку и почте; нет такого: добавляется. Возвращает id.
+pub fn find_or_add_account(conn: &Connection, provider: &str, email: &str) -> Result<i64, String> {
+    if let Some(id) = conn.query_row("SELECT id FROM accounts WHERE provider=?1 AND email=?2", params![provider, email], |r| r.get(0)).optional().map_err(e)? {
+        return Ok(id);
+    }
+    conn.execute(
+        "INSERT INTO accounts(provider,email,label,root_dir,added_at) VALUES(?1,?2,?2,'',strftime('%s','now'))",
+        params![provider, email],
+    )
+    .map_err(e)?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Есть ли вход хоть в один аккаунт (токен нового или прежнего места).
+pub fn any_token_in(dir: &Path) -> bool {
+    if dir.join("token.json").exists() {
+        return true;
+    }
+    std::fs::read_dir(dir.join("accounts")).map_or(false, |rd| rd.flatten().any(|e| e.path().join("token.json").exists()))
+}
+
+/// access token аккаунта 1 прежнего устройства (для примеров и старых мест).
+pub fn access_token() -> Result<String, String> {
+    access_token_for(1)
 }
 
 /// Единственный (или первый по номеру) аккаунт: для команд и экранов, которые пока работают с одним облаком.
@@ -129,15 +241,9 @@ pub fn default_account(conn: &Connection) -> Result<i64, String> {
     conn.query_row("SELECT id FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).optional().map_err(e)?.ok_or_else(|| "not signed in: run `culumbus login`".to_string())
 }
 
-/// Строка аккаунта с id 1 (пока аккаунт один); обновляет e-mail.
-pub fn ensure_account(conn: &Connection, email: &str) -> Result<(), String> {
-    conn.execute(
-        "INSERT INTO accounts(id,provider,email,label,root_dir,added_at) VALUES(1,'google',?1,?1,'',strftime('%s','now'))
-         ON CONFLICT(id) DO UPDATE SET email=?1,label=?1",
-        [email],
-    )
-    .map_err(e)?;
-    Ok(())
+/// Аккаунт Google с этой почтой (добавляется, если его нет). Возвращает id.
+pub fn ensure_account(conn: &Connection, email: &str) -> Result<i64, String> {
+    find_or_add_account(conn, "google", email)
 }
 
 // ---- настройки ----
@@ -763,5 +869,55 @@ mod tests {
             assert!(check_not_in(&bad.to_string_lossy(), &apps).is_err(), "{}", bad.display());
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn account_token_files() {
+        let d = std::env::temp_dir().join(format!("culumbus-acct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!any_token_in(&d));
+        // прежняя установка: token.json в корне настроек
+        std::fs::write(d.join("token.json"), r#"{"refresh_token":"old"}"#).unwrap();
+        assert!(any_token_in(&d) && has_token_in(&d, 1));
+        assert_eq!(token_file_in(&d, 1), d.join("token.json"), "пока не перенесено, у аккаунта 1 прежний файл");
+        assert!(!has_token_in(&d, 2), "чужого аккаунта прежний файл не касается");
+        migrate_account_files_in(&d).unwrap();
+        assert_eq!(token_file_in(&d, 1), d.join("accounts/1/token.json"));
+        assert!(d.join("token.json").exists(), "прежний файл остаётся для отката");
+        migrate_account_files_in(&d).unwrap(); // повтор безопасен
+        // второй аккаунт: свой каталог, прежний файл не трогается
+        save_token_in(&d, 2, "second").unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("accounts/2/token.json")).unwrap(), r#"{"refresh_token":"second"}"#);
+        assert_eq!(std::fs::read_to_string(d.join("token.json")).unwrap(), r#"{"refresh_token":"old"}"#);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(d.join("accounts/2/token.json")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(d.join("accounts/2")).unwrap().permissions().mode() & 0o777, 0o700);
+        // выход из аккаунта 2 не задевает аккаунт 1
+        assert!(remove_token_in(&d, 2).unwrap());
+        assert!(!remove_token_in(&d, 2).unwrap());
+        assert!(has_token_in(&d, 1));
+        // аккаунт 1 сохраняется в оба места, убирается из обоих
+        save_token_in(&d, 1, "new").unwrap();
+        assert!(std::fs::read_to_string(d.join("token.json")).unwrap().contains("new"));
+        assert!(remove_token_in(&d, 1).unwrap());
+        assert!(!any_token_in(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn accounts_are_found_or_added_by_provider_and_email() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::db::SCHEMA).unwrap();
+        assert!(default_account(&c).is_err(), "нет аккаунтов: нет входа");
+        let g = find_or_add_account(&c, "google", "me@x.com").unwrap();
+        assert_eq!(find_or_add_account(&c, "google", "me@x.com").unwrap(), g, "тот же аккаунт");
+        let d = find_or_add_account(&c, "dropbox", "me@x.com").unwrap();
+        assert_ne!(g, d, "одна почта в двух облаках это два аккаунта");
+        let other = find_or_add_account(&c, "google", "you@x.com").unwrap();
+        assert_eq!(default_account(&c).unwrap(), g);
+        let list = accounts(&c).unwrap();
+        assert_eq!(list.iter().map(|a| (a.id, a.provider.as_str())).collect::<Vec<_>>(), vec![(g, "google"), (d, "dropbox"), (other, "google")]);
+        assert_eq!(list[0].label, "me@x.com");
     }
 }

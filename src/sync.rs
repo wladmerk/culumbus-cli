@@ -990,41 +990,83 @@ pub fn cycle(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Re
 }
 
 fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Report>, String> {
-    let mut links = config::links(conn)?;
-    links.extend(config::pick_links(conn)?); // отмеченные файлы папок идут после обычных связей
+    let mut all = config::links(conn)?;
+    all.extend(config::pick_links(conn)?); // отмеченные файлы папок идут после обычных связей
     if let Some(only) = &c.only {
         let only = config::normalize_drive_path(only)?;
-        links.retain(|l| l.drive_path == only);
-        if links.is_empty() {
+        all.retain(|l| l.drive_path == only);
+        if all.is_empty() {
             return Err(format!("no link for `{only}`"));
         }
     } else {
-        links.extend(config::root_files_link(conn)?); // файлы корня идут последними
+        all.extend(config::root_files_link(conn)?); // файлы корня идут последними
     }
-    if links.is_empty() {
-        // связей ещё нет, но вход выполнен: загрузить список Drive, на нём строится дерево в интерфейсе
-        if !c.dry_run && config::token_path().map_or(false, |p| p.exists()) {
-            live.phase("listing", "");
-            let prov = crate::provider::Google::from_config()?;
-            let root = prov.root_id()?;
-            let _ = config::put_raw(conn, "drive_root", &root);
-            cache::refresh(conn, &prov, 1, false)?;
-        }
-        return Ok(vec![]);
-    }
-    let o = opts_from_settings(conn, c)?;
-    live.phase("listing", "");
-    let prov = crate::provider::Google::from_config()?;
-    let root = prov.root_id()?;
-    let _ = config::put_raw(conn, "drive_root", &root); // дерево в веб-интерфейсе строится по кешу без сети
-    let force_full = std::env::var_os("CULUMBUS_FULL").is_some();
-    let (items, _how) = cache::refresh(conn, &prov, 1, force_full)?;
+    let dir = config::dir()?;
     let mut out = vec![];
-    for l in &links {
+    let mut failed: Vec<(config::Account, String, Vec<config::Link>)> = vec![];
+    let mut o: Option<Opts> = None;
+    let mut succeeded = 0;
+    for acc in config::accounts(conn)? {
+        if !config::has_token_in(&dir, acc.id) {
+            continue; // нет входа в этот аккаунт
+        }
+        let links: Vec<config::Link> = all.iter().filter(|l| l.account_id == acc.id).cloned().collect();
+        if links.is_empty() && (c.only.is_some() || c.dry_run) {
+            continue;
+        }
+        if o.is_none() && !links.is_empty() {
+            o = Some(opts_from_settings(conn, c)?);
+        }
+        match run_account(conn, c, live, &acc, &links, o.as_ref()) {
+            Ok(mut r) => {
+                succeeded += 1;
+                out.append(&mut r);
+            }
+            Err(e) => failed.push((acc, e, links)),
+        }
         if live.is_paused() && !c.dry_run {
             break;
         }
-        out.push(match run_link(&prov, conn, l, &items, &root, &o, live) {
+    }
+    if succeeded == 0 && !failed.is_empty() {
+        return Err(failed.remove(0).1); // единственный аккаунт (или все упали): общая ошибка, как и раньше
+    }
+    for (acc, e, links) in failed {
+        if o.as_ref().map_or(false, |o| o.apply) {
+            events::log_problem(conn, &acc.label, &e);
+        }
+        for l in links {
+            out.push(Report { link: l.drive_path.clone(), error: Some(e.clone()), ..Default::default() });
+        }
+    }
+    Ok(out)
+}
+
+/// Проход по связям одного аккаунта. `Err`: сбой аккаунта целиком (вход, листинг облака); сбой связи попадает в её отчёт.
+fn run_account(
+    conn: &mut Connection,
+    c: &CycleOpts,
+    live: &Live,
+    acc: &config::Account,
+    links: &[config::Link],
+    o: Option<&Opts>,
+) -> Result<Vec<Report>, String> {
+    live.phase("listing", "");
+    let prov = crate::provider::open(conn, acc.id)?;
+    let root = prov.root_id()?;
+    let _ = config::put_raw(conn, &format!("drive_root.{}", acc.id), &root); // дерево в веб-интерфейсе строится по кешу без сети
+    if config::default_account(conn).ok() == Some(acc.id) {
+        let _ = config::put_raw(conn, "drive_root", &root);
+    }
+    let force_full = std::env::var_os("CULUMBUS_FULL").is_some();
+    let (items, _how) = cache::refresh(conn, prov.as_ref(), acc.id, force_full && !links.is_empty())?;
+    let Some(o) = o.filter(|_| !links.is_empty()) else { return Ok(vec![]) }; // связей нет: достаточно загрузить список облака
+    let mut out = vec![];
+    for l in links {
+        if live.is_paused() && !c.dry_run {
+            break;
+        }
+        out.push(match run_link(prov.as_ref(), conn, l, &items, &root, o, live) {
             Ok(r) => r,
             Err(e) => {
                 if o.apply {

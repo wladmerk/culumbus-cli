@@ -137,7 +137,7 @@ pub(crate) fn about(access: &str) -> Result<(String, String), String> {
 }
 
 pub(crate) fn need_login(conn: &Connection) -> Result<(), String> {
-    let n: i64 = conn.query_row("SELECT count(*) FROM accounts WHERE id=1", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    let n: i64 = conn.query_row("SELECT count(*) FROM accounts", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     if n == 0 {
         Err("not signed in: run `culumbus login`".into())
     } else {

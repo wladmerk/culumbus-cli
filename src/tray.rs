@@ -370,7 +370,7 @@ pub fn run() -> Result<(), String> {
         }
         let pal = palette(&style_now(&conn), dark);
         let status = daemon::request(&json!({"cmd": "status"}), Duration::from_secs(2)).ok();
-        let signed_in = config::token_path().map_or(false, |p| p.exists());
+        let signed_in = config::dir().map_or(false, |d| config::any_token_in(&d));
         let (look0, text0) = classify(status.as_ref(), signed_in);
         let lang = crate::i18n::current(&conn);
         let now = (look0, crate::i18n::tr(lang, &text0), pal, lang);

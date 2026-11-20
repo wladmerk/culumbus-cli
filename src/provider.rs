@@ -37,6 +37,17 @@ pub trait Provider {
     fn trash(&self, id: &str) -> Result<(), String>;
 }
 
+/// Провайдер аккаунта `acc` (по полю `accounts.provider`).
+pub fn open(conn: &rusqlite::Connection, acc: i64) -> Result<Box<dyn Provider>, String> {
+    let kind: String = conn
+        .query_row("SELECT provider FROM accounts WHERE id=?1", [acc], |r| r.get(0))
+        .map_err(|e| format!("account {acc}: {e}"))?;
+    match kind.as_str() {
+        "google" => Ok(Box::new(Google::for_account(acc)?)),
+        other => Err(format!("the cloud `{other}` is not supported yet")),
+    }
+}
+
 pub struct Google {
     access: String,
 }
@@ -45,9 +56,9 @@ impl Google {
     pub fn new(access: String) -> Self {
         Google { access }
     }
-    /// Провайдер по сохранённому входу (обновляет access token).
-    pub fn from_config() -> Result<Self, String> {
-        Ok(Self::new(config::access_token()?))
+    /// Провайдер по сохранённому входу аккаунта (обновляет access token).
+    pub fn for_account(id: i64) -> Result<Self, String> {
+        Ok(Self::new(config::access_token_for(id)?))
     }
 }
 

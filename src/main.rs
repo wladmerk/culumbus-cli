@@ -16,6 +16,7 @@ fn main() -> ExitCode {
     culumbus::crash::install_hook();
     let cli = Cli::parse();
     culumbus::legacy::migrate(); // следы прежнего имени gdsync: перенести настройки, убрать старые службы
+    let _ = culumbus::config::dir().and_then(|d| culumbus::config::migrate_account_files_in(&d)); // вход прежней версии: копия в accounts/1/
     match run(cli) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {

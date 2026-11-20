@@ -139,7 +139,7 @@ fn os_name() -> String {
 
 fn secret_values(conn: &Connection) -> Vec<String> {
     let mut v = vec![];
-    if let Ok(e) = conn.query_row("SELECT email FROM accounts WHERE id=1", [], |r| r.get::<_, String>(0)) {
+    if let Ok(e) = conn.query_row("SELECT email FROM accounts ORDER BY id LIMIT 1", [], |r| r.get::<_, String>(0)) {
         v.push(e);
     }
     if let Ok(h) = config::get(conn, "ui-hosts") {
@@ -185,7 +185,7 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
     }
     push(&mut b, "");
     push(&mut b, "## Состояние");
-    let signed_in = config::dir().map(|d| d.join("token.json").exists()).unwrap_or(false);
+    let signed_in = config::dir().map(|d| config::any_token_in(&d)).unwrap_or(false);
     push(&mut b, &format!("- Вход в Google: {}", if signed_in { "выполнен" } else { "не выполнен" }));
     push(&mut b, &format!("- Папок подключено: {}", config::links(conn).map(|l| l.len()).unwrap_or(0)));
     push(&mut b, &format!("- Корень диска: {}", if config::root_files_link(conn).ok().flatten().is_some() { "синхронизируется" } else { "выключен" }));

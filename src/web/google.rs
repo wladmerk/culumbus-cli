@@ -10,10 +10,10 @@ pub(super) fn load_client(ctx: &Ctx) -> Result<crate::auth::Client, (u16, String
 pub(super) fn api_google(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let conn = db(ctx)?;
     let client = load_client(ctx).ok();
-    let email: Option<String> = conn.query_row("SELECT email FROM accounts WHERE id=1", [], |r| r.get(0)).ok().filter(|e: &String| e.contains('@'));
+    let email: Option<String> = conn.query_row("SELECT email FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).ok().filter(|e: &String| e.contains('@'));
     Ok(json!({"ok": true, "client": client.is_some(),
               "client_hint": client.map(|c| c.id.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<String>()),
-              "signed_in": ctx.dir.join("token.json").exists(), "email": email,
+              "signed_in": config::any_token_in(&ctx.dir), "email": email,
               "redirect": format!("http://127.0.0.1:{}", ctx.port)}))
 }
 
@@ -95,15 +95,14 @@ pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str, keep_on_mismatch:
     let c = load_client(ctx)?;
     let t = crate::auth::finish(&c, code, &p.redirect, &p.verifier).map_err(|e| (400, e))?;
     let rt = t.refresh.ok_or((400, "Google returned no refresh token: remove the app in your Google account permissions and sign in again".to_string()))?;
-    config::write_private(&ctx.dir.join("token.json"), json!({"refresh_token": rt}).to_string().as_bytes()).map_err(|e| (500, e))?;
-    let email = crate::drive::get(&t.access, "https://www.googleapis.com/drive/v3/about", &[("fields", "user(emailAddress)")])
-        .ok()
-        .and_then(|r| r.into_json::<Value>().ok())
-        .and_then(|j| j["user"]["emailAddress"].as_str().map(String::from))
-        .unwrap_or_default();
-    if let Ok(conn) = db(ctx) {
-        let _ = config::ensure_account(&conn, if email.is_empty() { "unknown" } else { &email });
+    use crate::provider::Provider;
+    let (email, _) = crate::provider::Google::new(t.access.clone()).whoami().map_err(|e| (502, format!("cannot read the Google account: {e}")))?;
+    if email.is_empty() {
+        return Err((502, "Google did not tell which account this is; try again".into()));
     }
+    let conn = db(ctx)?;
+    let id = config::ensure_account(&conn, &email).map_err(|e| (500, e))?;
+    config::save_token_in(&ctx.dir, id, &rt).map_err(|e| (500, e))?;
     let _ = queue_sync(ctx, None, false); // вход выполнен: проверить всё сразу
     Ok(email)
 }
@@ -116,9 +115,7 @@ pub(super) fn api_google_finish(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Str
 }
 
 pub(super) fn api_google_logout(ctx: &Ctx) -> Result<Value, (u16, String)> {
-    match std::fs::remove_file(ctx.dir.join("token.json")) {
-        Ok(()) => Ok(json!({"ok": true})),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"ok": true})),
-        Err(e) => Err((500, e.to_string())),
-    }
+    let id = db(ctx).ok().and_then(|c| config::default_account(&c).ok()).unwrap_or(1);
+    config::remove_token_in(&ctx.dir, id).map_err(|e| (500, e))?;
+    Ok(json!({"ok": true}))
 }

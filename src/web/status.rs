@@ -36,8 +36,13 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
         rows.push(json!({"id": l.id, "drive_path": l.drive_path, "local_dir": l.local_dir, "items": items, "size": size,
                          "excluded": excluded, "last": report, "files_only": l.pick, "picked": picked}));
     }
-    let email: Option<String> = conn.query_row("SELECT email FROM accounts WHERE id=1", [], |r| r.get(0)).ok();
-    let signed_in = ctx.dir.join("token.json").exists();
+    let email: Option<String> = conn.query_row("SELECT email FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).ok();
+    let signed_in = config::any_token_in(&ctx.dir);
+    let accounts: Vec<Value> = config::accounts(&conn)
+        .unwrap_or_default()
+        .iter()
+        .map(|a| json!({"id": a.id, "provider": a.provider, "email": a.email, "label": a.label, "signed_in": config::has_token_in(&ctx.dir, a.id)}))
+        .collect();
     let free = links.first().and_then(|l| disk_free(&l.local_dir));
     st["ok"] = json!(true);
     st["version"] = json!(env!("CARGO_PKG_VERSION"));
@@ -47,6 +52,7 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     st["pending_conflicts"] = json!(crate::pending::count(&conn));
     st["root_files"] = json!({"enabled": config::root_files_link(&conn).ok().flatten().map(|l| l.local_dir)});
     st["account"] = json!({"signed_in": signed_in, "email": email, "client": ctx.dir.join("client.json").exists()});
+    st["accounts"] = json!(accounts);
     st["settings"] = json!({"conflict": config::get(&conn, "conflict").ok(), "poll_interval": config::get(&conn, "poll-interval").ok(),
                             "root": config::get(&conn, "root").ok()});
     Ok(st)

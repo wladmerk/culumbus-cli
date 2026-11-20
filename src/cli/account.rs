@@ -42,9 +42,12 @@ pub(crate) fn login_cmd(json: bool, client_file: Option<PathBuf>, no_login: bool
     let rt = t
         .refresh
         .ok_or("Google returned no refresh token: remove the app in your Google account permissions and retry")?;
-    write_private(&config::token_path()?, json!({ "refresh_token": rt }).to_string().as_bytes())?;
     let (email, name) = about(&t.access)?;
-    config::ensure_account(&conn, &email)?;
+    if email.is_empty() {
+        return Err("Google did not tell which account this is: try again".into());
+    }
+    let id = config::ensure_account(&conn, &email)?;
+    config::save_token_in(&config::dir()?, id, &rt)?;
     if daemon::is_running() {
         let _ = daemon::request(&json!({"cmd": "reload"}), Duration::from_secs(3600));
     }
@@ -53,17 +56,18 @@ pub(crate) fn login_cmd(json: bool, client_file: Option<PathBuf>, no_login: bool
 }
 
 pub(crate) fn logout_cmd() -> Result<u8, String> {
-    let p = config::token_path()?;
-    match std::fs::remove_file(&p) {
-        Ok(()) => println!("signed out (token removed); links and files are untouched"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("not signed in"),
-        Err(e) => return Err(format!("{}: {e}", p.display())),
+    let id = db().ok().and_then(|c| config::default_account(&c).ok()).unwrap_or(1);
+    if config::remove_token_in(&config::dir()?, id)? {
+        println!("signed out (token removed); links and files are untouched");
+    } else {
+        println!("not signed in");
     }
     Ok(0)
 }
 
 pub(crate) fn whoami_cmd(json: bool) -> Result<u8, String> {
-    let access = config::access_token()?;
+    let id = db().ok().and_then(|c| config::default_account(&c).ok()).unwrap_or(1);
+    let access = config::access_token_for(id)?;
     let (email, name) = about(&access)?;
     if let Ok(conn) = db() {
         let _ = config::ensure_account(&conn, &email); // интерфейс показывает почту из базы

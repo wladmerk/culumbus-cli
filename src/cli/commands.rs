@@ -1,7 +1,6 @@
 //! Команды с собственной логикой: status, tree, self-update, service.
 use culumbus::{
     cache, config, daemon,
-    provider::Provider,
     tray, tree,
 };
 use rusqlite::Connection;
@@ -14,10 +13,11 @@ use crate::cli::{args::*, util::*};
 
 /// Путь есть на Диске (папка, а при `folder_only == false` и файл)? Подсказывает ближайшее имя, если нет.
 pub(crate) fn check_drive_path(conn: &mut Connection, dp: &str, folder_only: bool) -> Result<(), String> {
-    let prov = culumbus::provider::Google::from_config()?;
+    let acc = config::default_account(conn)?;
+    let prov = culumbus::provider::open(conn, acc)?;
     let mode = config::get(conn, "docs-format")?;
     let root = prov.root_id()?;
-    let (items, _) = cache::refresh(conn, &prov, 1, false)?;
+    let (items, _) = cache::refresh(conn, prov.as_ref(), acc, false)?;
     let tr = tree::build(&items, &root, &mode);
     if tr.list.iter().any(|(i, p)| p == dp && (!folder_only || i.is_folder())) {
         return Ok(());
@@ -28,11 +28,13 @@ pub(crate) fn check_drive_path(conn: &mut Connection, dp: &str, folder_only: boo
 }
 
 pub(crate) fn tree_cmd(conn: &mut Connection, path: Option<String>, depth: usize, files: bool, json: bool) -> Result<(), String> {
-    let prov = culumbus::provider::Google::from_config()?;
+    let acc = config::default_account(conn)?;
+    let prov = culumbus::provider::open(conn, acc)?;
     let mode = config::get(conn, "docs-format")?;
     let root = prov.root_id()?;
     let _ = config::put_raw(conn, "drive_root", &root); // интерфейс строит дерево по этому корню
-    let (items, _) = cache::refresh(conn, &prov, 1, false)?;
+    let _ = config::put_raw(conn, &format!("drive_root.{acc}"), &root);
+    let (items, _) = cache::refresh(conn, prov.as_ref(), acc, false)?;
     let tr = tree::build(&items, &root, &mode);
     let base = match &path {
         Some(p) => config::normalize_drive_path(p)?,
@@ -94,7 +96,7 @@ pub(crate) fn status(conn: &Connection, json: bool) -> Result<(), String> {
     let last: Option<Value> = config::get_raw(conn, "last_pass")?.and_then(|s| serde_json::from_str(&s).ok());
     let mut links = config::links(conn)?;
     links.extend(config::pick_links(conn)?);
-    let signed_in = config::token_path().map(|p| p.exists()).unwrap_or(false);
+    let signed_in = config::dir().map(|d| config::any_token_in(&d)).unwrap_or(false);
     if json {
         println!(
             "{}",
