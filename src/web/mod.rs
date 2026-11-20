@@ -93,6 +93,11 @@ pub fn ensure_token() -> Result<String, String> {
     if let Ok(t) = std::fs::read_to_string(&p) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
+            // файл мог быть создан вручную или прежней версией с широкими правами: токен даёт доступ ко всему Drive
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::metadata(&p).map_or(false, |m| m.permissions().mode() & 0o077 != 0) {
+                let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+            }
             return Ok(t);
         }
     }
@@ -306,7 +311,7 @@ pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
     // (вход мог быть начат в одном браузере, а закончен в другом)
     if req.method == "GET" && req.path == "/" && (req.query.contains_key("code") || req.query.contains_key("error")) {
         let r = match parse_redirect(&format!("?{}", req.query.iter().map(|(k, v)| format!("{}={}", pct_encode(k), pct_encode(v))).collect::<Vec<_>>().join("&"))) {
-            Ok((code, state)) => finish_login(ctx, &code, &state).map_err(|(_, m)| m),
+            Ok((code, state)) => finish_login(ctx, &code, &state, true).map_err(|(_, m)| m),
             Err(m) => Err(m),
         };
         let to = match r {

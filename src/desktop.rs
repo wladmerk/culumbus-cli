@@ -197,7 +197,10 @@ pub fn save_report(text: &str) -> Result<PathBuf, String> {
     let dir = ["Downloads", "Загрузки"].iter().map(|d| h.join(d)).find(|d| d.is_dir()).unwrap_or(h);
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let path = dir.join(format!("culumbus-report-{secs}.md"));
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    // create_new: не перезаписываем чужой файл и не идём по ссылке, подложенной под это имя
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
 

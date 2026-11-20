@@ -41,6 +41,7 @@ pub(super) fn api_link_add(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)>
         }
     }
     config::check_pick_overlap(&conn, &dp, &local).map_err(|e| (400, e))?;
+    config::check_not_app_dir(&local).map_err(|e| (400, e))?;
     std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
     let (link, _) = config::add_link(&conn, &dp, &local).map_err(|e| (400, e))?;
     for rel in &rels {

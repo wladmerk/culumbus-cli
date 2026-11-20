@@ -479,3 +479,16 @@ fn real_socket_roundtrip() {
     assert!(page.contains("Content-Security-Policy") && page.contains("X-Frame-Options: DENY"));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn foreign_login_answer_does_not_cancel_a_pending_sign_in() {
+    let d = std::env::temp_dir().join(format!("culumbus-web-oauth-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    *c.oauth.lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:8484".into(), at: std::time::Instant::now() });
+    // без токена и cookie, как запрос со стороннего сайта
+    let r = handle(&c, &req("GET", "/?code=x&state=wrong-state", &[])).0;
+    assert_eq!(r.status, 302);
+    assert!(r.headers.iter().any(|(k, v)| k == "Location" && v.contains("error=")), "{:?}", r.headers);
+    assert!(c.oauth.lock().unwrap().is_some(), "чужой ответ не должен снимать начатый вход");
+    let _ = std::fs::remove_dir_all(&d);
+}

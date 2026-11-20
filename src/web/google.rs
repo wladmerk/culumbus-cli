@@ -73,8 +73,19 @@ pub fn parse_redirect(url: &str) -> Result<(String, String), String> {
 }
 
 /// Завершить вход: проверить `state`, обменять код на токены, сохранить refresh token, запомнить почту.
-pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str) -> Result<String, (u16, String)> {
-    let p = ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or((400, "sign-in was not started: press the sign-in button first".to_string()))?;
+///
+/// `keep_on_mismatch`: ответ с чужим `state` не отменяет начатый вход. Нужно для адреса `/?code=…`: он открыт без токена,
+/// и запрос со стороннего сайта или из сети не должен сбивать вход, который человек как раз проходит. Через API
+/// (с токеном) неудача, как и раньше, сбрасывает начатый вход.
+pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str, keep_on_mismatch: bool) -> Result<String, (u16, String)> {
+    let p = {
+        let mut g = ctx.oauth.lock().unwrap_or_else(|e| e.into_inner());
+        match g.as_ref().map(|p| ct_eq(&p.state, state)) {
+            None => return Err((400, "sign-in was not started: press the sign-in button first".to_string())),
+            Some(false) if keep_on_mismatch => return Err((400, "the sign-in answer does not match the one that was started; press the button again".into())),
+            Some(_) => g.take().expect("checked above"),
+        }
+    };
     if !ct_eq(&p.state, state) {
         return Err((400, "the sign-in answer does not match the one that was started; press the button again".into()));
     }
@@ -100,7 +111,7 @@ pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str) -> Result<String,
 pub(super) fn api_google_finish(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let url = body_json(req)?["redirect_url"].as_str().unwrap_or("").to_string();
     let (code, state) = parse_redirect(&url).map_err(|e| (400, e))?;
-    let email = finish_login(ctx, &code, &state)?;
+    let email = finish_login(ctx, &code, &state, false)?;
     Ok(json!({"ok": true, "email": email}))
 }
 

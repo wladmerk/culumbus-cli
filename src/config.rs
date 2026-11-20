@@ -72,7 +72,46 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // `mode` действует только при создании: файл, оставшийся от прежней версии или созданный вручную, подтягиваем до 0600
+    f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
     f.write_all(data).map_err(|e| e.to_string())
+}
+
+/// Папка синхронизации не должна содержать каталоги настроек и данных программы (в них вход в Google и токен интерфейса:
+/// они ушли бы на Drive) и лежать внутри них. Пути сравниваются после разрешения ссылок.
+pub fn check_not_app_dir(local_dir: &str) -> Result<(), String> {
+    check_not_in(local_dir, &[dir()?, data_dir()?])
+}
+
+fn check_not_in(local_dir: &str, app_dirs: &[PathBuf]) -> Result<(), String> {
+    // реальный путь самого глубокого существующего предка плюс несуществующий хвост
+    fn real(p: &Path) -> PathBuf {
+        let mut tail = vec![];
+        let mut cur = p.to_path_buf();
+        loop {
+            if let Ok(c) = std::fs::canonicalize(&cur) {
+                return tail.iter().rev().fold(c, |a, t| a.join(t));
+            }
+            match (cur.file_name().map(|n| n.to_os_string()), cur.parent().map(Path::to_path_buf)) {
+                (Some(n), Some(par)) => {
+                    tail.push(n);
+                    cur = par;
+                }
+                _ => return p.to_path_buf(),
+            }
+        }
+    }
+    let l = real(Path::new(local_dir));
+    for app in app_dirs {
+        let a = real(app);
+        if a.starts_with(&l) || l.starts_with(&a) {
+            return Err(format!(
+                "`{local_dir}` contains or lies inside the program's own folder {} (it holds your Google sign-in): choose another folder",
+                app.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// access token по сохранённому refresh token. Ошибка с "invalid_grant": нужен `culumbus login`.
@@ -248,6 +287,7 @@ pub fn add_pick(conn: &Connection, folder: &str, local_dir: &str, name: &str) ->
             if !Path::new(&local_dir).is_absolute() {
                 return Err(format!("local dir must be an absolute path: {local_dir}"));
             }
+            check_not_app_dir(&local_dir)?;
             for l in links(conn)? {
                 if overlaps(&l.drive_path, &folder) && !under_path(&l.drive_path, &folder) {
                     return Err(format!("`{folder}` is inside the link `{}`: its files are already synced there", l.drive_path));
@@ -420,6 +460,7 @@ pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<
     if !Path::new(&local_dir).is_absolute() {
         return Err(format!("local dir must be an absolute path: {local_dir}"));
     }
+    check_not_app_dir(&local_dir)?;
     check_pick_overlap(conn, &drive_path, &local_dir)?;
     let existing = links(conn)?;
     for l in &existing {
@@ -696,5 +737,20 @@ mod tests {
         assert!(root_files_link(&c).unwrap().is_none());
         assert!(locate(&c, "Server.docx").is_err(), "без связи файлов корня файл ничей");
         assert_eq!(links(&c).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sync_folder_cannot_hold_the_program_folders() {
+        let base = std::env::temp_dir().join(format!("culumbus-appdir-{}", std::process::id()));
+        let (cfg, data) = (base.join("home/.config/culumbus"), base.join("home/.local/share/culumbus"));
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let apps = [cfg.clone(), data.clone()];
+        let ok = base.join("home/GoogleDrive/docs");
+        assert!(check_not_in(&ok.to_string_lossy(), &apps).is_ok());
+        for bad in [base.join("home"), base.join("home/.config"), cfg.clone(), cfg.join("sub"), data.clone(), base.join("home/.local/share")] {
+            assert!(check_not_in(&bad.to_string_lossy(), &apps).is_err(), "{}", bad.display());
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

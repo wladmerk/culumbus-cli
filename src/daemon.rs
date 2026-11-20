@@ -283,7 +283,12 @@ fn bind() -> Result<UnixListener, String> {
         return Err(format!("daemon is already running ({})", path.display()));
     }
     let _ = std::fs::remove_file(&path);
-    let l = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // сокет сразу создаётся с правами 0600: между bind и chmod к нему не успеет подключиться чужой пользователь
+    // SAFETY: umask только меняет маску процесса и возвращает прежнюю.
+    let old = unsafe { libc::umask(0o177) };
+    let bound = UnixListener::bind(&path);
+    unsafe { libc::umask(old) };
+    let l = bound.map_err(|e| format!("{}: {e}", path.display()))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     Ok(l)
 }

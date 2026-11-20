@@ -86,6 +86,39 @@ fn mask_name(path: &str) -> String {
     }
 }
 
+/// Текст события без имён файлов и папок: в нём они встречаются (переименования, тексты ошибок ОС, «папка не найдена»).
+/// Переименование целиком (оба имени), путь и связь самого события, абсолютные пути заменяются.
+fn mask_detail(d: &str, path: &str, link: &str, kind: &str) -> String {
+    if kind == "rename" {
+        return String::new();
+    }
+    let mut s = d.to_string();
+    if path.len() > 1 {
+        s = s.replace(path, "<файл>");
+    }
+    if link.len() > 1 && link != "/" {
+        s = s.replace(link, "<папка>");
+    }
+    // абсолютные пути из текстов ошибок: от «/» в начале слова до «: », « -> », кавычки или конца
+    let c: Vec<char> = s.chars().collect();
+    let (mut out, mut i) = (String::new(), 0);
+    while i < c.len() {
+        let starts = c[i] == '/' && i + 1 < c.len() && c[i + 1] != ' ' && (i == 0 || matches!(c[i - 1], ' ' | '"' | '\'' | '(' | '=' | '`'));
+        if starts {
+            let mut j = i;
+            while j < c.len() && !c[j..].starts_with(&[':', ' ']) && !c[j..].starts_with(&[' ', '-', '>']) && !matches!(c[j], '"' | '\'' | '`') {
+                j += 1;
+            }
+            out.push_str("<путь>");
+            i = j;
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 fn run(cmd: &str, args: &[&str]) -> String {
     std::process::Command::new(cmd)
         .args(args)
@@ -194,7 +227,8 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
     let line = |e: &events::Ev| {
         let place = if with_paths { e.path.clone() } else { mask_name(&e.path) };
         let link = if with_paths || e.link == "/" { e.link.clone() } else { "<папка>".to_string() };
-        let tail = if e.detail.is_empty() { String::new() } else { format!(" — {}", e.detail) };
+        let d = if with_paths { e.detail.clone() } else { mask_detail(&e.detail, &e.path, &e.link, &e.kind) };
+        let tail = if d.is_empty() { String::new() } else { format!(" — {d}") };
         format!("{} {:<6} {:<13} {link} {place}{tail}", fmt_ts(e.ts), e.level, e.kind)
     };
     push(&mut b, "");
@@ -223,7 +257,10 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
     } else if title.trim().is_empty() {
         probs
             .first()
-            .map(|(_, e)| scrub(&format!("Проблема: {} {}", e.kind, e.detail), &home, &user, &extra).chars().take(90).collect::<String>())
+            .map(|(_, e)| {
+                let d = if with_paths { e.detail.clone() } else { mask_detail(&e.detail, &e.path, &e.link, &e.kind) };
+                scrub(&format!("Проблема: {} {}", e.kind, d), &home, &user, &extra).chars().take(90).collect::<String>()
+            })
             .unwrap_or_else(|| "Проблема в culumbus".into())
     } else {
         scrub(title.trim(), &home, &user, &extra)
@@ -330,6 +367,31 @@ mod tests {
         let r = Report { title: "a b".into(), body: "x&y\n".into() };
         let u = new_issue_url(&r);
         assert!(u.ends_with("title=a%20b&body=x%26y%0A"), "{u}");
+    }
+
+    #[test]
+    fn event_details_do_not_leak_names() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::db::SCHEMA).unwrap();
+        let mut c = c;
+        events::add_many(
+            &mut c,
+            &[
+                events::Ev::new(1, "Секретная папка", "rename", "Новое имя.docx", "Старое имя.docx -> Новое имя.docx (renamed on disk, replayed in the cloud)", "ok"),
+                events::Ev::new(2, "Секретная папка", "error", "Паспорт.pdf", "Download: /home/ann/GoogleDrive/Секретная папка/Паспорт.pdf: Permission denied (os error 13)", "error"),
+                events::Ev::new(3, "Секретная папка", "error", "", "drive folder not found: Секретная папка", "error"),
+                events::Ev::new(4, "Секретная папка", "error", "", "local folder is missing: /mnt/Личное/Диск", "error"),
+            ],
+        )
+        .unwrap();
+        let r = build(&c, None, "", "", false);
+        for leak in ["Старое", "Новое", "Паспорт", "Секретная", "Личное", "ann"] {
+            assert!(!r.body.contains(leak) && !r.title.contains(leak), "{leak}: {}\n{}", r.title, r.body);
+        }
+        assert!(r.body.contains("<путь>: Permission denied"), "{}", r.body);
+        assert!(r.body.contains("drive folder not found: <папка>"), "{}", r.body);
+        let r2 = build(&c, None, "", "", true);
+        assert!(r2.body.contains("Старое имя.docx -> Новое имя.docx"), "{}", r2.body);
     }
 
     #[test]
