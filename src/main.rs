@@ -39,7 +39,7 @@ fn run(cli: Cli) -> Result<u8, String> {
         Cmd::Tray => tray::run().map(|_| 0),
         Cmd::Service { action } => service(action).map(|_| 0),
         Cmd::SelfUpdate { check } => self_update(check).map(|_| 0),
-        Cmd::Login { client_file, no_login, manual, cloud } => if cloud == "dropbox" { login_dropbox_cmd(json) } else { login_cmd(json, client_file, no_login, manual) },
+        Cmd::Login { client_file, no_login, manual, cloud, print_url, finish, access_token } => if cloud == "dropbox" { login_dropbox_cmd(json, print_url, finish, access_token) } else { login_cmd(json, client_file, no_login, manual) },
         Cmd::Logout { account } => logout_cmd(account),
         Cmd::Whoami => whoami_cmd(json),
         Cmd::Accounts => accounts_cmd(json),

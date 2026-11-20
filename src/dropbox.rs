@@ -254,14 +254,18 @@ impl Dropbox {
 
     /// Провайдер по сохранённому входу аккаунта: ключ приложения из настроек, refresh token из файла аккаунта.
     pub fn for_account(conn: &rusqlite::Connection, id: i64) -> Result<Self, String> {
-        let key = crate::config::get(conn, "dropbox-key")?;
-        if key.is_empty() {
-            return Err("the Dropbox app key is not set: `culumbus config set dropbox-key <App key>`".into());
-        }
         let dir = crate::config::dir()?;
         let p = crate::config::token_file_in(&dir, id);
         let text = std::fs::read_to_string(&p).map_err(|e| format!("token.json ({}): {e}; run `culumbus login --cloud dropbox`", p.display()))?;
         let j: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        // временный токен из консоли приложения (`login --access-token`): без обновления
+        if let Some(a) = j["access_token"].as_str().filter(|_| j["refresh_token"].is_null()) {
+            return Ok(Self::new(a.to_string()));
+        }
+        let key = crate::config::get(conn, "dropbox-key")?;
+        if key.is_empty() {
+            return Err("the Dropbox app key is not set: `culumbus config set dropbox-key <App key>`".into());
+        }
         Ok(Self::new(refresh(&key, j["refresh_token"].as_str().ok_or("no refresh_token in token.json")?)?))
     }
 

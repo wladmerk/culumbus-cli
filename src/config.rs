@@ -151,6 +151,13 @@ pub fn save_token_in(dir: &Path, id: i64, refresh_token: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Временный токен доступа (Dropbox, из консоли приложения): без refresh token, живёт несколько часов.
+pub fn save_access_token_in(dir: &Path, id: i64, access: &str) -> Result<(), String> {
+    let d = account_dir_in(dir, id);
+    std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    write_private(&d.join("token.json"), serde_json::json!({ "access_token": access }).to_string().as_bytes())
+}
+
 /// Забыть вход аккаунта (токен; связи и файлы не трогаются). true: токен был.
 pub fn remove_token_in(dir: &Path, id: i64) -> Result<bool, String> {
     let mut had = false;

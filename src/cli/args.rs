@@ -119,6 +119,15 @@ sign in and agree, and Google sends that browser to an address that does not loa
         /// Which cloud: google (default) or dropbox. Dropbox needs your app's key first: `culumbus config set dropbox-key <App key>`; the sign-in is always the "paste the address" kind (the redirect addresses http://127.0.0.1:1/ and http://127.0.0.1:8484/ must be registered in your Dropbox app)
         #[arg(long, value_parser = ["google", "dropbox"], default_value = "google")]
         cloud: String,
+        /// Dropbox, two-step sign-in without a terminal prompt: print the sign-in address and remember the attempt (15 minutes)
+        #[arg(long, requires = "cloud", conflicts_with = "finish")]
+        print_url: bool,
+        /// Dropbox, second step: the whole address the browser was sent to after signing in (http://127.0.0.1:1/?code=...)
+        #[arg(long, value_name = "ADDRESS")]
+        finish: Option<String>,
+        /// Dropbox: use a short-lived access token generated in the app console (for trying things out; it expires in a few hours, then sign in the normal way)
+        #[arg(long, value_name = "TOKEN")]
+        access_token: Option<String>,
     },
     /// Update culumbus from its git clone and restart the service
     #[command(

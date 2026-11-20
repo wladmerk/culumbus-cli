@@ -90,8 +90,8 @@ function pageDropbox() {
   const how = h('details', { class: 'how' }, h('summary', { text: t('Как получить App key') }), h('ol', null,
     h('li', { text: t('Откройте dropbox.com/developers/apps и нажмите «Create app».') }),
     h('li', { text: t('Выберите «Scoped access» и «Full Dropbox», задайте любое уникальное имя.') }),
-    h('li', { text: t('На вкладке «Permissions» включите files.metadata.read, files.metadata.write, files.content.read, files.content.write и account_info.read, нажмите «Submit».') }),
-    h('li', { text: t('На вкладке «Settings» добавьте в «Redirect URIs» два адреса: {a} и {b}.', { a: info.redirect, b: 'http://127.0.0.1:1/' }) }),
+    h('li', { text: t('На вкладке «Permissions» отметьте ровно пять прав: account_info.read, files.metadata.read, files.metadata.write, files.content.read, files.content.write. Всё остальное без галочки, особенно весь блок прав рабочей группы (team). Нажмите «Submit».') }),
+    h('li', { text: t('На вкладке «Settings» добавьте в «Redirect URIs» два адреса: {a} и {b}. Каждый кнопкой «Add», затем проверьте, что он появился в списке.', { a: info.redirect, b: 'http://127.0.0.1:1/' }) }),
     h('li', { text: t('Скопируйте «App key» с этой вкладки и вставьте сюда. Секрет (App secret) не нужен.') })));
   const step1 = h('div', { class: 'step' }, h('div', { class: 'num-c' + (info.key ? ' done' : ''), text: info.key ? '✓' : '1' }),
     h('div', { class: 'body' }, h('h2', { text: t('Ключ приложения') }),
