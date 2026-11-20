@@ -49,7 +49,8 @@ const JS: &str = concat!(
     include_str!("../../web/js/05-journal.js"),
     include_str!("../../web/js/06-settings.js"),
     include_str!("../../web/js/07-connect.js"),
-    include_str!("../../web/js/08-main.js"),
+    include_str!("../../web/js/08-help.js"),
+    include_str!("../../web/js/09-main.js"),
 );
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_HEAD: usize = 64 * 1024;

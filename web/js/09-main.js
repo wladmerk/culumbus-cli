@@ -1,4 +1,4 @@
-const PAGES = { status: pageStatus, folders: pageFolders, journal: pageJournal, settings: pageSettings, connect: pageConnect };
+const PAGES = { status: pageStatus, folders: pageFolders, journal: pageJournal, settings: pageSettings, help: pageHelp, connect: pageConnect };
 const SELF = new Set(['folders', 'settings', 'connect']); // экраны, которые сами хранят состояние и не перерисовываются по опросу
 
 /* ---------- отрисовка и опрос ---------- */

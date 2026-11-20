@@ -6,6 +6,7 @@ const NAV = [
   ['folders', 'Папки', 'folder'],
   ['journal', 'Журнал', 'list'],
   ['settings', 'Настройки', 'gear'],
+  ['help', 'Справка', 'help'],
 ];
 const route = () => { const r = location.hash.replace(/^#\/?/, '').split('?')[0]; return r === 'connect' || NAV.some((n) => n[0] === r) ? r : 'status'; };
 
