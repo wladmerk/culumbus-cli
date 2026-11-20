@@ -389,6 +389,48 @@ pub fn guard_trips(dels: usize, base_len: usize) -> bool {
     dels > GUARD_MAX || (dels > GUARD_MIN && dels * 5 > base_len)
 }
 
+/// Неизменяемые данные одного прохода связи.
+struct Pass<'a> {
+    access: &'a str,
+    link: &'a Link,
+    o: &'a Opts,
+    live: &'a Live,
+    t_now: i64,
+    mode: &'a str,
+}
+
+/// Три стороны связи в памяти: облако, диск и база (ключ: путь внутри связи).
+struct Sides {
+    sub_id: String,
+    cloud: HashMap<String, drive::Item>,
+    local: HashMap<String, scan::Local>,
+    base: HashMap<String, state::Base>,
+}
+
+/// План, раскрытый в шаги: (путь, действие, шаги).
+type Job = (String, String, Vec<Step>);
+
+struct Jobs {
+    jobs: Vec<Job>,
+    skipped: Vec<String>,
+    /// Файлы, спор по которым ждёт решения или уже решён.
+    ask_paths: HashSet<String>,
+    /// Конфликты, решённые самим пользователем: в журнале не предупреждение.
+    chosen: HashSet<String>,
+}
+
+/// Что сделало применение: по этому пишем базу и кеш.
+struct Applied {
+    touched: Vec<String>,
+    gone: Vec<i64>,
+    /// Пути, убранные в корзину облака за этот проход: по ним решаем, можно ли убрать объемлющую папку.
+    trashed_cloud: BTreeSet<String>,
+    sig: HashMap<String, scan::Local>,
+    errs: Vec<String>,
+    stamp: u64,
+    cdir: std::path::PathBuf,
+}
+
 /// Проход одной связи. `items`: актуальный листинг Диска, `root`: id корня Диска.
 pub fn run_link(
     access: &str,
@@ -400,11 +442,55 @@ pub fn run_link(
     live: &Live,
 ) -> Result<Report, String> {
     let mut rep = Report { link: link.drive_path.clone(), applied: o.apply, ..Default::default() };
-    let t_now = now() as i64;
     let mut evs: Vec<Ev> = vec![];
+    let cx = Pass { access, link, o, live, t_now: now() as i64, mode: o.doc_mode.as_str() };
     live.phase("scanning", &link.drive_path);
+    let mut sides = gather(&cx, conn, items, root, &mut rep)?;
+    replay_moves(&cx, conn, &mut sides, &mut rep, &mut evs)?;
+    let (plan, adopt) = make_plan(&cx, &sides, &mut rep);
+    let Jobs { jobs, mut skipped, ask_paths, chosen } = build_jobs(&cx, conn, &sides, &plan, &mut rep, &mut evs)?;
+    let (t_now, base) = (cx.t_now, &sides.base);
+    let dels = jobs
+        .iter()
+        .flat_map(|(_, _, s)| s)
+        .filter(|s| matches!(s, Step::TrashCloud | Step::TrashLocal))
+        .count();
+    if !o.allow_deletes && guard_trips(dels, base.len()) {
+        rep.guard = Some(format!(
+            "{dels} deletions planned against {} synced items; check the folders, then run `culumbus sync --allow-deletes`",
+            base.len()
+        ));
+        rep.skipped = skipped;
+        if o.apply {
+            evs.push(Ev::new(t_now, &rep.link, "guard", "", rep.guard.as_deref().unwrap_or(""), "warn"));
+            events::add_many(conn, &events::compact(evs, 30))?;
+        }
+        return Ok(rep);
+    }
+    if !o.apply {
+        rep.skipped = skipped;
+        return Ok(rep);
+    }
+
+    // удаления идут после остального и от самых глубоких путей к корню: папку убираем, когда её содержимое уже обработано
+    let (mut deletes, rest): (Vec<_>, Vec<_>) = jobs
+        .into_iter()
+        .partition(|(_, _, st)| st.iter().any(|s| matches!(s, Step::TrashCloud | Step::TrashLocal)));
+    deletes.sort_by(|a, b| b.0.cmp(&a.0));
+    let jobs: Vec<_> = rest.into_iter().chain(deletes).collect();
+    if o.apply {
+        pending::retain_only(conn, link.id, &ask_paths)?; // конфликт ушёл (правка вручную, совпало): строку убираем
+    }
+
+    let applied = apply_jobs(&cx, &mut sides, &jobs, &adopt, &chosen, &mut skipped, &mut rep, &mut evs)?;
+    commit(&cx, conn, &sides, &jobs, &adopt, applied, skipped, &mut rep, evs)?;
+    Ok(rep)
+}
+
+/// Облако, диск и база связи, очищенные от неподдерживаемого, исключённого, неотмеченного и игнорируемого.
+fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: &mut Report) -> Result<Sides, String> {
+    let (access, link, o, mode) = (cx.access, cx.link, cx.o, cx.mode);
     let (sub, local_dir) = (link.drive_path.as_str(), link.local_dir.as_str());
-    let mode = o.doc_mode.as_str();
     // нет папки на диске (отключённый диск, удалили вручную): всё выглядело бы удалением, не продолжаем
     if !Path::new(local_dir).is_dir() {
         return Err(format!("local folder is missing: {local_dir}"));
@@ -468,15 +554,21 @@ pub fn run_link(
             }
         }
     }
-    // переименования и перемещения идут до плана: узел опознан по cl_id/inode, это не «удалить + создать»
+    Ok(Sides { sub_id, cloud, local, base })
+}
+
+/// Переименования и перемещения идут до плана: узел опознан по cl_id/inode, это не «удалить + создать».
+fn replay_moves(cx: &Pass, conn: &Connection, s: &mut Sides, rep: &mut Report, evs: &mut Vec<Ev>) -> Result<(), String> {
+    let (access, o, mode, t_now) = (cx.access, cx.o, cx.mode, cx.t_now);
+    let local_dir = cx.link.local_dir.as_str();
     let moves = {
-        let cref: HashMap<String, &drive::Item> = cloud.iter().map(|(k, v)| (k.clone(), v)).collect();
-        state::detect_moves(&base, &cref, &local)
+        let cref: HashMap<String, &drive::Item> = s.cloud.iter().map(|(k, v)| (k.clone(), v)).collect();
+        state::detect_moves(&s.base, &cref, &s.local)
     };
     for m in &moves {
         rep.lines.push(format!("Move({:?}) {} -> {}", m.side, m.from, m.to));
         // ошибка прерывает проход: откат к «удалить + создать» после сбоя сети мог бы выбросить документ в корзину
-        if do_move(access, conn, m, &mut base, &mut cloud, &mut local, &sub_id, local_dir, mode, o.apply)? {
+        if do_move(access, conn, m, &mut s.base, &mut s.cloud, &mut s.local, &s.sub_id, local_dir, mode, o.apply)? {
             rep.moves += 1;
             if o.apply {
                 let how = match m.side {
@@ -489,9 +581,15 @@ pub fn run_link(
             rep.lines.push("  not movable here, left to the plan".into());
         }
     }
+    Ok(())
+}
+
+/// План (база x диск x облако) и список файлов, принимаемых без пересылки (одинаковое содержимое).
+fn make_plan(cx: &Pass, s: &Sides, rep: &mut Report) -> (Vec<(String, Action)>, Vec<String>) {
+    let local_dir = cx.link.local_dir.as_str();
     let plan = {
-        let cref: HashMap<String, &drive::Item> = cloud.iter().map(|(k, v)| (k.clone(), v)).collect();
-        state::plan(&base, &cref, &local)
+        let cref: HashMap<String, &drive::Item> = s.cloud.iter().map(|(k, v)| (k.clone(), v)).collect();
+        state::plan(&s.base, &cref, &s.local)
     };
     // файл есть с обеих сторон, базы нет, а содержимое одинаково (md5): принимаем без пересылки
     // (добавили папку, где файлы уже лежат, например от Insync, или вернули исключённую подпапку)
@@ -499,16 +597,16 @@ pub fn run_link(
     let plan: Vec<(String, Action)> = plan
         .into_iter()
         .filter_map(|(p, a)| {
-            if !matches!(a, Action::Conflict(Kind::LocalEditCloudEdit)) || base.contains_key(&p) {
+            if !matches!(a, Action::Conflict(Kind::LocalEditCloudEdit)) || s.base.contains_key(&p) {
                 return Some((p, a));
             }
-            if same_content(local_dir, &p, cloud.get(&p), local.get(&p)) {
+            if same_content(local_dir, &p, s.cloud.get(&p), s.local.get(&p)) {
                 adopt.push(p);
                 return None;
             }
             // пустой файл без истории (недокачанная заготовка) не правка: облако его просто заменит, копия не нужна
-            let empty_local = local.get(&p).map_or(false, |l| !l.dir && l.size == 0);
-            if empty_local && cloud.get(&p).map_or(false, |c| !c.is_folder()) {
+            let empty_local = s.local.get(&p).map_or(false, |l| !l.dir && l.size == 0);
+            if empty_local && s.cloud.get(&p).map_or(false, |c| !c.is_folder()) {
                 return Some((p, Action::Download));
             }
             Some((p, a))
@@ -525,25 +623,29 @@ pub fn run_link(
         };
         *rep.counts.entry(name).or_default() += 1;
     }
+    (plan, adopt)
+}
 
-    // Действие плана -> шаги. Конфликт раскрывается политикой; пустые шаги = пропуск.
+/// Действие плана -> шаги. Конфликт раскрывается политикой; пустые шаги = пропуск.
+fn build_jobs(cx: &Pass, conn: &Connection, s: &Sides, plan: &[(String, Action)], rep: &mut Report, evs: &mut Vec<Ev>) -> Result<Jobs, String> {
+    let (link, o, t_now) = (cx.link, cx.o, cx.t_now);
     let quiet_ms = o.quiet_ms;
     let now_ms = now() as i64 * 1000;
     let now_ns = now_ms * 1_000_000;
     let mut skipped: Vec<String> = vec![];
-    let mut jobs: Vec<(String, String, Vec<Step>)> = vec![];
-    let mut ask_paths: HashSet<String> = HashSet::new(); // файлы, спор по которым ждёт решения или уже решён
-    let mut chosen: HashSet<String> = HashSet::new(); // конфликты, решённые самим пользователем: в журнале не предупреждение
-    for (p, a) in &plan {
+    let mut jobs: Vec<Job> = vec![];
+    let mut ask_paths: HashSet<String> = HashSet::new();
+    let mut chosen: HashSet<String> = HashSet::new();
+    for (p, a) in plan {
         if matches!(a, Action::Nothing) {
             continue;
         }
         // документ в облаке, правленый совсем недавно, ещё досохраняется: действия над ним откладываем
         let quiet = !matches!(a, Action::Upload)
-            && cloud.get(p).map_or(false, |it| it.is_gdoc() && now_ms - it.modified_ms < quiet_ms);
+            && s.cloud.get(p).map_or(false, |it| it.is_gdoc() && now_ms - it.modified_ms < quiet_ms);
         // файл на диске, изменённый только что, ещё пишут
         let hot = matches!(a, Action::Upload | Action::Conflict(_))
-            && local.get(p).map_or(false, |l| !l.dir && now_ns - l.mtime_ns < LOCAL_QUIET_NS);
+            && s.local.get(p).map_or(false, |l| !l.dir && now_ns - l.mtime_ns < LOCAL_QUIET_NS);
         let st = match a {
             Action::Nothing => continue,
             Action::Download => vec![Step::Download],
@@ -568,7 +670,7 @@ pub fn run_link(
                 } else {
                     o.policy
                 };
-                conflict::steps(pol, local.contains_key(p), cloud.contains_key(p))
+                conflict::steps(pol, s.local.contains_key(p), s.cloud.contains_key(p))
             }
         };
         let st = if quiet || hot { vec![] } else { st };
@@ -577,7 +679,7 @@ pub fn run_link(
                 ask_paths.insert(p.clone());
                 if st.is_empty() && !quiet && !hot && o.apply {
                     rep.pending += 1;
-                    if pending::upsert(conn, link.id, p, &format!("{k:?}"), t_now, local.get(p), cloud.get(p))? {
+                    if pending::upsert(conn, link.id, p, &format!("{k:?}"), t_now, s.local.get(p), s.cloud.get(p))? {
                         evs.push(Ev::new(t_now, &rep.link, "conflict", p, "waiting for your decision: keep the cloud version, this computer's, or both", "warn"));
                     }
                 }
@@ -603,50 +705,37 @@ pub fn run_link(
     if jobs.len() > LINES {
         rep.lines.push(format!("... and {} more", jobs.len() - LINES));
     }
-    let dels = jobs
-        .iter()
-        .flat_map(|(_, _, s)| s)
-        .filter(|s| matches!(s, Step::TrashCloud | Step::TrashLocal))
-        .count();
-    if !o.allow_deletes && guard_trips(dels, base.len()) {
-        rep.guard = Some(format!(
-            "{dels} deletions planned against {} synced items; check the folders, then run `culumbus sync --allow-deletes`",
-            base.len()
-        ));
-        rep.skipped = skipped;
-        if o.apply {
-            evs.push(Ev::new(t_now, &rep.link, "guard", "", rep.guard.as_deref().unwrap_or(""), "warn"));
-            events::add_many(conn, &events::compact(evs, 30))?;
-        }
-        return Ok(rep);
-    }
-    if !o.apply {
-        rep.skipped = skipped;
-        return Ok(rep);
-    }
+    Ok(Jobs { jobs, skipped, ask_paths, chosen })
+}
 
-    // удаления идут после остального и от самых глубоких путей к корню: папку убираем, когда её содержимое уже обработано
-    let (mut deletes, rest): (Vec<_>, Vec<_>) = jobs
-        .into_iter()
-        .partition(|(_, _, st)| st.iter().any(|s| matches!(s, Step::TrashCloud | Step::TrashLocal)));
-    deletes.sort_by(|a, b| b.0.cmp(&a.0));
-    let jobs: Vec<_> = rest.into_iter().chain(deletes).collect();
-    if o.apply {
-        pending::retain_only(conn, link.id, &ask_paths)?; // конфликт ушёл (правка вручную, совпало): строку убираем
-    }
-
-    live.phase("applying", &link.drive_path);
+/// Выполняет шаги: после сбоя сохранения копии разрушающие шаги не выполняются. Возвращает, что сделано.
+#[allow(clippy::too_many_arguments)]
+fn apply_jobs(
+    cx: &Pass,
+    sd: &mut Sides,
+    jobs: &[Job],
+    adopt: &[String],
+    chosen: &HashSet<String>,
+    skipped: &mut Vec<String>,
+    rep: &mut Report,
+    evs: &mut Vec<Ev>,
+) -> Result<Applied, String> {
+    let (live, t_now) = (cx.live, cx.t_now);
+    let local_dir = cx.link.local_dir.as_str();
+    live.phase("applying", &cx.link.drive_path);
     live.total(jobs.len());
     let stamp = now();
     let cdir = config::data_dir()?.join("conflicts").join(format!("conflict-{stamp}"));
-    let mut touched: Vec<String> = vec![];
-    touched.extend(adopt.iter().cloned()); // принятые без пересылки: только запись в базу
-    let mut gone: Vec<i64> = vec![];
-    // пути, убранные в корзину облака за этот проход: по ним решаем, можно ли убрать объемлющую папку
-    let mut trashed_cloud: BTreeSet<String> = BTreeSet::new();
-    let mut sig: HashMap<String, scan::Local> = HashMap::new();
-    let mut errs: Vec<String> = vec![];
-    for (p, a, steps) in &jobs {
+    let mut ap = Applied {
+        touched: adopt.to_vec(), // принятые без пересылки: только запись в базу
+        gone: vec![],
+        trashed_cloud: BTreeSet::new(),
+        sig: HashMap::new(),
+        errs: vec![],
+        stamp,
+        cdir,
+    };
+    for (p, a, steps) in jobs {
         // пауза действует сразу: остаток откладывается на следующий проход, сделанное записывается как обычно
         if live.is_paused() {
             skipped.push(format!("paused: {} action(s) left for the next pass", jobs.len() - live.snapshot()["done"].as_u64().unwrap_or(0) as usize));
@@ -668,120 +757,7 @@ pub fn run_link(
         }
         for s in steps {
             let sk0 = skipped.len();
-            let r: Result<(), String> = (|| {
-                match s {
-                    Step::Download => {
-                        let mut it = cloud.get(p).ok_or("no cloud item")?.clone();
-                        // ревизию читаем ДО скачивания: правка между запросами тогда даст лишнюю перекачку, а не потерянную правку
-                        if it.head_rev_ms.is_none() {
-                            it.head_rev_ms = rev_for(access, &it)?;
-                        }
-                        if fetch(access, &it, &dest, mode)? {
-                            cloud.insert(p.clone(), it);
-                            touched.push(p.clone());
-                        } else {
-                            skipped.push(format!("{p}: unsupported google type"));
-                        }
-                    }
-                    Step::SaveCloud => {
-                        let it = cloud.get(p).ok_or("no cloud item")?.clone();
-                        fetch(access, &it, &cdir.join("cloud").join(p), mode)?;
-                        record_origin(&cdir, "cloud", p, local_dir);
-                    }
-                    Step::SaveLocal => {
-                        if dest.is_dir() {
-                            return Err("folder conflict not handled".into());
-                        }
-                        let to = cdir.join("local").join(p);
-                        if let Some(d) = to.parent() {
-                            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-                        }
-                        std::fs::copy(&dest, &to).map_err(|e| e.to_string())?;
-                        record_origin(&cdir, "local", p, local_dir);
-                    }
-                    Step::RenameLocal => {
-                        let to = Path::new(local_dir).join(conflict::conflict_name(p, stamp));
-                        std::fs::rename(&dest, &to).map_err(|e| e.to_string())?;
-                    }
-                    Step::Upload => {
-                        let l = local.get(p).ok_or("local item vanished")?;
-                        let (pp, name) = match p.rsplit_once('/') {
-                            Some((pp, n)) => (pp, n),
-                            None => ("", p.as_str()),
-                        };
-                        let parent_id = if pp.is_empty() {
-                            sub_id.clone()
-                        } else {
-                            cloud.get(pp).ok_or("cloud parent missing")?.id.clone()
-                        };
-                        let item = if l.dir {
-                            push::create_folder(access, name, &parent_id)?
-                        } else {
-                            match cloud.get(p).cloned() {
-                                Some(e) => {
-                                    // список Drive мог отстать: если файл в облаке только что правили, поверх него не пишем
-                                    // (обычная загрузка; при «оставить моё» копию облака уже сохранили шагом SaveCloud)
-                                    if !steps.contains(&Step::SaveCloud) {
-                                        let now_item = push::get_item(access, &e.id)?;
-                                        if (now_item.modified_ms - e.modified_ms).abs() >= db::TIME_TOLERANCE_MS {
-                                            skipped.push(format!("{p}: the cloud copy changed meanwhile, next pass decides"));
-                                            return Ok(());
-                                        }
-                                    }
-                                    push::update_content(access, &e.id, &dest)?
-                                }
-                                None => {
-                                    // облачный файл удалён, база помнит старый узел: заменяем новым
-                                    if let Some(b) = base.get(p) {
-                                        gone.push(b.node);
-                                    }
-                                    push::create_file(access, name, &parent_id, &dest)?
-                                }
-                            }
-                        };
-                        let mut item = item;
-                        item.head_rev_ms = rev_for(access, &item)?;
-                        cloud.insert(p.clone(), item);
-                        sig.insert(p.clone(), l.clone());
-                        touched.push(p.clone());
-                    }
-                    Step::TrashCloud => {
-                        let it = cloud.get(p).ok_or("no cloud item")?.clone();
-                        if it.is_folder() {
-                            // папка уходит в корзину Drive вместе со всем внутри: только если внутри нет ничего,
-                            // что мы не убрали сами (например, файл, появившийся в облаке после последней синхронизации)
-                            let pre = format!("{p}/");
-                            let left = cloud.keys().filter(|k| k.starts_with(&pre) && !trashed_cloud.contains(*k)).count();
-                            if left > 0 {
-                                skipped.push(format!("{p}: folder kept in the cloud: {left} item(s) inside were not deleted locally"));
-                                return Ok(());
-                            }
-                        }
-                        push::trash(access, &it.id)?;
-                        trashed_cloud.insert(p.clone());
-                        gone.push(base.get(p).ok_or("no base")?.node);
-                    }
-                    Step::TrashLocal => {
-                        let is_dir = dest.symlink_metadata().map_or(false, |m| m.is_dir());
-                        if is_dir {
-                            // пустая папка уходит; если внутри осталось своё (ещё не синхронизированное), оставляем всё
-                            if let Err(e) = std::fs::remove_dir(&dest) {
-                                skipped.push(format!("{p}: folder kept on disk ({e}): it still has local items not in the cloud"));
-                                return Ok(());
-                            }
-                        } else {
-                            trash::delete(&dest).map_err(|e| e.to_string())?;
-                        }
-                        gone.push(base.get(p).ok_or("no base")?.node);
-                    }
-                    Step::Forget => {
-                        if let Some(b) = base.get(p) {
-                            gone.push(b.node);
-                        }
-                    }
-                }
-                Ok(())
-            })();
+            let r = exec_step(cx, sd, &mut ap, skipped, steps, p, s, &dest);
             match r {
                 Ok(()) => {
                     // шаг, который сам себя пропустил (папка не пуста и т. п.), событием не считаем
@@ -793,16 +769,144 @@ pub fn run_link(
                 }
                 Err(e) => {
                     evs.push(Ev::new(t_now, &rep.link, "error", p, &format!("{s:?}: {e}"), "error"));
-                    errs.push(format!("{p}: {s:?}: {e}"));
+                    ap.errs.push(format!("{p}: {s:?}: {e}"));
                     break; // после сбоя сохранения копии разрушающие шаги не выполняем
                 }
             }
         }
         live.inc();
     }
+    Ok(ap)
+}
 
+/// Один шаг над одним путём.
+#[allow(clippy::too_many_arguments)]
+fn exec_step(cx: &Pass, sd: &mut Sides, ap: &mut Applied, skipped: &mut Vec<String>, steps: &[Step], p: &String, s: &Step, dest: &Path) -> Result<(), String> {
+    let (access, mode) = (cx.access, cx.mode);
+    let local_dir = cx.link.local_dir.as_str();
+    match s {
+        Step::Download => {
+            let mut it = sd.cloud.get(p).ok_or("no cloud item")?.clone();
+            // ревизию читаем ДО скачивания: правка между запросами тогда даст лишнюю перекачку, а не потерянную правку
+            if it.head_rev_ms.is_none() {
+                it.head_rev_ms = rev_for(access, &it)?;
+            }
+            if fetch(access, &it, &dest, mode)? {
+                sd.cloud.insert(p.clone(), it);
+                ap.touched.push(p.clone());
+            } else {
+                skipped.push(format!("{p}: unsupported google type"));
+            }
+        }
+        Step::SaveCloud => {
+            let it = sd.cloud.get(p).ok_or("no cloud item")?.clone();
+            fetch(access, &it, &ap.cdir.join("cloud").join(p), mode)?;
+            record_origin(&ap.cdir, "cloud", p, local_dir);
+        }
+        Step::SaveLocal => {
+            if dest.is_dir() {
+                return Err("folder conflict not handled".into());
+            }
+            let to = ap.cdir.join("local").join(p);
+            if let Some(d) = to.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            std::fs::copy(&dest, &to).map_err(|e| e.to_string())?;
+            record_origin(&ap.cdir, "local", p, local_dir);
+        }
+        Step::RenameLocal => {
+            let to = Path::new(local_dir).join(conflict::conflict_name(p, ap.stamp));
+            std::fs::rename(&dest, &to).map_err(|e| e.to_string())?;
+        }
+        Step::Upload => {
+            let l = sd.local.get(p).ok_or("local item vanished")?;
+            let (pp, name) = match p.rsplit_once('/') {
+                Some((pp, n)) => (pp, n),
+                None => ("", p.as_str()),
+            };
+            let parent_id = if pp.is_empty() {
+                sd.sub_id.clone()
+            } else {
+                sd.cloud.get(pp).ok_or("cloud parent missing")?.id.clone()
+            };
+            let item = if l.dir {
+                push::create_folder(access, name, &parent_id)?
+            } else {
+                match sd.cloud.get(p).cloned() {
+                    Some(e) => {
+                        // список Drive мог отстать: если файл в облаке только что правили, поверх него не пишем
+                        // (обычная загрузка; при «оставить моё» копию облака уже сохранили шагом SaveCloud)
+                        if !steps.contains(&Step::SaveCloud) {
+                            let now_item = push::get_item(access, &e.id)?;
+                            if (now_item.modified_ms - e.modified_ms).abs() >= db::TIME_TOLERANCE_MS {
+                                skipped.push(format!("{p}: the cloud copy changed meanwhile, next pass decides"));
+                                return Ok(());
+                            }
+                        }
+                        push::update_content(access, &e.id, &dest)?
+                    }
+                    None => {
+                        // облачный файл удалён, база помнит старый узел: заменяем новым
+                        if let Some(b) = sd.base.get(p) {
+                            ap.gone.push(b.node);
+                        }
+                        push::create_file(access, name, &parent_id, &dest)?
+                    }
+                }
+            };
+            let mut item = item;
+            item.head_rev_ms = rev_for(access, &item)?;
+            sd.cloud.insert(p.clone(), item);
+            ap.sig.insert(p.clone(), l.clone());
+            ap.touched.push(p.clone());
+        }
+        Step::TrashCloud => {
+            let it = sd.cloud.get(p).ok_or("no cloud item")?.clone();
+            if it.is_folder() {
+                // папка уходит в корзину Drive вместе со всем внутри: только если внутри нет ничего,
+                // что мы не убрали сами (например, файл, появившийся в облаке после последней синхронизации)
+                let pre = format!("{p}/");
+                let left = sd.cloud.keys().filter(|k| k.starts_with(&pre) && !ap.trashed_cloud.contains(*k)).count();
+                if left > 0 {
+                    skipped.push(format!("{p}: folder kept in the cloud: {left} item(s) inside were not deleted locally"));
+                    return Ok(());
+                }
+            }
+            push::trash(access, &it.id)?;
+            ap.trashed_cloud.insert(p.clone());
+            ap.gone.push(sd.base.get(p).ok_or("no base")?.node);
+        }
+        Step::TrashLocal => {
+            let is_dir = dest.symlink_metadata().map_or(false, |m| m.is_dir());
+            if is_dir {
+                // пустая папка уходит; если внутри осталось своё (ещё не синхронизированное), оставляем всё
+                if let Err(e) = std::fs::remove_dir(&dest) {
+                    skipped.push(format!("{p}: folder kept on disk ({e}): it still has local items not in the cloud"));
+                    return Ok(());
+                }
+            } else {
+                trash::delete(&dest).map_err(|e| e.to_string())?;
+            }
+            ap.gone.push(sd.base.get(p).ok_or("no base")?.node);
+        }
+        Step::Forget => {
+            if let Some(b) = sd.base.get(p) {
+                ap.gone.push(b.node);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// База, кеш листинга, события и итог в отчёте.
+#[allow(clippy::too_many_arguments)]
+fn commit(cx: &Pass, conn: &mut Connection, sd: &Sides, jobs: &[Job], adopt: &[String], ap: Applied, skipped: Vec<String>, rep: &mut Report, mut evs: Vec<Ev>) -> Result<(), String> {
+    let (o, live, link, t_now) = (cx.o, cx.live, cx.link, cx.t_now);
+    let local_dir = link.local_dir.as_str();
+    let cloud = &sd.cloud;
+    let Applied { touched, gone, trashed_cloud, sig, errs, cdir, .. } = ap;
     if o.apply && o.policy == Policy::Ask && !live.is_paused() {
-        for (p, a, steps) in &jobs {
+        for (p, a, steps) in jobs {
             if a.starts_with("Conflict") && !steps.is_empty() && !errs.iter().any(|x| x.starts_with(&format!("{p}: "))) {
                 pending::clear(conn, link.id, p)?; // решение применено
             }
@@ -855,12 +959,12 @@ pub fn run_link(
     if adopt.len() > 20 {
         evs.push(Ev::new(t_now, &rep.link, "adopt", "", &format!("{} files already identical on both sides: nothing transferred", adopt.len()), "ok"));
     } else {
-        for p in &adopt {
+        for p in adopt {
             evs.push(Ev::new(t_now, &rep.link, "adopt", p, "identical on both sides: nothing transferred", "ok"));
         }
     }
     events::add_many(conn, &events::compact(evs, 30))?;
-    Ok(rep)
+    Ok(())
 }
 
 // ---- цикл по связям ----
