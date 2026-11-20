@@ -37,11 +37,11 @@ function cloudsCard() {
     accs.length ? accs.map((a) => h('div', { class: 'kv', style: 'align-items:center;gap:8px' },
       h('span', { style: 'display:flex;align-items:center;gap:8px;min-width:0' }, cloudMark(a.provider), h('span', { style: 'overflow:hidden;text-overflow:ellipsis', text: a.label || a.email })),
       h('span', { style: 'display:flex;align-items:center;gap:8px' }, h('span', { class: acctState(a) + '-t', text: acctStateText(a) }),
-        a.provider === 'google' ? h('a', { class: 'linkbtn', href: '#/connect', text: acctState(a) === 'ok' ? t('Ключи и вход') : t('Войти заново') }) : null,
-        a.signed_in && a.provider === 'google' ? h('button', { class: 'linkbtn', type: 'button', style: 'color:var(--err)', onclick: () => cloudLogout(a), text: t('Выйти') }) : null)))
+        h('a', { class: 'linkbtn', href: '#/connect?cloud=' + a.provider, text: acctState(a) === 'ok' ? t('Ключи и вход') : t('Войти заново') }),
+        a.signed_in ? h('button', { class: 'linkbtn', type: 'button', style: 'color:var(--err)', onclick: () => cloudLogout(a), text: t('Выйти') }) : null)))
       : h('div', { class: 'muted', style: 'font-size:13px', text: t('Аккаунтов пока нет.') }),
     h('a', { class: 'btn', href: '#/connect' }, icon('plus', 16), t('Добавить облако')),
-    h('div', { class: 'muted', style: 'font-size:13px;margin-top:8px', text: t('Сейчас доступен Google Drive. Dropbox и OneDrive появятся позже.') }));
+    h('div', { class: 'muted', style: 'font-size:13px;margin-top:8px', text: t('Доступны Google Drive и Dropbox. OneDrive появится позже.') }));
 }
 function pageSettings() {
   if (!ST.loaded) {
