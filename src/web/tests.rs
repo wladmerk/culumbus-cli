@@ -128,7 +128,7 @@ fn fixture(c: &Ctx) {
     }
     config::put_raw(&conn, "drive_root", "R").unwrap();
     config::ensure_account(&conn, "t@example.com").unwrap();
-    config::add_link(&conn, "A", "/tmp/culumbus-fixture/A").unwrap();
+    config::add_link(&conn, 1, "A", "/tmp/culumbus-fixture/A").unwrap();
 }
 
 fn call(c: &Ctx, method: &str, path: &str, body: &str) -> (u16, Value) {
@@ -143,6 +143,10 @@ fn call(c: &Ctx, method: &str, path: &str, body: &str) -> (u16, Value) {
 fn tree_and_link_api() {
     let d = std::env::temp_dir().join(format!("culumbus-web4-{}", std::process::id()));
     let (c, rx) = ctx(&d);
+    // без входа дерева нет: понятная ошибка, загрузку не запускаем
+    assert_eq!(call(&c, "GET", "/api/tree", "").0, 400);
+    assert!(rx.try_recv().is_err());
+    config::ensure_account(&state::open_db(&d.join("state.db").to_string_lossy()).unwrap(), "t@example.com").unwrap();
     // пока список Drive не загружен: понятная ошибка
     assert_eq!(call(&c, "GET", "/api/tree", "").0, 503);
     match rx.try_recv() {
@@ -283,7 +287,7 @@ fn journal_clear_live_and_fs_api() {
 
     // конфликты, ждущие решения
     config::ensure_account(&conn, "t@example.com").unwrap();
-    config::add_link(&conn, "A", "/tmp/culumbus-web6-link/A").unwrap();
+    config::add_link(&conn, 1, "A", "/tmp/culumbus-web6-link/A").unwrap();
     let lid = config::links(&conn).unwrap()[0].id;
     crate::pending::upsert(&conn, lid, "dir/f.txt", "LocalEditCloudEdit", 100, None, None).unwrap();
     let (_, v) = call(&c, "GET", "/api/conflicts", "");

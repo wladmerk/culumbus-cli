@@ -6,7 +6,8 @@ pub(super) fn api_link_add(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)>
     let b = body_json(req)?;
     let dp = req_path(&b, "drive_path")?;
     let mut conn = db(ctx)?;
-    let t = load_tree(ctx, &conn)?;
+    let acc = acc_arg(&conn, b.get("account"))?;
+    let t = load_tree(ctx, &conn, acc)?;
     if !t.index.get(&dp).map_or(false, |&i| t.nodes[i].folder) {
         return Err((400, format!("no folder `{dp}` on Drive")));
     }
@@ -33,17 +34,17 @@ pub(super) fn api_link_add(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)>
     }
     // проверка пересечений и пути до создания папки: ошибка не должна оставлять лишнюю папку
     for l in config::links(&conn).map_err(|e| (500, e))? {
-        if config::overlaps(&l.drive_path, &dp) {
+        if l.account_id == acc && config::overlaps(&l.drive_path, &dp) {
             return Err((400, format!("`{dp}` overlaps the link `{}`", l.drive_path)));
         }
         if config::overlaps(&l.local_dir, &local) {
             return Err((400, format!("`{local}` overlaps the local folder of the link `{}`", l.drive_path)));
         }
     }
-    config::check_pick_overlap(&conn, &dp, &local).map_err(|e| (400, e))?;
+    config::check_pick_overlap(&conn, acc, &dp, &local).map_err(|e| (400, e))?;
     config::check_not_app_dir(&local).map_err(|e| (400, e))?;
     std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
-    let (link, _) = config::add_link(&conn, &dp, &local).map_err(|e| (400, e))?;
+    let (link, _) = config::add_link(&conn, acc, &dp, &local).map_err(|e| (400, e))?;
     for rel in &rels {
         config::add_exclusion(&conn, &link, rel).map_err(|e| (400, e))?;
     }
@@ -53,19 +54,23 @@ pub(super) fn api_link_add(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)>
 }
 
 pub(super) fn api_link_remove(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
-    let dp = req_path(&body_json(req)?, "drive_path")?;
+    let b = body_json(req)?;
+    let dp = req_path(&b, "drive_path")?;
     let conn = db(ctx)?;
-    match config::remove_link(&conn, &dp).map_err(|e| (500, e))? {
+    let acc = acc_for_path(&conn, &b, &dp)?;
+    match config::remove_link(&conn, acc, &dp).map_err(|e| (500, e))? {
         Some(l) => Ok(json!({"ok": true, "removed": l.drive_path, "local_dir": l.local_dir})),
         None => Err((404, format!("no link for `{dp}`"))),
     }
 }
 
 pub(super) fn api_exclude(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
-    let dp = req_path(&body_json(req)?, "drive_path")?;
+    let b = body_json(req)?;
+    let dp = req_path(&b, "drive_path")?;
     let mut conn = db(ctx)?;
-    let (link, rel) = config::locate(&conn, &dp).map_err(|e| (400, e))?;
-    let t = load_tree(ctx, &conn).ok();
+    let acc = acc_for_path(&conn, &b, &dp)?;
+    let (link, rel) = config::locate_in(&conn, Some(acc), &dp).map_err(|e| (400, e))?;
+    let t = load_tree(ctx, &conn, acc).ok();
     let known = t.map_or(false, |t| t.index.contains_key(&dp)) || std::path::Path::new(&link.local_dir).join(&rel).exists();
     if !known {
         return Err((400, format!("no `{rel}` inside `{}`", link.drive_path)));
@@ -82,13 +87,14 @@ pub(super) fn api_file_select(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Strin
     let dp = req_path(&b, "drive_path")?;
     let on = b["on"].as_bool().ok_or((400, "on: true or false".to_string()))?;
     let mut conn = db(ctx)?;
-    let t = load_tree(ctx, &conn)?;
+    let acc = acc_arg(&conn, b.get("account"))?;
+    let t = load_tree(ctx, &conn, acc)?;
     match t.index.get(&dp).map(|&i| t.nodes[i].folder) {
         Some(false) => {}
         Some(true) => return Err((400, format!("`{dp}` is a folder, not a file"))),
         None => return Err((400, format!("no file `{dp}` on Drive"))),
     }
-    if config::locate(&conn, &dp).is_ok() {
+    if config::locate_in(&conn, Some(acc), &dp).is_ok() {
         return if on { api_include(ctx, req) } else { api_exclude(ctx, req) };
     }
     let Some((folder, name)) = dp.rsplit_once('/') else {
@@ -101,11 +107,11 @@ pub(super) fn api_file_select(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Strin
         }
         let local = format!("{}/{folder}", root.trim_end_matches('/'));
         std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
-        config::add_pick(&conn, folder, &local, name).map_err(|e| (400, e))?;
+        config::add_pick(&conn, acc, folder, &local, name).map_err(|e| (400, e))?;
         let queued = queue_sync(ctx, Some(folder.to_string()), false)?;
         return Ok(json!({"ok": true, "picked": true, "queued": queued}));
     }
-    let link = config::pick_links(&conn).map_err(|e| (500, e))?.into_iter().find(|l| l.drive_path == folder).ok_or((400, format!("`{dp}` is not selected")))?;
+    let link = config::pick_links(&conn).map_err(|e| (500, e))?.into_iter().find(|l| l.account_id == acc && l.drive_path == folder).ok_or((400, format!("`{dp}` is not selected")))?;
     state::forget_under(&mut conn, link.id, name).map_err(|e| (500, e))?;
     let removed = config::remove_pick(&conn, &link, name).map_err(|e| (500, e))?;
     Ok(json!({"ok": true, "picked": false, "link_removed": removed}))
@@ -117,13 +123,14 @@ pub(super) fn api_files_select_all(ctx: &Ctx, req: &Req) -> Result<Value, (u16, 
     let folder = req_path(&b, "folder")?;
     let on = b["on"].as_bool().ok_or((400, "on: true or false".to_string()))?;
     let conn = db(ctx)?;
+    let acc = acc_arg(&conn, b.get("account"))?;
     if !on {
-        return match config::remove_link_pick(&conn, &folder).map_err(|e| (500, e))? {
+        return match config::remove_link_pick(&conn, acc, &folder).map_err(|e| (500, e))? {
             true => Ok(json!({"ok": true, "picked": 0})),
             false => Err((400, format!("no selected files in `{folder}`"))),
         };
     }
-    let t = load_tree(ctx, &conn)?;
+    let t = load_tree(ctx, &conn, acc)?;
     if !t.index.get(&folder).map_or(false, |&i| t.nodes[i].folder) {
         return Err((404, format!("no folder `{folder}` on Drive")));
     }
@@ -138,16 +145,18 @@ pub(super) fn api_files_select_all(ctx: &Ctx, req: &Req) -> Result<Value, (u16, 
     let local = format!("{}/{folder}", root.trim_end_matches('/'));
     std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
     for f in &files {
-        config::add_pick(&conn, &folder, &local, f).map_err(|e| (400, e))?;
+        config::add_pick(&conn, acc, &folder, &local, f).map_err(|e| (400, e))?;
     }
     let queued = queue_sync(ctx, Some(folder), false)?;
     Ok(json!({"ok": true, "picked": files.len(), "queued": queued}))
 }
 
 pub(super) fn api_include(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
-    let dp = req_path(&body_json(req)?, "drive_path")?;
+    let b = body_json(req)?;
+    let dp = req_path(&b, "drive_path")?;
     let conn = db(ctx)?;
-    let (link, rel) = config::locate(&conn, &dp).map_err(|e| (400, e))?;
+    let acc = acc_for_path(&conn, &b, &dp)?;
+    let (link, rel) = config::locate_in(&conn, Some(acc), &dp).map_err(|e| (400, e))?;
     if !config::remove_exclusion(&conn, &link, &rel).map_err(|e| (500, e))? {
         let ex = config::exclusions(&conn, link.id).map_err(|e| (500, e))?;
         return Err((

@@ -69,7 +69,8 @@ pub(crate) struct Ctx {
     /// Имена, на которые отвечает интерфейс (без порта): localhost, 127.0.0.1, ::1 и `ui-hosts`.
     pub hosts: Vec<String>,
     /// Построенное дерево Drive (пересобирается, когда меняется кеш листинга).
-    pub tree: Mutex<Option<Arc<TreeData>>>,
+    /// Дерево Drive по аккаунтам (собирается из кеша листинга).
+    pub tree: Mutex<HashMap<i64, Arc<TreeData>>>,
     /// Каталог данных (копии проигравшей стороны конфликтов лежат в `conflicts/`).
     pub data: PathBuf,
     /// Порт, на котором слушает интерфейс (на него Google возвращает пользователя после входа).
@@ -237,6 +238,28 @@ fn queue_sync(ctx: &Ctx, only: Option<String>, allow_deletes: bool) -> Result<bo
         let _ = rrx.recv_timeout(Duration::from_secs(3600));
     });
     Ok(true)
+}
+
+/// Аккаунт из тела запроса (`account`: номер, метка, почта или облако) или из строки запроса. Не указан: единственный.
+fn acc_arg(conn: &rusqlite::Connection, v: Option<&Value>) -> Result<i64, (u16, String)> {
+    let arg = match v {
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    };
+    config::resolve_account(conn, arg.as_deref()).map_err(|e| (400, e))
+}
+
+fn acc_query(conn: &rusqlite::Connection, req: &Req) -> Result<i64, (u16, String)> {
+    config::resolve_account(conn, req.query.get("account").map(String::as_str)).map_err(|e| (400, e))
+}
+
+/// Аккаунт связи по пути Drive: указан явно, иначе единственный, иначе тот, у кого такая связь одна.
+fn acc_for_path(conn: &rusqlite::Connection, b: &Value, dp: &str) -> Result<i64, (u16, String)> {
+    if b.get("account").map_or(false, |v| !v.is_null()) {
+        return acc_arg(conn, b.get("account"));
+    }
+    config::locate_in(conn, None, dp).map(|(l, _)| l.account_id).or_else(|_| acc_arg(conn, None)).map_err(|(c, e)| (c, e))
 }
 
 fn req_path(b: &Value, key: &str) -> Result<String, (u16, String)> {

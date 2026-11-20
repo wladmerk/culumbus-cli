@@ -12,8 +12,7 @@ use std::{
 use crate::cli::{args::*, util::*};
 
 /// Путь есть на Диске (папка, а при `folder_only == false` и файл)? Подсказывает ближайшее имя, если нет.
-pub(crate) fn check_drive_path(conn: &mut Connection, dp: &str, folder_only: bool) -> Result<(), String> {
-    let acc = config::default_account(conn)?;
+pub(crate) fn check_drive_path(conn: &mut Connection, acc: i64, dp: &str, folder_only: bool) -> Result<(), String> {
     let prov = culumbus::provider::open(conn, acc)?;
     let mode = config::get(conn, "docs-format")?;
     let root = prov.root_id()?;
@@ -27,8 +26,7 @@ pub(crate) fn check_drive_path(conn: &mut Connection, dp: &str, folder_only: boo
     Err(format!("no folder `{dp}` on Drive{}", if near.is_empty() { String::new() } else { format!(" (similar: {})", near.join(", ")) }))
 }
 
-pub(crate) fn tree_cmd(conn: &mut Connection, path: Option<String>, depth: usize, files: bool, json: bool) -> Result<(), String> {
-    let acc = config::default_account(conn)?;
+pub(crate) fn tree_cmd(conn: &mut Connection, acc: i64, path: Option<String>, depth: usize, files: bool, json: bool) -> Result<(), String> {
     let prov = culumbus::provider::open(conn, acc)?;
     let mode = config::get(conn, "docs-format")?;
     let root = prov.root_id()?;

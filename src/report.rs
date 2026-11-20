@@ -188,7 +188,7 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
     let signed_in = config::dir().map(|d| config::any_token_in(&d)).unwrap_or(false);
     push(&mut b, &format!("- Вход в Google: {}", if signed_in { "выполнен" } else { "не выполнен" }));
     push(&mut b, &format!("- Папок подключено: {}", config::links(conn).map(|l| l.len()).unwrap_or(0)));
-    push(&mut b, &format!("- Корень диска: {}", if config::root_files_link(conn).ok().flatten().is_some() { "синхронизируется" } else { "выключен" }));
+    push(&mut b, &format!("- Корень диска: {}", if config::root_files_links(conn).map_or(false, |v| !v.is_empty()) { "синхронизируется" } else { "выключен" }));
     push(&mut b, &format!("- Конфликтов ждёт решения: {}", crate::pending::count(conn)));
     match status {
         Some(s) => {

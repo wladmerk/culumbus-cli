@@ -55,8 +55,11 @@ pub(crate) fn login_cmd(json: bool, client_file: Option<PathBuf>, no_login: bool
     Ok(0)
 }
 
-pub(crate) fn logout_cmd() -> Result<u8, String> {
-    let id = db().ok().and_then(|c| config::default_account(&c).ok()).unwrap_or(1);
+pub(crate) fn logout_cmd(account: Option<String>) -> Result<u8, String> {
+    let id = match db() {
+        Ok(c) => config::resolve_account(&c, account.as_deref()).or_else(|e| if account.is_some() { Err(e) } else { Ok(1) })?,
+        Err(_) => 1,
+    };
     if config::remove_token_in(&config::dir()?, id)? {
         println!("signed out (token removed); links and files are untouched");
     } else {

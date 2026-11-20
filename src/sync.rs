@@ -999,7 +999,7 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
             return Err(format!("no link for `{only}`"));
         }
     } else {
-        all.extend(config::root_files_link(conn)?); // файлы корня идут последними
+        all.extend(config::root_files_links(conn)?); // файлы корня идут последними
     }
     let dir = config::dir()?;
     let mut out = vec![];
@@ -1176,7 +1176,7 @@ mod tests {
         let loc = d.join("loc");
         std::fs::create_dir_all(&loc).unwrap();
         config::ensure_account(&conn, "t@example.com").unwrap();
-        let (link, _) = config::add_link(&conn, "sub", &loc.to_string_lossy()).unwrap();
+        let (link, _) = config::add_link(&conn, 1, "sub", &loc.to_string_lossy()).unwrap();
         (conn, link, loc, vec![item("F", "sub", "R", 1, "", 0)])
     }
 

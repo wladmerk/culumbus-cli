@@ -4,17 +4,19 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use crate::cli::{args::*, commands::*, util::*};
 
-pub(crate) fn tree_cmd_run(json: bool, path: Option<String>, depth: usize, files: bool) -> Result<u8, String> {
+pub(crate) fn tree_cmd_run(json: bool, path: Option<String>, depth: usize, files: bool, account: Option<String>) -> Result<u8, String> {
     let mut conn = db()?;
     need_login(&conn)?;
-    tree_cmd(&mut conn, path, depth, files, json)?;
+    let acc = config::resolve_account(&conn, account.as_deref())?;
+    tree_cmd(&mut conn, acc, path, depth, files, json)?;
     Ok(0)
 }
 
-pub(crate) fn root_files_cmd(json: bool, action: String) -> Result<u8, String> {
+pub(crate) fn root_files_cmd(json: bool, action: String, account: Option<String>) -> Result<u8, String> {
     let mut conn = db()?;
+    let acc = config::resolve_account(&conn, account.as_deref())?;
     if action == "status" {
-        let l = config::root_files_link(&conn)?;
+        let l = config::root_files_link(&conn, acc)?;
         out(
             json,
             || match &l {
@@ -26,7 +28,7 @@ pub(crate) fn root_files_cmd(json: bool, action: String) -> Result<u8, String> {
         return Ok(0);
     }
     need_login(&conn)?;
-    config::set_root_files(&conn, action == "on")?;
+    config::set_root_files(&conn, acc, action == "on")?;
     if action == "on" {
         if !json {
             println!("files of the Drive root are now synced; syncing now...");
@@ -53,9 +55,10 @@ pub(crate) fn root_cmd(json: bool, action: RootCmd) -> Result<u8, String> {
     Ok(0)
 }
 
-pub(crate) fn add_cmd(json: bool, drive_path: String, to: Option<PathBuf>, exclude: Vec<String>) -> Result<u8, String> {
+pub(crate) fn add_cmd(json: bool, drive_path: String, to: Option<PathBuf>, exclude: Vec<String>, account: Option<String>) -> Result<u8, String> {
     let mut conn = db()?;
     need_login(&conn)?;
+    let acc = config::resolve_account(&conn, account.as_deref())?;
     let dp = config::normalize_drive_path(&drive_path)?;
     let local = match to {
         Some(t) => abs(&t)?,
@@ -67,19 +70,19 @@ pub(crate) fn add_cmd(json: bool, drive_path: String, to: Option<PathBuf>, exclu
             Path::new(&root).join(&dp)
         }
     };
-    check_drive_path(&mut conn, &dp, true)?;
+    check_drive_path(&mut conn, acc, &dp, true)?;
     // исключения проверяем до создания связи (опечатка не должна оставить половину сделанного)
     let mut rels: Vec<String> = vec![];
     for x in &exclude {
         let n = config::normalize_drive_path(x)?;
         let rel = n.strip_prefix(&format!("{dp}/")).unwrap_or(&n).to_string();
-        check_drive_path(&mut conn, &format!("{dp}/{rel}"), false)?;
+        check_drive_path(&mut conn, acc, &format!("{dp}/{rel}"), false)?;
         if !rels.contains(&rel) {
             rels.push(rel);
         }
     }
     std::fs::create_dir_all(&local).map_err(|e| format!("{}: {e}", local.display()))?;
-    let (link, adopted) = config::add_link(&conn, &dp, &local.to_string_lossy())?;
+    let (link, adopted) = config::add_link(&conn, acc, &dp, &local.to_string_lossy())?;
     for rel in &rels {
         config::add_exclusion(&conn, &link, rel)?;
     }
@@ -96,22 +99,24 @@ pub(crate) fn add_cmd(json: bool, drive_path: String, to: Option<PathBuf>, exclu
     do_sync(&mut conn, Some(dp), false, false, json)
 }
 
-pub(crate) fn remove_cmd(json: bool, drive_path: String) -> Result<u8, String> {
+pub(crate) fn remove_cmd(json: bool, drive_path: String, account: Option<String>) -> Result<u8, String> {
     let conn = db()?;
-    match config::remove_link(&conn, &drive_path)? {
+    let acc = link_account(&conn, account.as_deref(), &drive_path)?;
+    match config::remove_link(&conn, acc, &drive_path)? {
         Some(l) => out(json, || format!("removed link {} <-> {} (files untouched)", l.drive_path, l.local_dir), || json!({"removed": l.drive_path})),
         None => return Err(format!("no link for `{drive_path}`")),
     }
     Ok(0)
 }
 
-pub(crate) fn exclude_cmd(json: bool, drive_path: String) -> Result<u8, String> {
+pub(crate) fn exclude_cmd(json: bool, drive_path: String, account: Option<String>) -> Result<u8, String> {
     let mut conn = db()?;
-    let (link, rel) = config::locate(&conn, &drive_path)?;
+    let acc = account.as_deref().map(|a| config::resolve_account(&conn, Some(a))).transpose()?;
+    let (link, rel) = config::locate_in(&conn, acc, &drive_path)?;
     // путь должен существовать на Диске или в локальной папке связи: опечатка не должна тихо ничего не значить
     if !Path::new(&link.local_dir).join(&rel).exists() {
         need_login(&conn)?;
-        check_drive_path(&mut conn, &if link.drive_path == "/" { rel.clone() } else { format!("{}/{rel}", link.drive_path) }, false)?;
+        check_drive_path(&mut conn, link.account_id, &if link.drive_path == "/" { rel.clone() } else { format!("{}/{rel}", link.drive_path) }, false)?;
     }
     config::add_exclusion(&conn, &link, &rel)?;
     let n = state::forget_under(&mut conn, link.id, &rel)?;
@@ -130,10 +135,11 @@ pub(crate) fn exclude_cmd(json: bool, drive_path: String) -> Result<u8, String> 
     Ok(0)
 }
 
-pub(crate) fn include_cmd(json: bool, drive_path: String) -> Result<u8, String> {
+pub(crate) fn include_cmd(json: bool, drive_path: String, account: Option<String>) -> Result<u8, String> {
     let mut conn = db()?;
     need_login(&conn)?;
-    let (link, rel) = config::locate(&conn, &drive_path)?;
+    let acc = account.as_deref().map(|a| config::resolve_account(&conn, Some(a))).transpose()?;
+    let (link, rel) = config::locate_in(&conn, acc, &drive_path)?;
     if !config::remove_exclusion(&conn, &link, &rel)? {
         let ex = config::exclusions(&conn, link.id)?;
         return Err(match ex.iter().find(|e| config::is_excluded(&rel, std::slice::from_ref(e))) {
@@ -147,11 +153,48 @@ pub(crate) fn include_cmd(json: bool, drive_path: String) -> Result<u8, String> 
     do_sync(&mut conn, (link.drive_path != "/").then_some(link.drive_path), false, false, json)
 }
 
+/// Аккаунт связи по пути Drive: указан `--account`; иначе единственный аккаунт; иначе тот, у кого такая связь одна.
+fn link_account(conn: &rusqlite::Connection, account: Option<&str>, drive_path: &str) -> Result<i64, String> {
+    if account.is_some() {
+        return config::resolve_account(conn, account);
+    }
+    let dp = config::normalize_drive_path(drive_path)?;
+    let mut owners: Vec<i64> = config::links(conn)?.into_iter().chain(config::pick_links(conn)?).filter(|l| l.drive_path == dp).map(|l| l.account_id).collect();
+    owners.sort();
+    owners.dedup();
+    match owners.len() {
+        1 => Ok(owners[0]),
+        0 => config::resolve_account(conn, None),
+        _ => Err(format!("`{dp}` is a link of several accounts: choose one with `--account`")),
+    }
+}
+
+pub(crate) fn accounts_cmd(json: bool) -> Result<u8, String> {
+    let conn = db()?;
+    let dir = config::dir()?;
+    let rows: Vec<Value> = config::accounts(&conn)?
+        .iter()
+        .map(|a| json!({"id": a.id, "provider": a.provider, "label": a.label, "email": a.email, "signed_in": config::has_token_in(&dir, a.id)}))
+        .collect();
+    if json {
+        println!("{}", json!({"accounts": rows}));
+    } else if rows.is_empty() {
+        println!("no accounts: run `culumbus login`");
+    } else {
+        for r in &rows {
+            println!("{}: {:<8} {}{}", r["id"], r["provider"].as_str().unwrap_or(""), r["label"].as_str().unwrap_or(""), if r["signed_in"] == true { "" } else { "   (signed out)" });
+        }
+    }
+    Ok(0)
+}
+
 pub(crate) fn list_cmd(json: bool) -> Result<u8, String> {
     let conn = db()?;
     let mut links = config::links(&conn)?;
     links.extend(config::pick_links(&conn)?);
     let last: Option<Value> = config::get_raw(&conn, "last_pass")?.and_then(|s| serde_json::from_str(&s).ok());
+    let accounts = config::accounts(&conn)?;
+    let label = |id: i64| accounts.iter().find(|a| a.id == id).map(|a| a.label.clone()).unwrap_or_default();
     let rows: Vec<Value> = links
         .iter()
         .map(|l| {
@@ -159,7 +202,7 @@ pub(crate) fn list_cmd(json: bool) -> Result<u8, String> {
             let rep = last.as_ref().and_then(|v| v["reports"].as_array()).and_then(|a| a.iter().find(|r| r["link"] == l.drive_path.as_str()));
             let ex = config::exclusions(&conn, l.id).unwrap_or_default();
             let picked = if l.pick { config::picks(&conn, l.id).unwrap_or_default() } else { vec![] };
-            json!({"drive_path": l.drive_path, "local_dir": l.local_dir, "synced_items": n, "excluded": ex,
+            json!({"account": l.account_id, "account_label": label(l.account_id), "drive_path": l.drive_path, "local_dir": l.local_dir, "synced_items": n, "excluded": ex,
                    "files_only": l.pick, "picked": picked, "last_pass": last.as_ref().map(|v| v["time"].clone()), "last_report": rep})
         })
         .collect();
@@ -170,7 +213,8 @@ pub(crate) fn list_cmd(json: bool) -> Result<u8, String> {
     } else {
         for r in &rows {
             let when = r["last_pass"].as_u64().map(ago).unwrap_or_else(|| "never synced".into());
-            println!("{} <-> {}   ({} items, {when})", r["drive_path"].as_str().unwrap_or(""), r["local_dir"].as_str().unwrap_or(""), r["synced_items"]);
+            let who = if accounts.len() > 1 { format!("[{}] ", r["account_label"].as_str().unwrap_or("")) } else { String::new() };
+            println!("{who}{} <-> {}   ({} items, {when})", r["drive_path"].as_str().unwrap_or(""), r["local_dir"].as_str().unwrap_or(""), r["synced_items"]);
             let pk: Vec<&str> = r["picked"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
             if r["files_only"] == true {
                 println!("    only the selected files (no subfolders): {}", pk.join(", "));

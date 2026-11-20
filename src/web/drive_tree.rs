@@ -20,25 +20,26 @@ pub(crate) struct TreeData {
 }
 
 /// Дерево из кеша листинга (без сети). Кеш пересобирается только при изменении кеша или формата документов.
-pub(super) fn load_tree(ctx: &Ctx, conn: &rusqlite::Connection) -> Result<Arc<TreeData>, (u16, String)> {
+pub(super) fn load_tree(ctx: &Ctx, conn: &rusqlite::Connection, acc: i64) -> Result<Arc<TreeData>, (u16, String)> {
     let _ = cache::ensure(conn);
     let c: (i64, i64, i64) = conn
-        .query_row("SELECT count(*), coalesce(max(modified_ms),0), coalesce(sum(version),0) FROM drive_cache", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_row("SELECT count(*), coalesce(max(modified_ms),0), coalesce(sum(version),0) FROM drive_cache WHERE account_id=?1", [acc], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap_or((0, 0, 0));
     let mode = config::get(conn, "docs-format").map_err(|e| (500, e))?;
     let stamp = format!("{c:?}|{mode}");
-    if let Some(t) = ctx.tree.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some(t) = ctx.tree.lock().unwrap_or_else(|e| e.into_inner()).get(&acc) {
         if t.stamp == stamp {
             return Ok(t.clone());
         }
     }
-    let root = config::get_raw(conn, "drive_root")
+    let root = config::get_raw(conn, &format!("drive_root.{acc}"))
         .map_err(|e| (500, e))?
+        .or_else(|| if config::default_account(conn).ok() == Some(acc) { config::get_raw(conn, "drive_root").ok().flatten() } else { None })
         .ok_or_else(|| {
             let _ = queue_sync(ctx, None, false); // список Drive ещё не загружен: запустить загрузку
             (503, "the Drive list is loading, this can take a minute on the first run".to_string())
         })?;
-    let items = cache::load(conn, config::default_account(conn).map_err(|e| (503, e))?).map_err(|e| (500, e))?;
+    let items = cache::load(conn, acc).map_err(|e| (500, e))?;
     let tr = tree::build(&items, &root, &mode);
     let mut nodes: Vec<TNode> = tr
         .list
@@ -71,7 +72,7 @@ pub(super) fn load_tree(ctx: &Ctx, conn: &rusqlite::Connection) -> Result<Arc<Tr
         v.sort_by_key(|&i| nodes[i].name.to_lowercase());
     }
     let t = Arc::new(TreeData { stamp, nodes, kids, index });
-    *ctx.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(t.clone());
+    ctx.tree.lock().unwrap_or_else(|e| e.into_inner()).insert(acc, t.clone());
     Ok(t)
 }
 
@@ -82,9 +83,9 @@ pub(super) struct LinkInfo {
     excl: Vec<String>,
 }
 
-pub(super) fn link_infos(conn: &rusqlite::Connection) -> Result<Vec<LinkInfo>, (u16, String)> {
+pub(super) fn link_infos(conn: &rusqlite::Connection, acc: i64) -> Result<Vec<LinkInfo>, (u16, String)> {
     let mut out = vec![];
-    for l in config::links(conn).map_err(|e| (500, e))? {
+    for l in config::links(conn).map_err(|e| (500, e))?.into_iter().filter(|l| l.account_id == acc) {
         let excl = config::exclusions(conn, l.id).map_err(|e| (500, e))?.into_iter().map(|r| format!("{}/{r}", l.drive_path)).collect();
         out.push(LinkInfo { root: l.drive_path, local: l.local_dir, excl });
     }
@@ -98,9 +99,9 @@ pub(super) struct PickInfo {
     picked: Vec<String>,
 }
 
-pub(super) fn pick_infos(conn: &rusqlite::Connection) -> Result<Vec<PickInfo>, (u16, String)> {
+pub(super) fn pick_infos(conn: &rusqlite::Connection, acc: i64) -> Result<Vec<PickInfo>, (u16, String)> {
     let mut out = vec![];
-    for l in config::pick_links(conn).map_err(|e| (500, e))? {
+    for l in config::pick_links(conn).map_err(|e| (500, e))?.into_iter().filter(|l| l.account_id == acc) {
         let picked = config::picks(conn, l.id).map_err(|e| (500, e))?.into_iter().map(|r| format!("{}/{r}", l.drive_path)).collect();
         out.push(PickInfo { root: l.drive_path, local: l.local_dir, picked });
     }
@@ -145,13 +146,14 @@ pub(super) fn node_state(path: &str, folder: bool, links: &[LinkInfo], picks: &[
 
 pub(super) fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let conn = db(ctx)?;
-    let t = load_tree(ctx, &conn)?;
+    let acc = acc_query(&conn, req)?;
+    let t = load_tree(ctx, &conn, acc)?;
     let path = req.query.get("path").map(|p| p.trim_matches('/').to_string()).unwrap_or_default();
     if !path.is_empty() && !t.index.get(&path).map_or(false, |&i| t.nodes[i].folder) {
         return Err((404, format!("no folder `{path}` on Drive")));
     }
-    let links = link_infos(&conn)?;
-    let picks = pick_infos(&conn)?;
+    let links = link_infos(&conn, acc)?;
+    let picks = pick_infos(&conn, acc)?;
     let files = req.query.get("files").map_or(false, |v| v == "1");
     let rows: Vec<Value> = t
         .kids
@@ -180,7 +182,7 @@ pub(super) fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     if path.is_empty() {
         // файлы прямо в корне Drive синхронизируются отдельной галочкой
         let (count, size) = t.nodes.iter().filter(|n| !n.folder && !n.path.contains('/')).fold((0i64, 0i64), |a, n| (a.0 + 1, a.1 + n.size));
-        let link = config::root_files_link(&conn).map_err(|e| (500, e))?;
+        let link = config::root_files_link(&conn, acc).map_err(|e| (500, e))?;
         let excluded = link.as_ref().map(|l| config::exclusions(&conn, l.id).unwrap_or_default()).unwrap_or_default();
         let mut files: Vec<Value> = t
             .nodes
@@ -195,8 +197,11 @@ pub(super) fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
 }
 
 pub(super) fn api_root_files(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
-    let on = body_json(req)?["enabled"].as_bool().ok_or((400, "enabled: true or false".to_string()))?;
-    config::set_root_files(&db(ctx)?, on).map_err(|e| (400, e))?;
+    let b = body_json(req)?;
+    let on = b["enabled"].as_bool().ok_or((400, "enabled: true or false".to_string()))?;
+    let conn = db(ctx)?;
+    let acc = acc_arg(&conn, b.get("account"))?;
+    config::set_root_files(&conn, acc, on).map_err(|e| (400, e))?;
     let queued = if on { queue_sync(ctx, None, false)? } else { false };
     Ok(json!({"ok": true, "enabled": on, "queued": queued}))
 }

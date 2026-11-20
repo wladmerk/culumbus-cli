@@ -134,9 +134,16 @@ sign in and agree, and Google sends that browser to an address that does not loa
     /// Forget the saved sign-in (links and files stay)
     #[command(long_about = "Remove ~/.config/culumbus/token.json. Links, settings and local files are kept; \
                             the daemon will report `needs_reauth` until you run `culumbus login` again.")]
-    Logout,
+    Logout {
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Show the signed-in account
     Whoami,
+    /// List the connected cloud accounts
+    #[command(long_about = "Print the cloud accounts culumbus knows (number, cloud, label) and whether each is signed in. Use the number or the label with `--account` on the commands that work with one account.")]
+    Accounts,
     /// Show the Drive folder tree; synced folders are marked with ●
     #[command(
         long_about = "Print the folder tree of your Drive (My Drive). Folders that belong to a link are marked with ●, \
@@ -153,6 +160,9 @@ sign in and agree, and Google sends that browser to an address that does not loa
         /// Show files too
         #[arg(long)]
         files: bool,
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one
+        #[arg(long)]
+        account: Option<String>,
     },
     /// Local root folder for `add` without --to
     #[command(
@@ -177,6 +187,9 @@ sign in and agree, and Google sends that browser to an address that does not loa
         /// on | off | status
         #[arg(value_parser = ["on", "off", "status"])]
         action: String,
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one
+        #[arg(long)]
+        account: Option<String>,
     },
     /// Start syncing a Drive folder (does the first sync)
     #[command(
@@ -199,6 +212,9 @@ sign in and agree, and Google sends that browser to an address that does not loa
         /// Leave this subfolder out from the start (repeatable); path inside the link, e.g. "Docs/old"
         #[arg(long = "exclude", value_name = "SUBPATH")]
         exclude: Vec<String>,
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one
+        #[arg(long)]
+        account: Option<String>,
     },
     /// Stop syncing a Drive folder (local files and Drive stay as they are)
     #[command(
@@ -206,7 +222,12 @@ sign in and agree, and Google sends that browser to an address that does not loa
                       If you add the same folders again later, files present on both sides are treated as a conflict.",
         after_long_help = "Example:\n  culumbus remove \"1.Project\""
     )]
-    Remove { drive_path: String },
+    Remove {
+        drive_path: String,
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Leave a subfolder (or file) of a link out of the sync
     #[command(
         long_about = "Exclude a subfolder or file of a link: it is ignored on both sides, nothing is downloaded, uploaded \
@@ -217,7 +238,12 @@ sign in and agree, and Google sends that browser to an address that does not loa
                       Undo with `culumbus include`.",
         after_long_help = "Examples:\n  culumbus exclude \"4.Archive/2015\"\n  culumbus tree \"4.Archive\" --depth 2      excluded folders are marked ✗\n  culumbus list                             shows the exclusions of each link"
     )]
-    Exclude { drive_path: String },
+    Exclude {
+        drive_path: String,
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Bring an excluded subfolder back into the sync
     #[command(
         long_about = "Remove an exclusion and sync that subfolder again right away. If the local copy still exists, files \
@@ -225,7 +251,12 @@ sign in and agree, and Google sends that browser to an address that does not loa
                       `conflict`. Only the exact path given to `exclude` can be included.",
         after_long_help = "Example:\n  culumbus include \"4.Archive/2015\""
     )]
-    Include { drive_path: String },
+    Include {
+        drive_path: String,
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Open the web interface in the browser (--tailscale: the link for other devices)
     #[command(
         long_about = "Print the address of the web interface (with the access token) and open it in the default browser. \

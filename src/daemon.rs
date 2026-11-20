@@ -394,7 +394,7 @@ pub fn run() -> Result<(), String> {
                 for m in w.sync_dirs(&dirs) {
                     log(&m);
                 }
-                let mut flat: Vec<String> = config::root_files_link(&conn).ok().flatten().map(|l| vec![l.local_dir]).unwrap_or_default();
+                let mut flat: Vec<String> = config::root_files_links(&conn).unwrap_or_default().into_iter().map(|l| l.local_dir).collect();
                 flat.extend(config::pick_links(&conn).unwrap_or_default().into_iter().map(|l| l.local_dir));
                 for m in w.sync_flat(&flat) {
                     log(&m);
