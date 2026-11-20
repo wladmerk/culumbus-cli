@@ -1,0 +1,114 @@
+//! API: состояние, журнал, отчёт, настройки.
+
+use super::*;
+
+pub(super) fn disk_free(path: &str) -> Option<u64> {
+    let c = std::ffi::CString::new(path).ok()?;
+    // SAFETY: statvfs пишет только в переданную структуру; нулевое начальное значение допустимо.
+    unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(c.as_ptr(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+    }
+}
+
+pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
+    let conn = db(ctx)?;
+    let mut st = daemon::status_json(&daemon::lock(&ctx.shared), &ctx.live);
+    let reports: Vec<Value> = st["last_pass"]["result"]["reports"].as_array().cloned().unwrap_or_default();
+    let mut links = config::links(&conn).map_err(|e| (500, e))?;
+    links.extend(config::pick_links(&conn).map_err(|e| (500, e))?);
+    let mut rows = vec![];
+    let (mut items_total, mut size_total) = (0i64, 0i64);
+    for l in &links {
+        let items: i64 = conn.query_row("SELECT count(*) FROM nodes WHERE link_id=?1", [l.id], |r| r.get(0)).unwrap_or(0);
+        let size: i64 = conn
+            .query_row(
+                "SELECT coalesce(sum(c.size),0) FROM nodes n JOIN cl_items c ON c.node_id=n.id WHERE n.link_id=?1",
+                [l.id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        items_total += items;
+        size_total += size;
+        let excluded = config::exclusions(&conn, l.id).unwrap_or_default();
+        let report = reports.iter().find(|r| r["link"] == l.drive_path.as_str()).cloned();
+        let picked = if l.pick { config::picks(&conn, l.id).map(|p| p.len() as i64).ok() } else { None };
+        rows.push(json!({"id": l.id, "drive_path": l.drive_path, "local_dir": l.local_dir, "items": items, "size": size,
+                         "excluded": excluded, "last": report, "files_only": l.pick, "picked": picked}));
+    }
+    let email: Option<String> = conn.query_row("SELECT email FROM accounts WHERE id=1", [], |r| r.get(0)).ok();
+    let signed_in = ctx.dir.join("token.json").exists();
+    let free = links.first().and_then(|l| disk_free(&l.local_dir));
+    st["ok"] = json!(true);
+    st["version"] = json!(env!("CARGO_PKG_VERSION"));
+    st["links_list"] = json!(rows);
+    st["totals"] = json!({"links": links.len(), "items": items_total, "size": size_total, "disk_free": free});
+    st["pending_conflicts"] = json!(crate::pending::count(&conn));
+    st["root_files"] = json!({"enabled": config::root_files_link(&conn).ok().flatten().map(|l| l.local_dir)});
+    st["account"] = json!({"signed_in": signed_in, "email": email, "client": ctx.dir.join("client.json").exists()});
+    st["settings"] = json!({"conflict": config::get(&conn, "conflict").ok(), "poll_interval": config::get(&conn, "poll-interval").ok(),
+                            "root": config::get(&conn, "root").ok()});
+    Ok(st)
+}
+
+pub(super) fn api_log(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let conn = db(ctx)?;
+    let f = events::Filter {
+        link: req.query.get("link").filter(|s| !s.is_empty()).cloned(),
+        kind: req.query.get("kind").filter(|s| !s.is_empty()).cloned(),
+        problems: req.query.get("problems").map_or(false, |v| v == "1"),
+        before_id: req.query.get("before").and_then(|v| v.parse().ok()),
+        after_id: req.query.get("after").and_then(|v| v.parse().ok()),
+        since_ts: req.query.get("since").and_then(|v| v.parse().ok()),
+    };
+    let limit = req.query.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 500);
+    let rows = events::list(&conn, &f, limit).map_err(|e| (500, e))?;
+    let next = if rows.len() == limit { rows.last().map(|(id, _)| *id) } else { None };
+    Ok(json!({"ok": true, "events": rows.iter().map(|(id, e)| e.to_json(*id)).collect::<Vec<_>>(), "next": next}))
+}
+
+pub(super) fn api_log_clear(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let kind = b["kind"].as_str().filter(|s| !s.is_empty());
+    let problems = b["problems"].as_bool().unwrap_or(false);
+    let n = events::clear(&db(ctx)?, kind, problems).map_err(|e| (500, e))?;
+    Ok(json!({"ok": true, "cleared": n}))
+}
+
+pub(super) fn api_report(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let conn = db(ctx)?;
+    let st = daemon::status_json(&daemon::lock(&ctx.shared), &ctx.live);
+    let r = crate::report::build(
+        &conn,
+        Some(&st),
+        b["title"].as_str().unwrap_or(""),
+        b["note"].as_str().unwrap_or(""),
+        b["with_paths"].as_bool().unwrap_or(false),
+    );
+    Ok(json!({"ok": true, "title": r.title, "body": r.body, "url": crate::report::new_issue_url(&r), "repo": crate::report::REPO, "gh": crate::report::gh_ready()}))
+}
+
+/// Создаёт обращение через `gh`: только по нажатию кнопки, текст тот же, что человек видел в окне.
+pub(super) fn api_report_submit(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let st = daemon::status_json(&daemon::lock(&ctx.shared), &ctx.live);
+    let r = crate::report::build(&db(ctx)?, Some(&st), b["title"].as_str().unwrap_or(""), b["note"].as_str().unwrap_or(""), b["with_paths"].as_bool().unwrap_or(false));
+    let url = crate::report::submit_gh(&r).map_err(|e| (502, e))?;
+    Ok(json!({"ok": true, "url": url}))
+}
+
+pub(super) fn api_crash_dismiss() -> Result<Value, (u16, String)> {
+    crate::crash::dismiss();
+    Ok(json!({"ok": true}))
+}
+
+pub(super) fn api_settings(ctx: &Ctx) -> Result<Value, (u16, String)> {
+    let conn = db(ctx)?;
+    let mut m = serde_json::Map::new();
+    for (k, _, help) in config::KEYS {
+        m.insert(k.to_string(), json!({"value": config::get(&conn, k).unwrap_or_default(), "help": help}));
+    }
+    Ok(json!({"ok": true, "settings": m}))
+}
+

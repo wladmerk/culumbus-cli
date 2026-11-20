@@ -1,0 +1,113 @@
+//! API: вход в Google.
+
+use super::*;
+
+pub(super) fn load_client(ctx: &Ctx) -> Result<crate::auth::Client, (u16, String)> {
+    let text = std::fs::read_to_string(ctx.dir.join("client.json")).map_err(|_| (400, "Google keys are not set yet".to_string()))?;
+    crate::auth::load_client(&text).map_err(|e| (400, e))
+}
+
+pub(super) fn api_google(ctx: &Ctx) -> Result<Value, (u16, String)> {
+    let conn = db(ctx)?;
+    let client = load_client(ctx).ok();
+    let email: Option<String> = conn.query_row("SELECT email FROM accounts WHERE id=1", [], |r| r.get(0)).ok().filter(|e: &String| e.contains('@'));
+    Ok(json!({"ok": true, "client": client.is_some(),
+              "client_hint": client.map(|c| c.id.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<String>()),
+              "signed_in": ctx.dir.join("token.json").exists(), "email": email,
+              "redirect": format!("http://127.0.0.1:{}", ctx.port)}))
+}
+
+/// Ключи Google: файл JSON целиком (`json`) или идентификатор с секретом (`client_id`, `client_secret`).
+pub(super) fn api_google_client(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    let text = match b["json"].as_str() {
+        Some(t) => t.to_string(),
+        None => {
+            let (id, secret) = (b["client_id"].as_str().unwrap_or("").trim(), b["client_secret"].as_str().unwrap_or("").trim());
+            if id.is_empty() || secret.is_empty() {
+                return Err((400, "enter both the client ID and the client secret, or upload the JSON file".into()));
+            }
+            json!({"installed": {"client_id": id, "client_secret": secret,
+                    "auth_uri": "https://accounts.google.com/o/oauth2/v2/auth", "token_uri": "https://oauth2.googleapis.com/token",
+                    "redirect_uris": ["http://localhost"]}})
+            .to_string()
+        }
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|_| (400, "this is not a JSON file".to_string()))?;
+    if v.get("installed").is_none() && v.get("web").is_some() {
+        return Err((400, "this is a client of type «Web application»; create one of type «Desktop app» in Google Cloud Console".into()));
+    }
+    let c = crate::auth::load_client(&text).map_err(|e| (400, e))?;
+    if c.id.trim().is_empty() || c.secret.trim().is_empty() {
+        return Err((400, "the client ID or secret is empty".into()));
+    }
+    config::write_private(&ctx.dir.join("client.json"), text.as_bytes()).map_err(|e| (500, e))?;
+    Ok(json!({"ok": true}))
+}
+
+pub(super) fn api_google_start(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let c = load_client(ctx)?;
+    // интерфейс открыт с другого устройства (Tailscale): Google вернёт браузер на ЕГО 127.0.0.1, а не на этот сервер.
+    // Порт 8484 там мог бы занять собственный culumbus и «съесть» код, поэтому берём порт 1: там никто не слушает,
+    // браузер покажет «страница недоступна» с полным адресом, который вставляют в окно входа
+    let host = req.headers.get("host").map(|h| h.rsplit_once(':').map_or(h.as_str(), |(a, _)| a).trim_matches(|c| c == '[' || c == ']')).unwrap_or("");
+    let local = matches!(host, "127.0.0.1" | "localhost" | "::1" | "");
+    let redirect = if local { format!("http://127.0.0.1:{}", ctx.port) } else { "http://127.0.0.1:1".to_string() };
+    let (url, verifier, state) = crate::auth::begin(&c, &redirect).map_err(|e| (500, e))?;
+    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { verifier, state, redirect: redirect.clone(), at: std::time::Instant::now() });
+    Ok(json!({"ok": true, "url": url, "redirect": redirect}))
+}
+
+/// code и state из адреса, на который Google вернул пользователя (целиком или только строка запроса).
+pub fn parse_redirect(url: &str) -> Result<(String, String), String> {
+    let q = url.trim().split_once('?').map_or(url.trim(), |(_, q)| q);
+    let q = q.split('#').next().unwrap_or("");
+    let m = parse_query(q);
+    if let Some(e) = m.get("error") {
+        return Err(if e == "access_denied" { "access was denied in the Google window".to_string() } else { format!("Google answered with an error: {e}") });
+    }
+    match (m.get("code"), m.get("state")) {
+        (Some(c), Some(s)) if !c.is_empty() => Ok((c.clone(), s.clone())),
+        _ => Err("the address has no `code` and `state`: copy the whole address from the browser bar after signing in".into()),
+    }
+}
+
+/// Завершить вход: проверить `state`, обменять код на токены, сохранить refresh token, запомнить почту.
+pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str) -> Result<String, (u16, String)> {
+    let p = ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or((400, "sign-in was not started: press the sign-in button first".to_string()))?;
+    if !ct_eq(&p.state, state) {
+        return Err((400, "the sign-in answer does not match the one that was started; press the button again".into()));
+    }
+    if p.at.elapsed() > Duration::from_secs(900) {
+        return Err((400, "the sign-in took too long; press the button again".into()));
+    }
+    let c = load_client(ctx)?;
+    let t = crate::auth::finish(&c, code, &p.redirect, &p.verifier).map_err(|e| (400, e))?;
+    let rt = t.refresh.ok_or((400, "Google returned no refresh token: remove the app in your Google account permissions and sign in again".to_string()))?;
+    config::write_private(&ctx.dir.join("token.json"), json!({"refresh_token": rt}).to_string().as_bytes()).map_err(|e| (500, e))?;
+    let email = crate::drive::get(&t.access, "https://www.googleapis.com/drive/v3/about", &[("fields", "user(emailAddress)")])
+        .ok()
+        .and_then(|r| r.into_json::<Value>().ok())
+        .and_then(|j| j["user"]["emailAddress"].as_str().map(String::from))
+        .unwrap_or_default();
+    if let Ok(conn) = db(ctx) {
+        let _ = config::ensure_account(&conn, if email.is_empty() { "unknown" } else { &email });
+    }
+    let _ = queue_sync(ctx, None, false); // вход выполнен: проверить всё сразу
+    Ok(email)
+}
+
+pub(super) fn api_google_finish(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let url = body_json(req)?["redirect_url"].as_str().unwrap_or("").to_string();
+    let (code, state) = parse_redirect(&url).map_err(|e| (400, e))?;
+    let email = finish_login(ctx, &code, &state)?;
+    Ok(json!({"ok": true, "email": email}))
+}
+
+pub(super) fn api_google_logout(ctx: &Ctx) -> Result<Value, (u16, String)> {
+    match std::fs::remove_file(ctx.dir.join("token.json")) {
+        Ok(()) => Ok(json!({"ok": true})),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"ok": true})),
+        Err(e) => Err((500, e.to_string())),
+    }
+}

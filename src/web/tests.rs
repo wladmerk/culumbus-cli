@@ -1,0 +1,481 @@
+//! Тесты веб-интерфейса.
+
+use super::*;
+
+fn ctx(dir: &std::path::Path) -> (Arc<Ctx>, mpsc::Receiver<Msg>) {
+    let (tx, rx) = mpsc::channel();
+    std::fs::create_dir_all(dir).unwrap();
+    (Arc::new(Ctx {
+        shared: daemon::new_shared(),
+        live: Arc::new(Live::default()),
+        tx,
+        token: "t".repeat(64),
+        db: dir.join("state.db"),
+        dir: dir.to_path_buf(),
+        hosts: allowed_hosts("my-server.tail1234.ts.net"),
+        tree: Default::default(),
+        data: dir.join("data"),
+        port: 8484,
+        oauth: Default::default(),
+    }), rx)
+}
+
+fn req(method: &str, path: &str, headers: &[(&str, &str)]) -> Req {
+    let (p, q) = match path.split_once('?') {
+        Some((p, q)) => (p.to_string(), parse_query(q)),
+        None => (path.to_string(), HashMap::new()),
+    };
+    let mut h: HashMap<String, String> = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    h.entry("host".into()).or_insert("127.0.0.1:8484".into());
+    Req { method: method.into(), path: p, query: q, headers: h, body: vec![] }
+}
+
+#[test]
+fn helpers() {
+    assert_eq!(pct_decode("a%20b+c%D0%B6%"), "a b cж%");
+    assert_eq!(parse_query("a=1&b=x%2Fy&c").get("b").map(String::as_str), Some("x/y"));
+    assert_eq!(host_name("127.0.0.1:8484"), "127.0.0.1");
+    assert_eq!(host_name("[::1]:8484"), "::1");
+    assert_eq!(host_name("my.ts.net"), "my.ts.net");
+    assert!(ct_eq("abc", "abc") && !ct_eq("abc", "abd") && !ct_eq("abc", "ab"));
+    assert!(allowed_hosts("A.ts.net:443, b").contains(&"a.ts.net".to_string()));
+}
+
+#[test]
+fn access_rules() {
+    let d = std::env::temp_dir().join(format!("culumbus-web-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    let tok = c.token.clone();
+    // чужое имя хоста (DNS rebinding): отказ
+    let (r, _) = handle(&c, &req("GET", "/", &[("host", "evil.example.com")]));
+    assert_eq!(r.status, 421);
+    // имя из ui-hosts разрешено (но токен всё равно нужен)
+    let (r, _) = handle(&c, &req("GET", "/api/status", &[("host", "my-server.tail1234.ts.net")]));
+    assert_eq!(r.status, 401);
+    // без токена: страница и API закрыты, статика открыта
+    assert_eq!(handle(&c, &req("GET", "/", &[])).0.status, 401);
+    assert_eq!(handle(&c, &req("GET", "/api/status", &[])).0.status, 401);
+    assert_eq!(handle(&c, &req("GET", "/app.js", &[])).0.status, 200);
+    // неверный токен в адресе не даёт cookie
+    assert_eq!(handle(&c, &req("GET", "/?token=nope", &[])).0.status, 401);
+    // верный токен: cookie и перенаправление без токена
+    let (r, _) = handle(&c, &req("GET", &format!("/?token={tok}"), &[]));
+    assert_eq!(r.status, 302);
+    let cookie = r.headers.iter().find(|(k, _)| k == "Set-Cookie").unwrap().1.clone();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    assert!(r.headers.iter().any(|(k, v)| k == "Location" && v == "/"));
+    // с cookie страница открыта
+    let ck = format!("culumbus={tok}");
+    let (r, page) = handle(&c, &req("GET", "/", &[("cookie", &ck)]));
+    assert_eq!((r.status, page), (200, true));
+    // API: GET с токеном работает, POST без заголовка X-Culumbus отклоняется, с чужим Origin тоже
+    assert_eq!(handle(&c, &req("GET", "/api/log", &[("cookie", &ck)])).0.status, 200);
+    assert_eq!(handle(&c, &req("POST", "/api/pause", &[("cookie", &ck)])).0.status, 403);
+    let evil = [("cookie", ck.as_str()), ("x-culumbus", "1"), ("origin", "http://evil.example.com")];
+    assert_eq!(handle(&c, &req("POST", "/api/pause", &evil)).0.status, 403);
+    let good = [("cookie", ck.as_str()), ("x-culumbus", "1"), ("origin", "http://127.0.0.1:8484")];
+    assert_eq!(handle(&c, &req("POST", "/api/resume", &good)).0.status, 200);
+    // заголовок Authorization: Bearer тоже годится
+    let bearer = format!("Bearer {tok}");
+    assert_eq!(handle(&c, &req("GET", "/api/log", &[("authorization", &bearer)])).0.status, 200);
+    assert_eq!(handle(&c, &req("GET", "/api/nope", &[("cookie", &ck)])).0.status, 404);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn status_and_settings_api() {
+    let d = std::env::temp_dir().join(format!("culumbus-web2-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    let ck = format!("culumbus={}", c.token);
+    let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
+    let (r, _) = handle(&c, &req("GET", "/api/status", &hdr));
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!((r.status, v["ok"].as_bool()), (200, Some(true)));
+    assert_eq!((v["paused"].as_bool(), v["account"]["signed_in"].as_bool()), (Some(false), Some(false)));
+    assert_eq!(v["totals"]["links"], 0);
+    // настройки: чтение, запись, отказ на неверное значение
+    let (r, _) = handle(&c, &req("GET", "/api/settings", &hdr));
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v["settings"]["conflict"]["value"], "cloud");
+    let mut set = req("POST", "/api/settings", &hdr);
+    set.body = br#"{"key":"conflict","value":"local"}"#.to_vec();
+    assert_eq!(handle(&c, &set).0.status, 200);
+    set.body = br#"{"key":"conflict","value":"both"}"#.to_vec();
+    assert_eq!(handle(&c, &set).0.status, 400);
+    let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    assert_eq!(config::get(&conn, "conflict").unwrap(), "local");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Тестовый Drive: R/{A/{a1, B/{b1}}, C/{c1}}; связь на A.
+fn fixture(c: &Ctx) {
+    let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    cache::ensure(&conn).unwrap();
+    let rows = [
+        ("A", "A", crate::drive::FOLDER, "R", None::<i64>),
+        ("a1", "a1.txt", "text/plain", "A", Some(100)),
+        ("B", "B", crate::drive::FOLDER, "A", None),
+        ("b1", "b1.txt", "text/plain", "B", Some(50)),
+        ("C", "c folder", crate::drive::FOLDER, "R", None),
+        ("c1", "c1.txt", "text/plain", "C", Some(7)),
+    ];
+    for (id, name, mime, parent, size) in rows {
+        conn.execute(
+            "INSERT INTO drive_cache(id,name,mime,parent,modified_ms,version,md5,size) VALUES(?1,?2,?3,?4,1,1,NULL,?5)",
+            rusqlite::params![id, name, mime, parent, size],
+        )
+        .unwrap();
+    }
+    config::put_raw(&conn, "drive_root", "R").unwrap();
+    config::add_link(&conn, "A", "/tmp/culumbus-fixture/A").unwrap();
+}
+
+fn call(c: &Ctx, method: &str, path: &str, body: &str) -> (u16, Value) {
+    let ck = format!("culumbus={}", c.token);
+    let mut r = req(method, path, &[("cookie", &ck), ("x-culumbus", "1")]);
+    r.body = body.as_bytes().to_vec();
+    let (resp, _) = handle(c, &r);
+    (resp.status, serde_json::from_slice(&resp.body).unwrap_or(Value::Null))
+}
+
+#[test]
+fn tree_and_link_api() {
+    let d = std::env::temp_dir().join(format!("culumbus-web4-{}", std::process::id()));
+    let (c, rx) = ctx(&d);
+    // пока список Drive не загружен: понятная ошибка
+    assert_eq!(call(&c, "GET", "/api/tree", "").0, 503);
+    match rx.try_recv() {
+        Ok(Msg::Sync(o, _)) => assert!(o.only.is_none() && !o.dry_run, "запрос дерева запускает загрузку списка Drive"),
+        _ => panic!("ожидался Sync"),
+    }
+    fixture(&c);
+    let (st, v) = call(&c, "GET", "/api/tree", "");
+    assert_eq!(st, 200);
+    let kids = v["children"].as_array().unwrap();
+    assert_eq!(kids.iter().map(|k| k["name"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "c folder"], "только папки, по имени");
+    let a = &kids[0];
+    assert_eq!((a["state"].as_str(), a["link_root"].as_bool(), a["files"].as_i64(), a["size"].as_i64()), (Some("synced"), Some(true), Some(2), Some(150)));
+    assert_eq!(a["local"], "/tmp/culumbus-fixture/A");
+    assert_eq!((kids[1]["state"].as_str(), kids[1]["size"].as_i64()), (Some("none"), Some(7)));
+    // подпапка внутри связи наследует состояние, локальный путь строится от связи
+    let (_, v) = call(&c, "GET", "/api/tree?path=A", "");
+    let b = &v["children"][0];
+    assert_eq!((b["name"].as_str(), b["state"].as_str(), b["local"].as_str()), (Some("B"), Some("synced"), Some("/tmp/culumbus-fixture/A/B")));
+    assert_eq!(call(&c, "GET", "/api/tree?path=nope", "").0, 404);
+    assert_eq!(v["children"][0]["has_files"], true, "в папке B есть файл");
+    // файлы папки: по `files=1`; файл внутри связи исключается и возвращается
+    let (_, v) = call(&c, "GET", "/api/tree?path=A&files=1", "");
+    let a1 = v["children"].as_array().unwrap().iter().find(|k| k["name"] == "a1.txt").expect("файл виден");
+    assert_eq!((a1["folder"].as_bool(), a1["state"].as_str()), (Some(false), Some("synced")));
+    assert_eq!(call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/a1.txt"}"#).0, 200);
+    let (_, v) = call(&c, "GET", "/api/tree?path=A&files=1", "");
+    let a1 = v["children"].as_array().unwrap().iter().find(|k| k["name"] == "a1.txt").unwrap();
+    assert_eq!((a1["state"].as_str(), a1["exclusion_root"].as_bool()), (Some("excluded"), Some(true)));
+    assert_eq!(call(&c, "POST", "/api/include", r#"{"drive_path":"A/a1.txt"}"#).0, 200);
+    let _ = rx.try_recv();
+    let (_, v) = call(&c, "GET", "/api/tree?path=c%20folder&files=1", "");
+    assert_eq!(v["children"][0]["state"], "none", "файлы папки вне связей не выбраны");
+    // отметка файла вне связей: нужна корневая папка, потом создаётся связь «отмеченные файлы» для его папки
+    assert_eq!(call(&c, "POST", "/api/files/select", r#"{"drive_path":"c folder/c1.txt","on":true}"#).0, 400, "корень не задан");
+    let root = d.join("root");
+    {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        config::put_raw(&conn, "root", &root.to_string_lossy()).unwrap();
+    }
+    assert_eq!(call(&c, "POST", "/api/files/select", r#"{"drive_path":"c folder","on":true}"#).0, 400, "папка, не файл");
+    let (st, v) = call(&c, "POST", "/api/files/select", r#"{"drive_path":"c folder/c1.txt","on":true}"#);
+    assert_eq!((st, v["picked"].as_bool()), (200, Some(true)), "{v}");
+    assert!(root.join("c folder").is_dir(), "локальная папка создана");
+    let (_, v) = call(&c, "GET", "/api/tree?path=c%20folder&files=1", "");
+    assert_eq!((v["children"][0]["state"].as_str(), v["children"][0]["pick"].as_bool()), (Some("synced"), Some(true)));
+    let (_, v) = call(&c, "GET", "/api/tree", "");
+    let cf = v["children"].as_array().unwrap().iter().find(|k| k["name"] == "c folder").unwrap();
+    assert_eq!((cf["state"].as_str(), cf["picked"].as_i64(), cf["contains_links"].as_bool()), (Some("partial"), Some(1), Some(true)));
+    let (_, v) = call(&c, "GET", "/api/status", "");
+    let row = v["links_list"].as_array().unwrap().iter().find(|l| l["drive_path"] == "c folder").unwrap();
+    assert_eq!((row["files_only"].as_bool(), row["picked"].as_i64()), (Some(true), Some(1)));
+    assert_eq!(call(&c, "POST", "/api/links", r#"{"drive_path":"c folder"}"#).0, 400, "обычная связь не накроет отмеченные файлы");
+    // снять отметку: связь исчезает вместе с последней отметкой, файлы остаются где были
+    let (st, v) = call(&c, "POST", "/api/files/select", r#"{"drive_path":"c folder/c1.txt","on":false}"#);
+    assert_eq!((st, v["link_removed"].as_bool()), (200, Some(true)), "{v}");
+    let (_, v) = call(&c, "GET", "/api/tree?path=c%20folder&files=1", "");
+    assert_eq!(v["children"][0]["state"], "none");
+    // «отметить все» и «снять все»
+    let (st, v) = call(&c, "POST", "/api/files/select-all", r#"{"folder":"c folder","on":true}"#);
+    assert_eq!((st, v["picked"].as_i64()), (200, Some(1)), "{v}");
+    assert_eq!(call(&c, "POST", "/api/files/select-all", r#"{"folder":"c folder","on":false}"#).0, 200);
+    assert_eq!(call(&c, "POST", "/api/files/select-all", r#"{"folder":"c folder","on":false}"#).0, 400, "уже снято");
+    // файл внутри обычной связи идёт по пути исключений
+    let (st, _) = call(&c, "POST", "/api/files/select", r#"{"drive_path":"A/a1.txt","on":false}"#);
+    assert_eq!(st, 200);
+    assert_eq!(call(&c, "POST", "/api/files/select", r#"{"drive_path":"A/a1.txt","on":true}"#).0, 200);
+    while rx.try_recv().is_ok() {}
+    {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        config::put_raw(&conn, "root", "").unwrap(); // дальше тест исходит из незаданного корня
+    }
+    // исключение: подпапка исключена, связь частичная, файлы со статусом исключено
+    let (st, v) = call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/B"}"#);
+    assert_eq!((st, v["excluded"].as_str()), (200, Some("B")));
+    let (_, v) = call(&c, "GET", "/api/tree", "");
+    assert_eq!((v["children"][0]["state"].as_str(), v["children"][0]["excluded_count"].as_i64()), (Some("partial"), Some(1)));
+    let (_, v) = call(&c, "GET", "/api/tree?path=A", "");
+    assert_eq!((v["children"][0]["state"].as_str(), v["children"][0]["exclusion_root"].as_bool()), (Some("excluded"), Some(true)));
+    assert_eq!(call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/B"}"#).0, 400, "повторно нельзя");
+    assert_eq!(call(&c, "POST", "/api/exclude", r#"{"drive_path":"C"}"#).0, 400, "вне связей нельзя");
+    assert_eq!(call(&c, "POST", "/api/exclude", r#"{"drive_path":"A/nope"}"#).0, 400, "несуществующий путь");
+    // include: снимает исключение и ставит проход в очередь
+    let (st, v) = call(&c, "POST", "/api/include", r#"{"drive_path":"A/B"}"#);
+    assert_eq!((st, v["queued"].as_bool()), (200, Some(true)));
+    match rx.try_recv() {
+        Ok(Msg::Sync(o, _)) => assert_eq!(o.only.as_deref(), Some("A")),
+        _ => panic!("ожидался Sync"),
+    }
+    assert_eq!(call(&c, "POST", "/api/include", r#"{"drive_path":"A/B"}"#).0, 400, "уже не исключена");
+    // добавление связи: корень не задан, а папку не выбрали
+    let (st, v) = call(&c, "POST", "/api/links", r#"{"drive_path":"c folder"}"#);
+    assert_eq!(st, 400);
+    assert!(v["error"].as_str().unwrap().contains("root"), "{v}");
+    // свой путь, пересечения отвергаются, несуществующая папка Drive тоже
+    let own = d.join("own-c");
+    let body = format!(r#"{{"drive_path":"c folder","local_dir":"{}"}}"#, own.display());
+    let (st, v) = call(&c, "POST", "/api/links", &body);
+    assert_eq!((st, v["queued"].as_bool()), (200, Some(true)), "{v}");
+    assert!(own.is_dir(), "локальная папка создана");
+    assert_eq!(call(&c, "POST", "/api/links", &body).0, 400, "повтор: пересечение");
+    assert_eq!(call(&c, "POST", "/api/links", r#"{"drive_path":"nope","local_dir":"/tmp/x"}"#).0, 400);
+    assert_eq!(call(&c, "POST", "/api/links", r#"{"drive_path":"A/B","local_dir":"/tmp/culumbus-x/B"}"#).0, 400, "внутри связи A");
+    // убрать связь
+    let (st, v) = call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#);
+    assert_eq!((st, v["removed"].as_str()), (200, Some("c folder")));
+    assert_eq!(call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#).0, 404);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn journal_clear_live_and_fs_api() {
+    let d = std::env::temp_dir().join(format!("culumbus-web6-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (c, _rx) = ctx(&d);
+    let mut conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    events::add_many(
+        &mut conn,
+        &[
+            events::Ev::new(1, "A", "download", "a", "", "ok"),
+            events::Ev::new(2, "A", "conflict", "b", "", "warn"),
+            events::Ev::new(3, "A", "error", "c", "boom", "error"),
+        ],
+    )
+    .unwrap();
+    let (_, v) = call(&c, "GET", "/api/log?limit=10", "");
+    let top = v["events"][0]["id"].as_i64().unwrap();
+    assert_eq!(call(&c, "GET", &format!("/api/log?after={top}"), "").1["events"].as_array().unwrap().len(), 0);
+    events::add_many(&mut conn, &[events::Ev::new(4, "A", "upload", "d", "", "ok")]).unwrap();
+    assert_eq!(call(&c, "GET", &format!("/api/log?after={top}"), "").1["events"].as_array().unwrap().len(), 1, "живое обновление");
+    assert_eq!(call(&c, "GET", "/api/log?problems=1&since=3", "").1["events"].as_array().unwrap().len(), 1, "свежие проблемы");
+    assert_eq!(call(&c, "GET", "/api/log?problems=1&since=9", "").1["events"].as_array().unwrap().len(), 0, "старые не показываются");
+    assert_eq!(call(&c, "POST", "/api/log/clear", r#"{"problems":true}"#).1["cleared"], 2);
+    assert_eq!(call(&c, "POST", "/api/log/clear", r#"{"kind":"download"}"#).1["cleared"], 1);
+    assert_eq!(call(&c, "POST", "/api/log/clear", "{}").1["cleared"], 1);
+    assert_eq!(call(&c, "GET", "/api/log", "").1["events"].as_array().unwrap().len(), 0);
+    assert_eq!(call(&c, "POST", "/api/conflicts/clear", "").1["removed"], 0, "копий нет");
+
+    // конфликты, ждущие решения
+    config::add_link(&conn, "A", "/tmp/culumbus-web6-link/A").unwrap();
+    let lid = config::links(&conn).unwrap()[0].id;
+    crate::pending::upsert(&conn, lid, "dir/f.txt", "LocalEditCloudEdit", 100, None, None).unwrap();
+    let (_, v) = call(&c, "GET", "/api/conflicts", "");
+    assert_eq!(v["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(v["pending"][0]["drive_path"], "A/dir/f.txt");
+    assert_eq!(call(&c, "GET", "/api/status", "").1["pending_conflicts"], 1);
+    assert_eq!(call(&c, "POST", "/api/conflicts/resolve", r#"{"drive_path":"A/dir/f.txt","choice":"nope"}"#).0, 400);
+    assert_eq!(call(&c, "POST", "/api/conflicts/resolve", r#"{"drive_path":"A/none","choice":"cloud"}"#).0, 404);
+    let (st, v) = call(&c, "POST", "/api/conflicts/resolve", r#"{"drive_path":"A/dir/f.txt","choice":"local"}"#);
+    assert_eq!((st, v["queued"].as_bool()), (200, Some(true)));
+    assert_eq!(crate::pending::choice(&conn, lid, "dir/f.txt").as_deref(), Some("local"));
+    assert!(matches!(_rx.try_recv(), Ok(Msg::Sync(..))), "решение запускает проход");
+
+    // восстановление сохранённой копии
+    let cdir = c.data.join("conflicts/conflict-100");
+    let target = d.join("restore/dir/f.txt");
+    std::fs::create_dir_all(cdir.join("cloud/dir")).unwrap();
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(cdir.join("cloud/dir/f.txt"), "old").unwrap();
+    std::fs::write(&target, "current").unwrap();
+    let (_, v) = call(&c, "GET", "/api/conflicts", "");
+    assert_eq!(v["copies"][0]["restorable"], false, "без записи о месте восстановить нельзя");
+    assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"dir/f.txt"}"#).0, 409);
+    crate::sync::record_dest(&cdir, "cloud", "dir/f.txt", &target);
+    assert_eq!(call(&c, "GET", "/api/conflicts", "").1["copies"][0]["restorable"], true);
+    assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"../x"}"#).0, 400);
+    assert_eq!(call(&c, "POST", "/api/open-url", r#"{"url":"file:///etc/passwd"}"#).0, 502, "только http и https");
+    assert_eq!(call(&c, "POST", "/api/report/save", r#"{"text":" "}"#).0, 400);
+    let (st, v) = call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"dir/f.txt"}"#);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(v["previous_saved"].as_str().unwrap()).unwrap(), "current", "текущий файл сохранён");
+    assert!(!cdir.join("cloud/dir/f.txt").exists());
+    assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"dir/f.txt"}"#).0, 404);
+
+    // отчёт о проблеме
+    let (st, v) = call(&c, "POST", "/api/report", r#"{"note":"не качается файл","title":"","with_paths":false}"#);
+    assert_eq!(st, 200);
+    assert!(v["body"].as_str().unwrap().contains("не качается файл"));
+    assert!(v["url"].as_str().unwrap().starts_with("https://github.com/wladmerk/culumbus/issues/new?title="));
+
+    // обзор папок
+    let base = d.join("fs");
+    std::fs::create_dir_all(base.join("alpha/inner")).unwrap();
+    std::fs::create_dir_all(base.join(".hidden")).unwrap();
+    std::fs::write(base.join("file.txt"), "x").unwrap();
+    let enc = pct_encode(&base.to_string_lossy());
+    let (st, v) = call(&c, "GET", &format!("/api/fs?path={enc}"), "");
+    assert_eq!(st, 200);
+    let names: Vec<&str> = v["dirs"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["alpha"], "только папки, скрытые не показываются");
+    let (_, v) = call(&c, "GET", &format!("/api/fs?path={enc}&hidden=1"), "");
+    assert_eq!(v["dirs"].as_array().unwrap().len(), 2);
+    assert_eq!(call(&c, "GET", &format!("/api/fs?path={}", pct_encode(&base.join("file.txt").to_string_lossy())), "").0, 400, "файл не папка");
+    assert_eq!(call(&c, "GET", "/api/fs?path=%2Fnope%2Fnothing", "").0, 404);
+    let body = format!(r#"{{"path":{},"name":"new one"}}"#, serde_json::to_string(&base.to_string_lossy()).unwrap());
+    assert_eq!(call(&c, "POST", "/api/fs/mkdir", &body).0, 200);
+    assert!(base.join("new one").is_dir());
+    let bad = format!(r#"{{"path":{},"name":"a/b"}}"#, serde_json::to_string(&base.to_string_lossy()).unwrap());
+    assert_eq!(call(&c, "POST", "/api/fs/mkdir", &bad).0, 400);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn ignore_and_conflict_api() {
+    let d = std::env::temp_dir().join(format!("culumbus-web5-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (c, _rx) = ctx(&d);
+    let (st, v) = call(&c, "GET", "/api/ignore", "");
+    assert_eq!((st, v["defaults_on"].as_bool(), v["rules"].as_array().map(|a| a.len())), (200, Some(true), Some(0)));
+    assert!(v["defaults"].as_array().unwrap().iter().any(|x| x == ".~lock.*#"));
+    assert_eq!(call(&c, "POST", "/api/ignore", r#"{"pattern":"*.log"}"#).0, 200);
+    assert_eq!(call(&c, "POST", "/api/ignore", r#"{"pattern":"*.log"}"#).0, 400, "дубль");
+    assert_eq!(call(&c, "POST", "/api/ignore", r#"{"pattern":"{bad"}"#).0, 400, "неверный шаблон");
+    let (_, v) = call(&c, "GET", "/api/ignore/check?path=docs%2Frun.log", "");
+    assert_eq!((v["ignored"].as_bool(), v["rule"].as_str()), (Some(true), Some("*.log")));
+    let (_, v) = call(&c, "GET", "/api/ignore/check?path=docs/.~lock.a.docx%23", "");
+    assert_eq!(v["rule"], ".~lock.*#");
+    let (_, v) = call(&c, "GET", "/api/ignore/check?path=docs/a.docx", "");
+    assert_eq!(v["ignored"], false);
+    assert_eq!(call(&c, "POST", "/api/ignore/remove", r#"{"pattern":"*.log"}"#).0, 200);
+    assert_eq!(call(&c, "POST", "/api/ignore/remove", r#"{"pattern":"*.log"}"#).0, 404);
+    // журнал: фильтр по нескольким видам
+    let mut conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    events::add_many(&mut conn, &[
+        events::Ev::new(1, "A", "download", "a", "", "ok"),
+        events::Ev::new(2, "A", "upload", "b", "", "ok"),
+        events::Ev::new(3, "A", "error", "c", "boom", "error"),
+    ]).unwrap();
+    let (_, v) = call(&c, "GET", "/api/log?kind=download,upload&limit=10", "");
+    assert_eq!(v["events"].as_array().unwrap().len(), 2);
+    let (_, v) = call(&c, "GET", "/api/log?problems=1", "");
+    assert_eq!(v["events"][0]["kind"], "error");
+    // копии конфликтов: новые первыми, обе стороны
+    let base = c.data.join("conflicts");
+    for (stamp, side, name) in [(100, "local", "x/old.txt"), (200, "cloud", "new.txt")] {
+        let p = base.join(format!("conflict-{stamp}")).join(side).join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "12345").unwrap();
+    }
+    let (_, v) = call(&c, "GET", "/api/conflicts", "");
+    let copies = v["copies"].as_array().unwrap();
+    assert_eq!(copies.len(), 2);
+    assert_eq!((copies[0]["ts"].as_i64(), copies[0]["side"].as_str(), copies[0]["path"].as_str(), copies[0]["size"].as_i64()), (Some(200), Some("cloud"), Some("new.txt"), Some(5)));
+    assert_eq!(copies[1]["path"], "x/old.txt");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn google_keys_and_login_api() {
+    let d = std::env::temp_dir().join(format!("culumbus-web6-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (c, _rx) = ctx(&d);
+    let (_, v) = call(&c, "GET", "/api/google", "");
+    assert_eq!((v["client"].as_bool(), v["signed_in"].as_bool()), (Some(false), Some(false)));
+    // без ключей войти нельзя
+    assert_eq!(call(&c, "POST", "/api/google/login/start", "").0, 400);
+    // клиент не того типа: понятное объяснение
+    let (st, v) = call(&c, "POST", "/api/google/client", &json!({"json": r#"{"web":{"client_id":"a","client_secret":"b"}}"#}).to_string());
+    assert_eq!(st, 400);
+    assert!(v["error"].as_str().unwrap().contains("Desktop"), "{v}");
+    assert_eq!(call(&c, "POST", "/api/google/client", &json!({"json": "not json"}).to_string()).0, 400);
+    assert_eq!(call(&c, "POST", "/api/google/client", r#"{"client_id":"only-id"}"#).0, 400, "нужны оба поля");
+    // файл целиком
+    let file = r#"{"installed":{"client_id":"123-abc.apps.googleusercontent.com","client_secret":"GOCSPX-test","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token"}}"#;
+    assert_eq!(call(&c, "POST", "/api/google/client", &json!({"json": file}).to_string()).0, 200);
+    let p = d.join("client.json");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), file);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600, "секрет только для владельца");
+    // ввод вручную тоже собирает корректный файл
+    let (st, _) = call(&c, "POST", "/api/google/client", r#"{"client_id":"id2.apps.googleusercontent.com","client_secret":"sec2"}"#);
+    assert_eq!(st, 200);
+    let (_, v) = call(&c, "GET", "/api/google", "");
+    assert_eq!(v["client"], true);
+    assert!(v["client_hint"].as_str().unwrap().ends_with("content.com") && !v.to_string().contains("sec2"), "секрет не показываем: {v}");
+    // начало входа: адрес Google с PKCE и state, возврат на порт интерфейса
+    let (st, v) = call(&c, "POST", "/api/google/login/start", "");
+    assert_eq!(st, 200);
+    let url = v["url"].as_str().unwrap();
+    assert!(url.starts_with("https://accounts.google.com/") && url.contains("code_challenge_method=S256") && url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8484"), "{url}");
+    // ответ с чужим state отвергается (даже с верным адресом возврата)
+    let (st, v) = call(&c, "POST", "/api/google/login/finish", &json!({"redirect_url": "http://127.0.0.1:8484/?code=abc&state=WRONG"}).to_string());
+    assert_eq!(st, 400);
+    assert!(v["error"].as_str().unwrap().contains("does not match"), "{v}");
+    // после неудачи начатый вход сброшен: повторная попытка требует новой кнопки
+    let (st, v) = call(&c, "POST", "/api/google/login/finish", &json!({"redirect_url": "?code=abc&state=x"}).to_string());
+    assert_eq!(st, 400);
+    assert!(v["error"].as_str().unwrap().contains("not started"), "{v}");
+    // выход убирает токен
+    std::fs::write(d.join("token.json"), "{}").unwrap();
+    assert_eq!(call(&c, "GET", "/api/google", "").1["signed_in"], true);
+    assert_eq!(call(&c, "POST", "/api/google/logout", "").0, 200);
+    assert!(!d.join("token.json").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn redirect_parsing_and_callback() {
+    assert_eq!(parse_redirect("http://127.0.0.1:8484/?code=4%2F0Ab&state=S&scope=x").unwrap(), ("4/0Ab".into(), "S".into()));
+    assert_eq!(parse_redirect("?code=c&state=s#frag").unwrap(), ("c".into(), "s".into()));
+    assert!(parse_redirect("http://127.0.0.1:8484/?error=access_denied&state=s").unwrap_err().contains("denied"));
+    assert!(parse_redirect("http://127.0.0.1:8484/").unwrap_err().contains("no `code`"));
+    assert!(parse_redirect("garbage").is_err());
+    // callback без cookie: проверяет state; чужой state приводит на экран с ошибкой, не к входу
+    let d = std::env::temp_dir().join(format!("culumbus-web7-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    let (r, _) = handle(&c, &req("GET", "/?code=abc&state=nope", &[]));
+    assert_eq!(r.status, 302);
+    let loc = &r.headers.iter().find(|(k, _)| k == "Location").unwrap().1;
+    assert!(loc.starts_with("/#/connect?error="), "{loc}");
+    assert!(r.headers.iter().all(|(k, _)| k != "Set-Cookie"), "callback не выдаёт доступ к интерфейсу");
+    let (r, _) = handle(&c, &req("GET", "/?error=access_denied", &[]));
+    assert!(r.headers.iter().any(|(k, v)| k == "Location" && v.starts_with("/#/connect?error=")));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn real_socket_roundtrip() {
+    let d = std::env::temp_dir().join(format!("culumbus-web3-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    let addr = start(c.clone(), "127.0.0.1".parse().unwrap(), 0).unwrap();
+    let ask = |path: &str, extra: &str| -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra}\r\n", addr.port()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    assert!(ask("/api/status", "").starts_with("HTTP/1.1 401"));
+    let ok = ask("/api/status", &format!("Authorization: Bearer {}\r\n", c.token));
+    assert!(ok.starts_with("HTTP/1.1 200") && ok.contains("\"ok\":true"), "{ok}");
+    let page = ask("/", &format!("Cookie: culumbus={}\r\n", c.token));
+    assert!(page.contains("Content-Security-Policy") && page.contains("X-Frame-Options: DENY"));
+    let _ = std::fs::remove_dir_all(&d);
+}
