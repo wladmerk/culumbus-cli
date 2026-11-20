@@ -26,6 +26,23 @@ async function ignoreCheck(path) {
   try { ST.checkRes = path.trim() ? await api('GET', '/api/ignore/check?path=' + encodeURIComponent(path.trim())) : null; } catch (e) { ST.checkRes = null; toast(e.message, true); }
   redrawPage('settings');
 }
+/* аккаунты облаков: состояние, повторный вход, выход */
+async function cloudLogout(a) {
+  if (!window.confirm(t('Выйти из аккаунта «{name}»?\nСвязи и файлы останутся, синхронизация этого аккаунта остановится до нового входа.', { name: acctName(a) }))) return;
+  try { await api('POST', '/api/google/logout', { account: a.id }); toast(t('Вы вышли из Google')); poll(true); } catch (e) { toast(e.message, true); }
+}
+function cloudsCard() {
+  const accs = accounts();
+  return h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: t('Облака') }),
+    accs.length ? accs.map((a) => h('div', { class: 'kv', style: 'align-items:center;gap:8px' },
+      h('span', { style: 'display:flex;align-items:center;gap:8px;min-width:0' }, cloudMark(a.provider), h('span', { style: 'overflow:hidden;text-overflow:ellipsis', text: a.label || a.email })),
+      h('span', { style: 'display:flex;align-items:center;gap:8px' }, h('span', { class: acctState(a) + '-t', text: acctStateText(a) }),
+        a.provider === 'google' ? h('a', { class: 'linkbtn', href: '#/connect', text: acctState(a) === 'ok' ? t('Ключи и вход') : t('Войти заново') }) : null,
+        a.signed_in && a.provider === 'google' ? h('button', { class: 'linkbtn', type: 'button', style: 'color:var(--err)', onclick: () => cloudLogout(a), text: t('Выйти') }) : null)))
+      : h('div', { class: 'muted', style: 'font-size:13px', text: t('Аккаунтов пока нет.') }),
+    h('a', { class: 'btn', href: '#/connect' }, icon('plus', 16), t('Добавить облако')),
+    h('div', { class: 'muted', style: 'font-size:13px;margin-top:8px', text: t('Сейчас доступен Google Drive. Dropbox и OneDrive появятся позже.') }));
+}
 function pageSettings() {
   if (!ST.loaded) {
     loadSettings();
@@ -91,7 +108,7 @@ function pageSettings() {
     h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: t('Что-то не работает?') }),
       h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: t('Соберём отчёт без паролей, почты и имён файлов. Вы прочитаете его и сами решите, отправлять ли на GitHub.') }),
       h('button', { class: 'btn', type: 'button', id: 'report-btn', onclick: reportDialog, text: t('Сообщить о проблеме') })),
-    h('div', { class: 'note info' }, h('b', { text: t('Облака') }), h('div', { text: t('Позже сюда добавятся WebDAV, Dropbox и OneDrive.') })));
+    cloudsCard());
   return [main, side];
 }
 

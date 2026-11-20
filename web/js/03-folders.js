@@ -1,9 +1,9 @@
 /* ---------- экран «Папки» ---------- */
-const F = { rootFiles: null, nodes: new Map(), kids: new Map(), files: new Map(), fileLimit: new Map(), open: new Set(), pending: new Map(), root: '', disk: null, err: null, loaded: false, busy: false, rootEdit: false };
+const F = { acc: -1, rootFiles: null, nodes: new Map(), kids: new Map(), files: new Map(), fileLimit: new Map(), open: new Set(), pending: new Map(), root: '', disk: null, err: null, loaded: false, busy: false, rootEdit: false };
 const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 async function loadKids(path) {
   try {
-    const r = await api('GET', '/api/tree?files=1&path=' + encodeURIComponent(path));
+    const r = await api('GET', '/api/tree?files=1&account=' + F.acc + '&path=' + encodeURIComponent(path));
     F.root = r.root || ''; F.disk = r.disk_free; F.err = null;
     if (path === '' && r.root_files) F.rootFiles = r.root_files;
     F.kids.set(path, r.children.filter((c) => c.folder).map((c) => { F.nodes.set(c.path, c); return c.path; }));
@@ -77,7 +77,7 @@ function nodeChip(n) {
    исключает файл; в неподключённой первая отметка создаёт связь «только отмеченные файлы» этой папки (без подпапок) */
 async function toggleFile(n, on) {
   try {
-    await api('POST', '/api/files/select', { drive_path: n.path, on });
+    await api('POST', '/api/files/select', { drive_path: n.path, on, account: F.acc });
     toast(on ? t('Файл «{name}» синхронизируется', { name: n.name }) : t('Файл «{name}» больше не синхронизируется: на компьютере и в Drive он остаётся как есть', { name: n.name }));
     await reloadTree(); poll(true);
   } catch (e) { toast(e.message, true); }
@@ -85,7 +85,7 @@ async function toggleFile(n, on) {
 }
 async function selectAllFiles(path, on) {
   try {
-    const r = await api('POST', '/api/files/select-all', { folder: path, on });
+    const r = await api('POST', '/api/files/select-all', { folder: path, on, account: F.acc });
     toast(on ? t('Отмечено файлов: {picked}. Файлы, которые появятся в папке позже, отмечайте отдельно.', { picked: r.picked }) : t('Отметки сняты: файлы на компьютере и в Drive остались как есть'));
     await reloadTree(); poll(true);
   } catch (e) { toast(e.message, true); }
@@ -153,10 +153,10 @@ async function applyChanges() {
   F.busy = true; redrawFolders();
   const done = [], bad = [];
   const run = async (label, f) => { try { await f(); done.push(label); } catch (e) { bad.push(`${label}: ${e.message}`); } };
-  for (const { n } of ops.remove) await run(t('убрана {path}', { path: n.path }), () => api('POST', '/api/links/remove', { drive_path: n.path }));
-  for (const { n } of ops.exclude) await run(t('исключена {path}', { path: n.path }), () => api('POST', '/api/exclude', { drive_path: n.path }));
-  for (const { n, p } of ops.add) await run(t('добавлена {path}', { path: n.path }), () => api('POST', '/api/links', { drive_path: n.path, local_dir: p.mode === 'custom' ? p.local.trim() : '' }));
-  for (const { n } of ops.include) await run(t('включена {path}', { path: n.path }), () => api('POST', '/api/include', { drive_path: n.path }));
+  for (const { n } of ops.remove) await run(t('убрана {path}', { path: n.path }), () => api('POST', '/api/links/remove', { drive_path: n.path, account: F.acc }));
+  for (const { n } of ops.exclude) await run(t('исключена {path}', { path: n.path }), () => api('POST', '/api/exclude', { drive_path: n.path, account: F.acc }));
+  for (const { n, p } of ops.add) await run(t('добавлена {path}', { path: n.path }), () => api('POST', '/api/links', { drive_path: n.path, local_dir: p.mode === 'custom' ? p.local.trim() : '', account: F.acc }));
+  for (const { n } of ops.include) await run(t('включена {path}', { path: n.path }), () => api('POST', '/api/include', { drive_path: n.path, account: F.acc }));
   F.pending.clear(); F.busy = false;
   toast(bad.length ? t('Не всё получилось: {v}', { v: bad[0] }) : t('Готово: {length} {v}', { length: done.length, v: plural(done.length, [T('изменение'), T('изменения'), T('изменений')]) }), bad.length > 0);
   await reloadTree();
@@ -200,7 +200,7 @@ function foldersSide() {
 }
 async function toggleRootFiles(on) {
   try {
-    await api('POST', '/api/rootfiles', { enabled: on });
+    await api('POST', '/api/rootfiles', { enabled: on, account: F.acc });
     toast(on ? t('Файлы корня диска синхронизируются') : t('Синхронизация файлов корня выключена'));
     await reloadTree(); poll(true);
   } catch (e) { toast(e.message, true); }
@@ -208,7 +208,7 @@ async function toggleRootFiles(on) {
 }
 async function toggleRootFile(f, on) {
   try {
-    await api('POST', on ? '/api/include' : '/api/exclude', { drive_path: f.path });
+    await api('POST', on ? '/api/include' : '/api/exclude', { drive_path: f.path, account: F.acc });
     toast(on ? t('Файл «{name}» снова синхронизируется', { name: f.name }) : t('Файл «{name}» исключён: на компьютере и в Drive он остаётся как есть', { name: f.name }));
     await reloadTree(); poll(true);
   } catch (e) { toast(e.message, true); }
@@ -235,7 +235,50 @@ function rootFilesCard() {
     rf.enabled && files.length ? h('button', { class: 'linkbtn', type: 'button', style: 'margin:0 0 4px 52px', onclick: () => { F.rfOpen = !F.rfOpen; redrawFolders(); }, text: F.rfOpen ? t('Скрыть список файлов') : t('Выбрать файлы…') }) : null,
     list);
 }
+/* вкладка аккаунта: из адреса (#/folders?account=N), иначе прежняя; при одном аккаунте он и открыт, при нескольких «Все» */
+function hashAcc() {
+  const m = /[?&]account=(\d+)/.exec(location.hash);
+  return m ? +m[1] : null;
+}
+function chooseAcc() {
+  const accs = accounts(), want = hashAcc();
+  if (want != null && (want === 0 || acctById(want))) return want;
+  if (accs.length === 1) return accs[0].id;
+  if (F.acc === 0 || acctById(F.acc)) return F.acc;
+  return accs.length ? 0 : -1;
+}
+function resetFolders(acc) {
+  clearTimeout(F.retry);
+  Object.assign(F, { acc, rootFiles: null, nodes: new Map(), kids: new Map(), files: new Map(), fileLimit: new Map(), open: new Set(), pending: new Map(), err: null, loaded: false, rootEdit: false });
+}
+function acctTabs() {
+  const accs = accounts();
+  if (accs.length < 2) return null;
+  const tab = (id, text) => h('button', { class: 'pill', type: 'button', 'aria-pressed': String(F.acc === id), onclick: () => { location.hash = '#/folders?account=' + id; }, text });
+  return h('div', { class: 'acct-tabs', role: 'group', 'aria-label': t('Облака') }, tab(0, t('Все')), accs.map((a) => tab(a.id, acctName(a))));
+}
+/* вкладка «Все»: связи всех облаков одним списком */
+function allLinksCard() {
+  const links = (S.st && S.st.links_list) || [];
+  const rows = links.map((l) => {
+    const [cls, label] = linkState(l), a = acctById(l.account);
+    return h('a', { class: 'row', href: '#/folders?account=' + l.account, style: 'color:inherit;text-decoration:none' },
+      h('div', { class: 'tile' }, a ? cloudMark(a.provider) : icon('folder', 22)),
+      h('div', { class: 'grow' }, h('div', { class: 't', text: l.drive_path === '/' ? t('Файлы корня Drive') : l.drive_path }), h('div', { class: 's', text: (a ? acctName(a) + ' · ' : '') + l.local_dir })),
+      h('div', { class: 'size', text: bytes(l.size) }), h('span', { class: 'chip ' + cls, text: label }));
+  });
+  return h('div', { class: 'card' }, rows.length ? h('div', { class: 'rows' }, rows) : h('div', { class: 'empty', text: t('Папки ещё не добавлены. Откройте вкладку облака и отметьте папки.') }));
+}
 function pageFolders() {
+  const want = chooseAcc();
+  if (want !== F.acc) resetFolders(want);
+  if (F.acc < 0) {
+    return [h('main', { class: 'main' }, h('div', { class: 'head' }, h('div', null, h('h1', { text: t('Папки') }))),
+      h('div', { class: 'empty' }, t('Сначала подключите облако. '), h('a', { href: '#/connect', text: t('Добавить облако') }))), null];
+  }
+  if (F.acc === 0) {
+    return [h('main', { class: 'main' }, h('div', { class: 'head' }, h('div', null, h('h1', { text: t('Папки') }), h('div', { class: 'sub', text: t('Связи всех облаков. Выберите вкладку облака, чтобы отметить папки.') }))), acctTabs(), allLinksCard()), null];
+  }
   if (!F.loaded) { F.loaded = true; loadKids('').then(redrawFolders); }
   const rows = [];
   if (F.kids.has('')) treeRows('', 0, rows);
@@ -243,7 +286,8 @@ function pageFolders() {
     ? (() => { const i = h('input', { class: 'input', type: 'text', value: F.root, 'aria-label': t('Корневая папка'), placeholder: '/home/user/GoogleDrive' }); return h('div', { class: 'rootbar' }, h('span', { class: 'k', text: t('Корень') }), i, h('button', { class: 'btn sm', type: 'button', onclick: async () => { const v = await pickDir(i.value || F.root, t('Корневая папка')); if (v) i.value = v; }, text: t('Выбрать…') }), h('button', { class: 'btn sm primary', type: 'button', onclick: () => saveRoot(i.value.trim()), text: t('Сохранить') }), h('button', { class: 'btn sm', type: 'button', onclick: () => { F.rootEdit = false; redrawFolders(); }, text: t('Отмена') })); })()
     : h('div', { class: 'rootbar' }, h('span', { class: 'k', text: t('Корень') }), h('span', { class: 'v', text: F.root || t('не задан') }), h('button', { class: 'linkbtn', type: 'button', onclick: () => { F.rootEdit = true; redrawFolders(); }, text: F.root ? t('Изменить') : t('Задать') }));
   const main = h('main', { class: 'main' },
-    h('div', { class: 'head' }, h('div', null, h('h1', { text: t('Папки') }), h('div', { class: 'sub', text: t('Отметьте папки Google Drive, которые нужно держать на этом компьютере.') })), root),
+    h('div', { class: 'head' }, h('div', null, h('h1', { text: t('Папки') }), h('div', { class: 'sub', text: t('Отметьте папки облака, которые нужно держать на этом компьютере.') })), root),
+    acctTabs(),
     F.err ? h('div', { class: 'note err', role: 'alert' }, h('b', { text: t('Не удалось загрузить дерево') }), h('div', { text: F.err })) : null,
     rootFilesCard(),
     h('div', { class: 'card', style: 'padding:8px 8px 12px' }, h('div', { class: 'table tree' }, h('div', { style: 'min-width:620px' },

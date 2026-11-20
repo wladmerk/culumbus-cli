@@ -276,7 +276,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
         ("POST", "/api/google/client") => api_google_client(ctx, req),
         ("POST", "/api/google/login/start") => api_google_start(ctx, req),
         ("POST", "/api/google/login/finish") => api_google_finish(ctx, req),
-        ("POST", "/api/google/logout") => api_google_logout(ctx),
+        ("POST", "/api/google/logout") => api_google_logout(ctx, req),
         ("GET", "/api/ignore") => api_ignore(ctx),
         ("GET", "/api/ignore/check") => api_ignore_check(ctx, req),
         ("GET", "/api/conflicts") => api_conflicts(ctx),
