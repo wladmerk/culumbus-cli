@@ -58,6 +58,17 @@ culumbus status                                   # проверить, что �
 
 В Releases есть `culumbus-vX.Y.Z-x86_64.AppImage` (только x86_64): окно с интерфейсом, внутри демон и команда `culumbus`. Скачайте, `chmod +x`, запустите. Если демон уже работает как служба, окно подключится к нему; если нет, запустит свой и остановит при закрытии. Для синхронизации в фоне без окна в «Настройках» включите «Запускать при входе» (службу создаст сама программа) или выполните `culumbus service install`. Без FUSE: `APPIMAGE_EXTRACT_AND_RUN=1 ./culumbus-….AppImage`. Менеджеры AppImage (Gear Lever) поддерживаются: второй ярлык не создаётся.
 
+### Пакеты `.deb` и `.rpm` (Debian, Ubuntu, Fedora)
+
+В Releases лежат `culumbus_X.Y.Z_amd64.deb`, `culumbus_X.Y.Z_arm64.deb`, `culumbus-X.Y.Z-1.x86_64.rpm` и `culumbus-X.Y.Z-1.aarch64.rpm` (и `.sha256` к каждому). В пакете только программа (`/usr/bin/culumbus`: демон, команда, веб-интерфейс, значок в трее) и README; окно это AppImage. Службы пакет не создаёт: после установки выполните `culumbus service install`. Обновляется пакет новой версией того же пакета (своего репозитория apt и dnf пока нет, `culumbus self-update` к пакетам не относится).
+
+```bash
+gh release download vX.Y.Z --repo wladmerk/culumbus -p 'culumbus_*_amd64.deb'    # или -p 'culumbus-*.x86_64.rpm'
+sudo apt install ./culumbus_X.Y.Z_amd64.deb                                       # Debian, Ubuntu
+sudo dnf install ./culumbus-X.Y.Z-1.x86_64.rpm                                    # Fedora
+culumbus service install
+```
+
 ### Терминал и серверы (`install.sh`)
 
 Нужны Linux с systemd, `git` и `github-cli` (пока репозиторий приватный). Rust и компилятор не нужны: готовая программа скачивается из Releases (`culumbus-vX.Y.Z-x86_64-linux.tar.gz` или `…-aarch64-linux.tar.gz`), проверяется контрольная сумма, файл ставится в `~/.local/bin`.

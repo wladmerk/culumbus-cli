@@ -1,5 +1,5 @@
 name: release
-# Выпуск: git tag vX.Y.Z && git push origin vX.Y.Z  ->  бинарники x86_64 и aarch64 (Raspberry Pi 64-bit) в Releases.
+# Выпуск: git tag vX.Y.Z && git push origin vX.Y.Z  ->  бинарники x86_64 и aarch64 (Raspberry Pi 64-bit), пакеты deb и rpm (packaging/) и AppImage в Releases.
 # Собирается на Ubuntu 22.04 (glibc 2.35), чтобы запускаться на Arch, Fedora, Debian 12+ и Raspberry Pi OS bookworm.
 # aarch64 собирается кросс-компилятором на том же сервере; тесты идут на x86_64.
 on:
@@ -42,10 +42,21 @@ jobs:
           }
           pack x86_64 target/release/culumbus
           if [ "${{ steps.arm.outcome }}" = success ]; then pack aarch64 target/aarch64-unknown-linux-gnu/release/culumbus; else echo "::warning::сборка aarch64 не удалась, выпуск только для x86_64"; fi
+      - name: Пакеты deb и rpm
+        id: pkgs
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y rpm
+          packaging/build-packages.sh "$GITHUB_REF_NAME" x86_64 target/release/culumbus .
+          if [ "${{ steps.arm.outcome }}" = success ]; then packaging/build-packages.sh "$GITHUB_REF_NAME" aarch64 target/aarch64-unknown-linux-gnu/release/culumbus .; fi
+          for f in *.deb *.rpm; do sha256sum "$f" > "$f.sha256"; done
+          ls -la *.deb *.rpm
       - name: Релиз
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" culumbus-*.tar.gz culumbus-*.sha256 --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          files="$(ls culumbus*.tar.gz culumbus*.deb culumbus*.rpm culumbus*.sha256 2>/dev/null | sort -u)"
+          gh release create "$GITHUB_REF_NAME" $files --title "$GITHUB_REF_NAME" --generate-notes
   # Окно на Tauri (AppImage, x86_64): демон culumbus внутри. Ошибка здесь не отменяет выпуск программы.
   appimage:
     needs: build
