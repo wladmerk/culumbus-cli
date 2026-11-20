@@ -994,4 +994,262 @@ mod tests {
         assert_eq!(r.summary(), "a: stopped: x");
         assert!(!r.ok());
     }
+
+    // ---- проход одной связи без сети (dry run): фиксирует план до и после рефакторинга `run_link` ----
+
+    use crate::{rules::Rules, scan};
+    use std::time::Duration;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("culumbus-sync-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn item(id: &str, name: &str, parent: &str, ms: i64, md5: &str, size: i64) -> drive::Item {
+        drive::Item {
+            id: id.into(),
+            name: name.into(),
+            mime: if md5.is_empty() { drive::FOLDER.into() } else { "text/plain".into() },
+            parent: Some(parent.into()),
+            modified_ms: ms,
+            md5: (!md5.is_empty()).then(|| md5.to_string()),
+            size: (!md5.is_empty()).then_some(size),
+            version: None,
+            trashed: false,
+            head_rev_ms: None,
+        }
+    }
+
+    /// Файл на диске с давним временем изменения (иначе его сочтут «ещё пишут»).
+    fn put(dir: &std::path::Path, rel: &str, body: &str, secs: u64) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+        let f = std::fs::File::options().write(true).open(&p).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+    }
+
+    fn opts(policy: Policy, user_rules: &[String]) -> Opts {
+        Opts { policy, apply: false, allow_deletes: false, quiet_ms: 0, doc_mode: "office".into(), rules: Rules::build(user_rules, false).unwrap() }
+    }
+
+    /// Папка `sub` на Диске (id F, корень R) и связь с локальной папкой `loc`.
+    fn setup(name: &str) -> (Connection, Link, std::path::PathBuf, Vec<drive::Item>) {
+        let d = tmp(name);
+        let conn = state::open_db(&d.join("state.db").to_string_lossy()).unwrap();
+        let loc = d.join("loc");
+        std::fs::create_dir_all(&loc).unwrap();
+        let (link, _) = config::add_link(&conn, "sub", &loc.to_string_lossy()).unwrap();
+        (conn, link, loc, vec![item("F", "sub", "R", 1, "", 0)])
+    }
+
+    fn lines(r: &Report) -> String {
+        r.lines.join("\n")
+    }
+
+    #[test]
+    fn dry_run_new_files_on_both_sides() {
+        let (mut conn, link, loc, mut items) = setup("new");
+        put(&loc, "up.txt", "abc", 1_000_000);
+        items.push(item("c1", "down.txt", "F", 5_000, "900150983cd24fb0d6963f7d28e17f72", 3));
+        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        assert_eq!(r.counts.get("Upload"), Some(&1), "{r:?}");
+        assert_eq!(r.counts.get("Download"), Some(&1), "{r:?}");
+        let l = lines(&r);
+        assert!(l.contains("Upload up.txt -> [Upload]"), "{l}");
+        assert!(l.contains("Download down.txt -> [Download]"), "{l}");
+        assert!(r.ok() && !r.applied && r.hot == 0 && r.skipped.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn dry_run_fresh_file_is_hot() {
+        let (mut conn, link, loc, items) = setup("hot");
+        std::fs::write(loc.join("now.txt"), "x").unwrap();
+        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        assert_eq!(r.hot, 1, "{r:?}");
+        assert!(r.skipped.iter().any(|s| s.contains("now.txt") && s.contains("being written")), "{r:?}");
+        assert!(lines(&r).contains("Upload now.txt -> skip"), "{r:?}");
+    }
+
+    #[test]
+    fn dry_run_adopts_identical_files() {
+        let (mut conn, link, loc, mut items) = setup("adopt");
+        put(&loc, "same.txt", "hello", 1_000_000);
+        items.push(item("c1", "same.txt", "F", 5_000, "5d41402abc4b2a76b9719d911017c592", 5));
+        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        assert_eq!(r.adopted, 1, "{r:?}");
+        assert!(lines(&r).contains("Adopt same.txt (same content)"), "{r:?}");
+        assert!(r.counts.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn dry_run_ignored_and_excluded_paths_do_not_take_part() {
+        let (mut conn, link, loc, mut items) = setup("skip");
+        put(&loc, "a.skip", "1", 1_000_000);
+        put(&loc, "ex/inner.txt", "2", 1_000_000);
+        items.push(item("c1", "b.skip", "F", 5_000, "c4ca4238a0b923820dcc509a6f75849b", 1));
+        config::add_exclusion(&conn, &link, "ex").unwrap();
+        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &["*.skip".to_string()]), &Live::default()).unwrap();
+        assert_eq!(r.ignored, 2, "{r:?}");
+        assert!(r.counts.is_empty() && r.lines.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn dry_run_missing_local_folder_is_an_error() {
+        let (mut conn, link, loc, items) = setup("missing");
+        std::fs::remove_dir_all(&loc).unwrap();
+        let e = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap_err();
+        assert!(e.starts_with("local folder is missing"), "{e}");
+    }
+
+    #[test]
+    fn dry_run_unknown_drive_folder_is_an_error() {
+        let (mut conn, mut link, _loc, items) = setup("nofolder");
+        link.drive_path = "other".into();
+        let e = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap_err();
+        assert_eq!(e, "drive folder not found: other");
+    }
+
+    /// Файл синхронизирован (в базе), затем правлен с обеих сторон.
+    fn edited_both_sides(name: &str) -> (Connection, Link, Vec<drive::Item>) {
+        let (mut conn, link, loc, mut items) = setup(name);
+        put(&loc, "c.txt", "one", 1_000_000);
+        let it = item("c1", "c.txt", "F", 2_000, "f97c5d29941bfb1b2fdab0874906ab82", 3);
+        let (local, _) = scan::scan(&loc).unwrap();
+        state::record_in(&mut conn, 1, Some(link.id), &[("c.txt".to_string(), &it, &local["c.txt"])]).unwrap_or_else(|e| {
+            config::ensure_account(&conn, "t@example.com").unwrap();
+            let (local, _) = scan::scan(&loc).unwrap();
+            state::record_in(&mut conn, 1, Some(link.id), &[("c.txt".to_string(), &it, &local["c.txt"])]).expect(&e)
+        });
+        put(&loc, "c.txt", "local edit", 1_100_000);
+        items.push(item("c1", "c.txt", "F", 9_000, "ffffffffffffffffffffffffffffffff", 5));
+        (conn, link, items)
+    }
+
+    #[test]
+    fn dry_run_conflict_waits_when_policy_is_ask() {
+        let (mut conn, link, items) = edited_both_sides("ask");
+        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::Ask, &[]), &Live::default()).unwrap();
+        assert_eq!(r.counts.get("Conflict(LocalEditCloudEdit)"), Some(&1), "{r:?}");
+        assert!(lines(&r).contains("Conflict(LocalEditCloudEdit) c.txt -> skip"), "{r:?}");
+        assert!(r.skipped.iter().any(|s| s.contains("policy Ask")), "{r:?}");
+        assert_eq!(r.pending, 0, "dry run does not record anything");
+    }
+
+    #[test]
+    fn dry_run_conflict_follows_policy() {
+        let (mut conn, link, items) = edited_both_sides("cloudwins");
+        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        let l = lines(&r);
+        assert!(l.contains("Conflict(LocalEditCloudEdit) c.txt -> ["), "{l}");
+        assert!(l.contains("SaveLocal") && l.contains("Download"), "{l}");
+    }
+
+    #[test]
+    fn dry_run_mass_deletion_trips_the_guard() {
+        let (mut conn, link, loc, items) = setup("guard");
+        config::ensure_account(&conn, "t@example.com").unwrap();
+        let cloud: Vec<drive::Item> = (0..10).map(|i| item(&format!("c{i}"), &format!("f{i}.txt"), "F", 2_000, "5d41402abc4b2a76b9719d911017c592", 5)).collect();
+        for i in 0..10 {
+            put(&loc, &format!("f{i}.txt"), "hello", 1_000_000);
+        }
+        let (local, _) = scan::scan(&loc).unwrap();
+        let rows: Vec<(String, &drive::Item, &scan::Local)> = (0..10).map(|i| (format!("f{i}.txt"), &cloud[i], &local[&format!("f{i}.txt")])).collect();
+        state::record_in(&mut conn, 1, Some(link.id), &rows).unwrap();
+        // в облаке файлов больше нет, на диске лежат без изменений: план «убрать с диска» ×10
+        let r = run_link("", &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        assert!(r.guard.as_deref().unwrap_or("").starts_with("10 deletions planned against 10 synced items"), "{r:?}");
+        assert!(!r.ok());
+    }
+
+    // ---- проход с записью, но без сети: только шаги, которым сеть не нужна ----
+
+    fn apply_opts() -> Opts {
+        // копии конфликтов и данные: во временный каталог, а не в домашний
+        std::env::set_var("CULUMBUS_DATA", std::env::temp_dir().join(format!("culumbus-sync-data-{}", std::process::id())));
+        Opts { apply: true, ..opts(Policy::KeepCloud, &[]) }
+    }
+
+    fn node_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn apply_forgets_what_vanished_on_both_sides() {
+        let (mut conn, link, loc, items) = setup("forget");
+        config::ensure_account(&conn, "t@example.com").unwrap();
+        put(&loc, "gone.txt", "hello", 1_000_000);
+        let it = item("c1", "gone.txt", "F", 2_000, "5d41402abc4b2a76b9719d911017c592", 5);
+        let (local, _) = scan::scan(&loc).unwrap();
+        state::record_in(&mut conn, 1, Some(link.id), &[("gone.txt".to_string(), &it, &local["gone.txt"])]).unwrap();
+        std::fs::remove_file(loc.join("gone.txt")).unwrap();
+        assert_eq!(node_count(&conn), 1);
+        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        assert!(r.ok() && r.applied, "{r:?}");
+        assert_eq!((r.recorded, r.deleted), (0, 1), "{r:?}");
+        assert_eq!(node_count(&conn), 0);
+    }
+
+    #[test]
+    fn apply_adopts_identical_files_into_the_base() {
+        let (mut conn, link, loc, mut items) = setup("adoptapply");
+        config::ensure_account(&conn, "t@example.com").unwrap();
+        put(&loc, "same.txt", "hello", 1_000_000);
+        items.push(item("c1", "same.txt", "F", 5_000, "5d41402abc4b2a76b9719d911017c592", 5));
+        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        assert!(r.ok(), "{r:?}");
+        assert_eq!((r.adopted, r.recorded, r.deleted), (1, 1, 0), "{r:?}");
+        let base = state::load_base_in(&conn, Some(link.id)).unwrap();
+        assert!(base.contains_key("same.txt"));
+        assert_eq!(base["same.txt"].cl_id, "c1");
+        let ev: i64 = conn.query_row("SELECT COUNT(*) FROM events WHERE kind='adopt'", [], |r| r.get(0)).unwrap();
+        assert_eq!(ev, 1);
+        // второй проход: всё совпадает, делать нечего
+        let r2 = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        assert!(r2.counts.keys().all(|k| k == "Nothing"), "{r2:?}");
+        assert_eq!((r2.recorded, r2.deleted), (0, 0));
+    }
+
+    #[test]
+    fn apply_removes_an_empty_folder_deleted_in_the_cloud() {
+        let (mut conn, link, loc, items) = setup("rmdir");
+        config::ensure_account(&conn, "t@example.com").unwrap();
+        std::fs::create_dir_all(loc.join("d")).unwrap();
+        let folder = item("d1", "d", "F", 2_000, "", 0);
+        let (local, _) = scan::scan(&loc).unwrap();
+        state::record_in(&mut conn, 1, Some(link.id), &[("d".to_string(), &folder, &local["d"])]).unwrap();
+        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        assert!(r.ok(), "{r:?}");
+        assert!(!loc.join("d").exists());
+        assert_eq!(r.deleted, 1, "{r:?}");
+        assert_eq!(node_count(&conn), 0);
+    }
+
+    #[test]
+    fn apply_keeps_a_folder_that_still_has_local_content() {
+        let (mut conn, link, loc, items) = setup("keepdir");
+        config::ensure_account(&conn, "t@example.com").unwrap();
+        std::fs::create_dir_all(loc.join("d")).unwrap();
+        let folder = item("d1", "d", "F", 2_000, "", 0);
+        let (local, _) = scan::scan(&loc).unwrap();
+        state::record_in(&mut conn, 1, Some(link.id), &[("d".to_string(), &folder, &local["d"])]).unwrap();
+        put(&loc, "d/new.txt", "x", 1_000_000); // ещё не выгружен: папку убирать нельзя
+        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &Live::default()).unwrap();
+        assert!(loc.join("d/new.txt").exists());
+        assert!(r.skipped.iter().any(|s| s.contains("folder kept on disk")), "{r:?}");
+    }
+
+    #[test]
+    fn apply_pause_leaves_the_rest_for_the_next_pass() {
+        let (mut conn, link, loc, items) = setup("pause");
+        put(&loc, "a.txt", "1", 1_000_000);
+        put(&loc, "b.txt", "2", 1_000_000);
+        let live = Live::new(true);
+        let r = run_link("", &mut conn, &link, &items, "R", &apply_opts(), &live).unwrap();
+        assert!(r.ok(), "{r:?}");
+        assert!(r.skipped.iter().any(|s| s.starts_with("paused: 2 action(s) left")), "{r:?}");
+        assert_eq!((r.recorded, r.deleted), (0, 0));
+    }
 }
