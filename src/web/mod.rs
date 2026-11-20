@@ -117,6 +117,57 @@ fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+// ---- одноразовые коды входа ----
+
+/// Срок жизни кода по умолчанию и пределы, секунды.
+const CODE_TTL: u64 = 60;
+const CODE_TTL_MAX: u64 = 900;
+const CODES_KEPT: usize = 16;
+
+/// Выданные и ещё не использованные коды входа (в памяти демона; после перезапуска пропадают).
+static CODES: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// Новый одноразовый код входа на `ttl` секунд (по умолчанию 60). Выдаётся только через сокет демона (права 0600).
+pub fn issue_login_code(ttl: Option<u64>) -> Result<String, String> {
+    let ttl = ttl.unwrap_or(CODE_TTL).clamp(10, CODE_TTL_MAX);
+    issue_code_for(Duration::from_secs(ttl))
+}
+
+fn issue_code_for(ttl: Duration) -> Result<String, String> {
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| e.to_string())?;
+    let code: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let now = std::time::Instant::now();
+    let mut v = CODES.lock().unwrap_or_else(|e| e.into_inner());
+    v.retain(|(_, until)| *until > now);
+    if v.len() >= CODES_KEPT {
+        v.remove(0);
+    }
+    v.push((code.clone(), now + ttl));
+    Ok(code)
+}
+
+/// Принимает код один раз: использованный или просроченный код не подходит.
+fn take_login_code(code: &str) -> bool {
+    let now = std::time::Instant::now();
+    let mut v = CODES.lock().unwrap_or_else(|e| e.into_inner());
+    v.retain(|(_, until)| *until > now);
+    match v.iter().position(|(c, _)| ct_eq(c, code)) {
+        Some(i) => {
+            v.remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Адрес входа в интерфейс с одноразовым кодом: код выдаёт работающий демон. `base`: `http://127.0.0.1:8484` и т. п.
+pub fn login_url(base: &str, ttl: u64) -> Result<String, String> {
+    let r = daemon::request(&json!({"cmd": "ui-code", "ttl": ttl}), Duration::from_secs(3))?;
+    let code = r["code"].as_str().ok_or_else(|| r["error"].as_str().unwrap_or("the daemon gave no login code").to_string())?;
+    Ok(format!("{}/?login={code}", base.trim_end_matches('/')))
+}
+
 // ---- проверки ----
 
 /// Имя хоста из заголовка Host без порта (`[::1]:8484` -> `::1`).
@@ -296,15 +347,17 @@ pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
             }
             _ => {}
         }
-        // вход по ссылке с токеном: ставим cookie и убираем токен из адреса
-        if let Some(t) = req.query.get("token") {
-            if ct_eq(t, &ctx.token) {
-                let cookie = format!("culumbus={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", ctx.token);
-                let mut rest: Vec<String> = req.query.iter().filter(|(k, _)| *k != "token").map(|(k, v)| format!("{k}={v}")).collect();
-                rest.sort();
-                let to = if rest.is_empty() { req.path.clone() } else { format!("{}?{}", req.path, rest.join("&")) };
-                return (Resp::redirect(&to, Some(cookie)), false);
-            }
+        // вход по одноразовому коду (`?login=`, его выдаёт демон по сокету) или по постоянному токену (`?token=`, прежний
+        // способ: старые закладки и ссылки): ставим cookie и убираем параметр из адреса
+        let by_code = req.query.get("login").map_or(false, |c| take_login_code(c));
+        let by_token = req.query.get("token").map_or(false, |t| ct_eq(t, &ctx.token));
+        if by_code || by_token {
+            let cookie = format!("culumbus={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000", ctx.token);
+            let mut rest: Vec<String> = req.query.iter().filter(|(k, _)| *k != "token" && *k != "login").map(|(k, v)| format!("{}={}", pct_encode(k), pct_encode(v))).collect();
+            rest.sort();
+            let path = pct_encode_path(&req.path);
+            let to = if rest.is_empty() { path } else { format!("{path}?{}", rest.join("&")) };
+            return (Resp::redirect(&to, Some(cookie)), false);
         }
     }
     // Google вернул пользователя на этот адрес после входа: подлинность проверяет `state`, cookie не нужна
@@ -340,7 +393,7 @@ pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
                 Resp::text(
                     401,
                     "text/html; charset=utf-8",
-                    "<!doctype html><meta charset=utf-8><title>culumbus</title><body style=\"font-family:system-ui;max-width:34rem;margin:4rem auto;padding:0 1rem\"><h1>culumbus</h1><p>Нужна ссылка с токеном доступа. Выполните на этом компьютере:</p><pre>culumbus ui</pre><p>Команда откроет интерфейс.</p></body>",
+                    "<!doctype html><meta charset=utf-8><title>culumbus</title><body style=\"font-family:system-ui;max-width:34rem;margin:4rem auto;padding:0 1rem\"><h1>culumbus</h1><p>Нужна свежая ссылка входа (она одноразовая и действует недолго). Выполните на этом компьютере:</p><pre>culumbus ui</pre><p>Команда откроет интерфейс.</p></body>",
                 ),
                 true,
             )

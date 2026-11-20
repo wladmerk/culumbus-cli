@@ -230,7 +230,7 @@ fn open_ui() {
         if port == "0" {
             return Err("web interface is off".into());
         }
-        Ok(format!("http://127.0.0.1:{port}/?token={}", web::ensure_token()?))
+        web::login_url(&format!("http://127.0.0.1:{port}"), 60)
     })();
     match url {
         Ok(u) => {

@@ -61,10 +61,12 @@ pub(crate) fn tailscale_link(conn: &rusqlite::Connection, port: &str) -> Result<
             }
             eprintln!("note: the name {name} was added to ui-hosts and the daemon restarted");
         } else {
-            eprintln!("note: the name {name} was added to ui-hosts: restart the daemon (culumbus stop, then culumbus daemon) so it takes effect");
+            // код живёт в памяти демона и пропадёт при перезапуске: выдавать его до перезапуска бессмысленно
+            return Err(format!("the name {name} was added to ui-hosts: restart the daemon (`culumbus stop`, then `culumbus daemon`) and run `culumbus ui --tailscale` again"));
         }
     }
-    Ok(format!("https://{name}/?token={}", culumbus::web::ensure_token()?))
+    // код действует 10 минут: ссылку надо успеть передать на другое устройство; сработает один раз
+    culumbus::web::login_url(&format!("https://{name}"), 600)
 }
 
 pub(crate) fn start_daemon(conn: &rusqlite::Connection) -> Result<(), String> {

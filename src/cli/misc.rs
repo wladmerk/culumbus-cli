@@ -65,13 +65,20 @@ pub(crate) fn ui_cmd(json: bool, print: bool, start: bool, tailscale: bool) -> R
         out(json, || url.clone(), || json!({"url": url}));
         return Ok(0);
     }
-    let url = format!("http://127.0.0.1:{port}/?token={}", culumbus::web::ensure_token()?);
     if start && !daemon::is_running() {
         start_daemon(&conn)?;
     }
-    if !daemon::is_running() {
-        eprintln!("note: the daemon is not running, start it first (`culumbus daemon` or `culumbus service install`)");
-    }
+    let base = format!("http://127.0.0.1:{port}");
+    let url = if daemon::is_running() {
+        // одноразовый код на 60 секунд вместо постоянного токена: адрес попадает в список процессов и в историю
+        culumbus::web::login_url(&base, 60)?
+    } else if print {
+        // для окна: адрес и порт нужны до запуска демона, код оно возьмёт повторным вызовом, когда демон поднимется
+        eprintln!("note: the daemon is not running, so this address has no login code yet");
+        format!("{base}/")
+    } else {
+        return Err("the daemon is not running: start it (`culumbus daemon` or `culumbus service install`), or use `culumbus ui --start`".into());
+    };
     out(json, || url.clone(), || json!({"url": url}));
     if !print && !json {
         let _ = std::process::Command::new("xdg-open").arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();

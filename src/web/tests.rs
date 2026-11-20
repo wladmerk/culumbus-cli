@@ -492,3 +492,42 @@ fn foreign_login_answer_does_not_cancel_a_pending_sign_in() {
     assert!(c.oauth.lock().unwrap().is_some(), "чужой ответ не должен снимать начатый вход");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn login_code_is_single_use_and_short_lived() {
+    let d = std::env::temp_dir().join(format!("culumbus-web-code-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    let code = issue_login_code(None).unwrap();
+    assert_eq!(code.len(), 32);
+    // чужой код не подходит
+    assert_eq!(handle(&c, &req("GET", "/?login=00000000000000000000000000000000", &[])).0.status, 401);
+    // верный код: cookie, перенаправление без кода, остальные параметры сохранены и закодированы
+    let (r, _) = handle(&c, &req("GET", &format!("/?x=a%20b&login={code}"), &[]));
+    assert_eq!(r.status, 302);
+    let cookie = r.headers.iter().find(|(k, _)| k == "Set-Cookie").unwrap().1.clone();
+    assert!(cookie.starts_with(&format!("culumbus={}", c.token)) && cookie.contains("HttpOnly"), "{cookie}");
+    assert!(r.headers.iter().any(|(k, v)| k == "Location" && v == "/?x=a%20b"), "{:?}", r.headers);
+    // второй раз тот же код не работает
+    assert_eq!(handle(&c, &req("GET", &format!("/?login={code}"), &[])).0.status, 401);
+    // просроченный код не работает
+    let old = issue_code_for(Duration::from_millis(1)).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(handle(&c, &req("GET", &format!("/?login={old}"), &[])).0.status, 401);
+    // коды через веб-API не выдаются
+    let ck = format!("culumbus={}", c.token);
+    let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
+    assert_eq!(handle(&c, &req("POST", "/api/ui-code", &hdr)).0.status, 404);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn redirect_cannot_inject_headers() {
+    let d = std::env::temp_dir().join(format!("culumbus-web-crlf-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    let code = issue_login_code(None).unwrap();
+    let (r, _) = handle(&c, &req("GET", &format!("/a%0d%0aSet-Cookie:%20x=1?q=%0d%0aEvil:1&login={code}"), &[]));
+    let loc = r.headers.iter().find(|(k, _)| k == "Location").unwrap().1.clone();
+    assert!(!loc.contains('\r') && !loc.contains('\n'), "{loc:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+

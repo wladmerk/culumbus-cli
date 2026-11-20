@@ -1,6 +1,6 @@
 //! Демон и связь с ним. Протокол: Unix-сокет, один запрос и один ответ, по одной строке JSON.
 //! Запросы: {"cmd":"status"} | {"cmd":"pause"} | {"cmd":"resume"} | {"cmd":"sync","path":?,"dry_run":?,"allow_deletes":?}
-//! | {"cmd":"reload"} | {"cmd":"stop"}.
+//! | {"cmd":"reload"} | {"cmd":"stop"} | {"cmd":"ui-code","ttl":?} (одноразовый код входа в веб-интерфейс).
 //! `status`, `pause` и `resume` отвечает поток соединения сам, мгновенно, даже когда идёт долгий проход.
 //! Остальное идёт в главный поток: проходы выполняются в нём строго по очереди, `sync` ждёт своей очереди
 //! и получает итог прохода.
@@ -170,6 +170,11 @@ fn serve(stream: UnixStream, tx: Sender<Msg>, shared: Shared, live: Arc<Live>) {
     let req = serde_json::from_str::<Value>(&line).map_err(|e| e.to_string());
     let answer = match req {
         Err(e) => json!({"ok": false, "error": e}),
+        // одноразовый код входа в веб-интерфейс: только здесь, по сокету (0600), в веб-API такой команды нет
+        Ok(r) if r["cmd"].as_str() == Some("ui-code") => match crate::web::issue_login_code(r["ttl"].as_u64()) {
+            Ok(code) => json!({"ok": true, "code": code}),
+            Err(e) => json!({"ok": false, "error": e}),
+        },
         Ok(r) => match r["cmd"].as_str().and_then(|c| direct(c, &shared, &live, &tx)) {
             Some(v) => v,
             None => {
@@ -527,6 +532,10 @@ mod tests {
         let s = request(&json!({"cmd": "status"}), t).unwrap();
         assert_eq!((s["running"].as_bool(), s["links"].as_u64(), s["paused"].as_bool()), (Some(true), Some(0), Some(false)));
         assert_eq!(s["progress"]["active"], false);
+        // одноразовый код входа выдаётся по сокету
+        let c = request(&json!({"cmd": "ui-code"}), t).unwrap();
+        assert_eq!(c["ok"], true);
+        assert_eq!(c["code"].as_str().map(str::len), Some(32), "{c}");
         // без связей проход не ходит в сеть и возвращает пустой итог
         let r = request(&json!({"cmd": "sync"}), t).unwrap();
         assert_eq!((r["ok"].as_bool(), r["reports"].as_array().map(|a| a.len())), (Some(true), Some(0)));

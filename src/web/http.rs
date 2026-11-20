@@ -143,11 +143,17 @@ pub(super) fn write_response(stream: &mut TcpStream, r: &Resp, is_page: bool) {
         head.push_str("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\n");
     }
     for (k, v) in &r.headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
+        // перевод строки в значении разрезал бы ответ на два: убираем всегда
+        head.push_str(&format!("{}: {}\r\n", k.replace(['\r', '\n'], ""), v.replace(['\r', '\n'], "")));
     }
     head.push_str("\r\n");
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&r.body);
+}
+
+/// Путь для `Location`: `/` остаётся, остальное кодируется (в раскодированном пути могут быть переводы строк).
+pub(super) fn pct_encode_path(s: &str) -> String {
+    s.split('/').map(pct_encode).collect::<Vec<_>>().join("/")
 }
 
 pub(super) fn pct_encode(s: &str) -> String {

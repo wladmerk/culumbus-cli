@@ -130,7 +130,8 @@ fn reachable(addr: &SocketAddr) -> bool {
     TcpStream::connect_timeout(addr, Duration::from_millis(400)).is_ok()
 }
 
-/// Адрес интерфейса с токеном: `culumbus ui --print`.
+/// Адрес интерфейса: `culumbus ui --print`. С запущенным демоном в нём одноразовый код входа (60 секунд, один раз);
+/// без демона только адрес и порт, код надо запросить заново, когда демон поднимется.
 fn ui_url(bin: &PathBuf) -> Result<String, String> {
     let out = Command::new(bin).args(["ui", "--print"]).output().map_err(|e| format!("не удалось запустить culumbus ({}): {e}", bin.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -151,7 +152,7 @@ fn systemctl(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
 /// Находит или поднимает демон, возвращает адрес для окна.
 fn connect(started: &Started) -> Result<(String, SocketAddr), String> {
     let bin = culumbus_bin();
-    let url = ui_url(&bin)?;
+    let mut url = ui_url(&bin)?;
     let host = url.trim_start_matches("http://").split('/').next().unwrap_or("").to_string();
     let addr = host.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or("неверный адрес интерфейса")?;
     if !reachable(&addr) {
@@ -170,6 +171,8 @@ fn connect(started: &Started) -> Result<(String, SocketAddr), String> {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+    // код входа берём в самом конце: он одноразовый и живёт недолго, а ожидание демона могло занять до 20 секунд
+    url = ui_url(&bin)?;
     // значок в трее: после «Выйти из culumbus» его служба остановлена, поднимаем её снова
     if tray_on() && unit_exists("culumbus-tray.service") {
         let _ = systemctl(&["start", "culumbus-tray.service"]);
