@@ -124,11 +124,16 @@ pub fn access_token() -> Result<String, String> {
     auth::refresh(&c, t["refresh_token"].as_str().ok_or("no refresh_token in token.json")?)
 }
 
+/// Единственный (или первый по номеру) аккаунт: для команд и экранов, которые пока работают с одним облаком.
+pub fn default_account(conn: &Connection) -> Result<i64, String> {
+    conn.query_row("SELECT id FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).optional().map_err(e)?.ok_or_else(|| "not signed in: run `culumbus login`".to_string())
+}
+
 /// Строка аккаунта с id 1 (пока аккаунт один); обновляет e-mail.
 pub fn ensure_account(conn: &Connection, email: &str) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,?1,'',strftime('%s','now'))
-         ON CONFLICT(id) DO UPDATE SET email=?1",
+        "INSERT INTO accounts(id,provider,email,label,root_dir,added_at) VALUES(1,'google',?1,?1,'',strftime('%s','now'))
+         ON CONFLICT(id) DO UPDATE SET email=?1,label=?1",
         [email],
     )
     .map_err(e)?;
@@ -245,6 +250,8 @@ pub fn get_raw(conn: &Connection, key: &str) -> Result<Option<String>, String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     pub id: i64,
+    /// Аккаунт облака, которому принадлежит связь (`accounts.id`).
+    pub account_id: i64,
     pub drive_path: String,
     pub local_dir: String,
     /// Связь «отмеченные файлы папки»: синхронизирует только файлы прямо в этой папке, перечисленные в `picks`.
@@ -255,19 +262,19 @@ pub struct Link {
 pub const ROOT_FILES: &str = "/";
 
 fn link_row(r: &rusqlite::Row) -> rusqlite::Result<Link> {
-    Ok(Link { id: r.get(0)?, drive_path: r.get(1)?, local_dir: r.get(2)?, pick: r.get::<_, i64>(3)? != 0 })
+    Ok(Link { id: r.get(0)?, drive_path: r.get(1)?, local_dir: r.get(2)?, pick: r.get::<_, i64>(3)? != 0, account_id: r.get(4)? })
 }
 
 /// Связи с папками Drive. Связи «файлы корня» и «отмеченные файлы папки» сюда не входят: см. `root_files_link`, `pick_links`.
 pub fn links(conn: &Connection) -> Result<Vec<Link>, String> {
-    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick FROM links WHERE drive_path<>'/' AND pick=0 ORDER BY id").map_err(e)?;
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick,account_id FROM links WHERE drive_path<>'/' AND pick=0 ORDER BY id").map_err(e)?;
     let rows = st.query_map([], link_row).map_err(e)?;
     rows.collect::<Result<_, _>>().map_err(e)
 }
 
 /// Связи «отмеченные файлы папки»: из папки Drive берутся только отмеченные файлы, без подпапок.
 pub fn pick_links(conn: &Connection) -> Result<Vec<Link>, String> {
-    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick FROM links WHERE pick=1 ORDER BY id").map_err(e)?;
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick,account_id FROM links WHERE pick=1 ORDER BY id").map_err(e)?;
     let rows = st.query_map([], link_row).map_err(e)?;
     rows.collect::<Result<_, _>>().map_err(e)
 }
@@ -304,11 +311,11 @@ pub fn add_pick(conn: &Connection, folder: &str, local_dir: &str, name: &str) ->
                 return Err(format!("`{local_dir}` is already the local folder of the link `{u}`"));
             }
             conn.execute(
-                "INSERT INTO links(drive_path,local_dir,added_at,pick) VALUES(?1,?2,strftime('%s','now'),1)",
-                params![folder, local_dir],
+                "INSERT INTO links(account_id,drive_path,local_dir,added_at,pick) VALUES(?3,?1,?2,strftime('%s','now'),1)",
+                params![folder, local_dir, default_account(conn)?],
             )
             .map_err(e)?;
-            Link { id: conn.last_insert_rowid(), drive_path: folder, local_dir, pick: true }
+            Link { id: conn.last_insert_rowid(), account_id: default_account(conn)?, drive_path: folder, local_dir, pick: true }
         }
     };
     conn.execute("INSERT OR IGNORE INTO picks(link_id,path) VALUES(?1,?2)", params![link.id, name]).map_err(e)?;
@@ -475,8 +482,8 @@ pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<
         }
     }
     conn.execute(
-        "INSERT INTO links(drive_path,local_dir,added_at) VALUES(?1,?2,strftime('%s','now'))",
-        params![drive_path, local_dir],
+        "INSERT INTO links(account_id,drive_path,local_dir,added_at) VALUES(?3,?1,?2,strftime('%s','now'))",
+        params![drive_path, local_dir, default_account(conn)?],
     )
     .map_err(e)?;
     let id = conn.last_insert_rowid();
@@ -486,13 +493,13 @@ pub fn add_link(conn: &Connection, drive_path: &str, local_dir: &str) -> Result<
     } else {
         0
     };
-    Ok((Link { id, drive_path, local_dir, pick: false }, adopted))
+    Ok((Link { id, account_id: default_account(conn)?, drive_path, local_dir, pick: false }, adopted))
 }
 
 /// Связь «файлы корня Drive»: синхронизирует только файлы (не папки), лежащие прямо в корне Drive, с файлами
 /// прямо в корневой папке программы (настройка `root`, без подпапок).
 pub fn root_files_link(conn: &Connection) -> Result<Option<Link>, String> {
-    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick FROM links WHERE drive_path='/'").map_err(e)?;
+    let mut st = conn.prepare("SELECT id,drive_path,local_dir,pick,account_id FROM links WHERE drive_path='/'").map_err(e)?;
     let mut rows = st.query_map([], link_row).map_err(e)?;
     rows.next().transpose().map_err(e)
 }
@@ -511,8 +518,8 @@ pub fn set_root_files(conn: &Connection, enable: bool) -> Result<(), String> {
                 return Err(format!("`{root}` is already the local folder of a link"));
             }
             conn.execute(
-                "INSERT INTO links(drive_path,local_dir,added_at) VALUES('/',?1,strftime('%s','now'))",
-                params![root],
+                "INSERT INTO links(account_id,drive_path,local_dir,added_at) VALUES(?2,'/',?1,strftime('%s','now'))",
+                params![root, default_account(conn)?],
             )
             .map_err(e)?;
             Ok(())
@@ -717,6 +724,7 @@ mod tests {
     fn root_files_link_is_separate_from_folder_links() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(crate::db::SCHEMA).unwrap();
+        ensure_account(&c, "a").unwrap();
         assert!(root_files_link(&c).unwrap().is_none());
         assert!(set_root_files(&c, true).is_err(), "без корневой папки нельзя");
         put_raw(&c, "root", "/tmp/culumbus-rf-root").unwrap();

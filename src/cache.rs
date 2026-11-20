@@ -5,8 +5,8 @@ use crate::drive::{Change, Item};
 use crate::provider::Provider;
 use rusqlite::{params, Connection};
 
-const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS drive_cache(id TEXT PRIMARY KEY, name TEXT NOT NULL,
-  mime TEXT NOT NULL, parent TEXT, modified_ms INTEGER NOT NULL, version INTEGER, md5 TEXT, size INTEGER);";
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS drive_cache(account_id INTEGER NOT NULL DEFAULT 1, id TEXT NOT NULL, name TEXT NOT NULL,
+  mime TEXT NOT NULL, parent TEXT, modified_ms INTEGER NOT NULL, version INTEGER, md5 TEXT, size INTEGER, PRIMARY KEY(account_id, id));";
 
 fn e(x: rusqlite::Error) -> String {
     x.to_string()
@@ -16,11 +16,11 @@ pub fn ensure(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(SCHEMA).map_err(e)
 }
 
-fn put(conn: &Connection, i: &Item) -> Result<(), String> {
+fn put(conn: &Connection, acc: i64, i: &Item) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO drive_cache(id,name,mime,parent,modified_ms,version,md5,size) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-         ON CONFLICT(id) DO UPDATE SET name=?2,mime=?3,parent=?4,modified_ms=?5,version=?6,md5=?7,size=?8",
-        params![i.id, i.name, i.mime, i.parent, i.modified_ms, i.version, i.hash, i.size],
+        "INSERT INTO drive_cache(account_id,id,name,mime,parent,modified_ms,version,md5,size) VALUES(?9,?1,?2,?3,?4,?5,?6,?7,?8)
+         ON CONFLICT(account_id,id) DO UPDATE SET name=?2,mime=?3,parent=?4,modified_ms=?5,version=?6,md5=?7,size=?8",
+        params![i.id, i.name, i.mime, i.parent, i.modified_ms, i.version, i.hash, i.size, acc],
     )
     .map_err(e)?;
     Ok(())
@@ -29,27 +29,27 @@ fn put(conn: &Connection, i: &Item) -> Result<(), String> {
 /// Внести в кеш элемент, который мы сами только что создали, обновили или переименовали в Drive.
 /// Лента изменений Drive доставляет такие правки с задержкой в секунды; без этого следующий проход увидел бы
 /// загруженный файл «пропавшим из облака» (и убрал бы его локальную копию), а переименованный на старом месте.
-pub fn upsert(conn: &Connection, i: &Item) -> Result<(), String> {
+pub fn upsert(conn: &Connection, acc: i64, i: &Item) -> Result<(), String> {
     ensure(conn)?;
-    put(conn, i)
+    put(conn, acc, i)
 }
 
 /// Убрать из кеша элементы, которые мы сами только что убрали в корзину Drive (по той же причине).
-pub fn forget(conn: &Connection, ids: &[String]) -> Result<(), String> {
+pub fn forget(conn: &Connection, acc: i64, ids: &[String]) -> Result<(), String> {
     ensure(conn)?;
     for id in ids {
-        conn.execute("DELETE FROM drive_cache WHERE id=?1", [id]).map_err(e)?;
+        conn.execute("DELETE FROM drive_cache WHERE account_id=?1 AND id=?2", params![acc, id]).map_err(e)?;
     }
     Ok(())
 }
 
 /// Удалённое, не найденное и в корзине убирается из кеша; остальное записывается поверх.
-pub fn apply_changes(conn: &Connection, ch: &[Change]) -> Result<(), String> {
+pub fn apply_changes(conn: &Connection, acc: i64, ch: &[Change]) -> Result<(), String> {
     for c in ch {
         match &c.item {
-            Some(i) if !c.removed && !i.trashed => put(conn, i)?,
+            Some(i) if !c.removed && !i.trashed => put(conn, acc, i)?,
             _ => {
-                conn.execute("DELETE FROM drive_cache WHERE id=?1", [&c.id]).map_err(e)?;
+                conn.execute("DELETE FROM drive_cache WHERE account_id=?1 AND id=?2", params![acc, &c.id]).map_err(e)?;
             }
         }
     }
@@ -68,12 +68,12 @@ fn token_set(conn: &Connection, acc: i64, t: &str) -> Result<(), String> {
     }
 }
 
-pub fn load(conn: &Connection) -> Result<Vec<Item>, String> {
+pub fn load(conn: &Connection, acc: i64) -> Result<Vec<Item>, String> {
     let mut st = conn
-        .prepare("SELECT id,name,mime,parent,modified_ms,version,md5,size FROM drive_cache")
+        .prepare("SELECT id,name,mime,parent,modified_ms,version,md5,size FROM drive_cache WHERE account_id=?1")
         .map_err(e)?;
     let rows = st
-        .query_map([], |r| {
+        .query_map([acc], |r| {
             Ok(Item {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -105,9 +105,9 @@ fn full(conn: &mut Connection, p: &dyn Provider, acc: i64) -> Result<(), String>
         }
     }
     let tx = conn.transaction().map_err(e)?;
-    tx.execute("DELETE FROM drive_cache", []).map_err(e)?;
+    tx.execute("DELETE FROM drive_cache WHERE account_id=?1", [acc]).map_err(e)?;
     for i in &all {
-        put(&tx, i)?;
+        put(&tx, acc, i)?;
     }
     token_set(&tx, acc, &start)?;
     tx.commit().map_err(e)
@@ -116,7 +116,7 @@ fn full(conn: &mut Connection, p: &dyn Provider, acc: i64) -> Result<(), String>
 /// Актуальный листинг Диска и как он получен ("full" или "changes").
 pub fn refresh(conn: &mut Connection, p: &dyn Provider, acc: i64, force_full: bool) -> Result<(Vec<Item>, &'static str), String> {
     ensure(conn)?;
-    let cached: i64 = conn.query_row("SELECT count(*) FROM drive_cache", [], |r| r.get(0)).map_err(e)?;
+    let cached: i64 = conn.query_row("SELECT count(*) FROM drive_cache WHERE account_id=?1", [acc], |r| r.get(0)).map_err(e)?;
     let tok = if force_full || cached == 0 { None } else { token_get(conn, acc)? };
     let how = match tok {
         None => {
@@ -128,7 +128,7 @@ pub fn refresh(conn: &mut Connection, p: &dyn Provider, acc: i64, force_full: bo
                 let ch = p.changes_page(&t)?;
                 let next = ch.next.clone().or(ch.new_start.clone()).ok_or("changes page without token")?;
                 let tx = conn.transaction().map_err(e)?;
-                apply_changes(&tx, &ch.changes)?;
+                apply_changes(&tx, acc, &ch.changes)?;
                 token_set(&tx, acc, &next)?;
                 tx.commit().map_err(e)?;
                 if ch.next.is_none() {
@@ -139,7 +139,7 @@ pub fn refresh(conn: &mut Connection, p: &dyn Provider, acc: i64, force_full: bo
             "changes"
         }
     };
-    Ok((load(conn)?, how))
+    Ok((load(conn, acc)?, how))
 }
 
 #[cfg(test)]
@@ -176,15 +176,23 @@ mod tests {
         assert_eq!(token_get(&c, 1), Ok(Some("5".to_string())));
         assert!(token_set(&c, 2, "x").is_err());
 
-        apply_changes(&c, &[up(it("a", "A", false)), up(it("b", "B", false))]).unwrap();
-        assert_eq!(load(&c).unwrap().len(), 2);
-        apply_changes(&c, &[up(it("a", "A2", false))]).unwrap(); // правка поверх
-        let v = load(&c).unwrap();
+        apply_changes(&c, 1, &[up(it("a", "A", false)), up(it("b", "B", false))]).unwrap();
+        assert_eq!(load(&c, 1).unwrap().len(), 2);
+        apply_changes(&c, 1, &[up(it("a", "A2", false))]).unwrap(); // правка поверх
+        let v = load(&c, 1).unwrap();
         assert_eq!((v.len(), v.iter().find(|i| i.id == "a").unwrap().name.as_str()), (2, "A2"));
         // удалён -> нет; в корзине -> нет; удалить то, чего нет, не ошибка
-        apply_changes(&c, &[Change { id: "b".into(), removed: true, item: None }]).unwrap();
-        assert_eq!(load(&c).unwrap().len(), 1);
-        apply_changes(&c, &[up(it("a", "A2", true)), Change { id: "zzz".into(), removed: true, item: None }]).unwrap();
-        assert!(load(&c).unwrap().is_empty());
+        apply_changes(&c, 1, &[Change { id: "b".into(), removed: true, item: None }]).unwrap();
+        assert_eq!(load(&c, 1).unwrap().len(), 1);
+        apply_changes(&c, 1, &[up(it("a", "A2", true)), Change { id: "zzz".into(), removed: true, item: None }]).unwrap();
+        assert!(load(&c, 1).unwrap().is_empty());
+        // второй аккаунт: свой кеш, полная перезапись одного не трогает другой
+        c.execute("INSERT INTO accounts(id,provider,email,root_dir,added_at) VALUES(2,'dropbox','d','/r',0)", []).unwrap();
+        apply_changes(&c, 1, &[up(it("a", "mine", false))]).unwrap();
+        apply_changes(&c, 2, &[up(it("a", "theirs", false)), up(it("z", "Z", false))]).unwrap();
+        assert_eq!((load(&c, 1).unwrap().len(), load(&c, 2).unwrap().len()), (1, 2));
+        assert_eq!(load(&c, 1).unwrap()[0].name, "mine", "одинаковый id у разных аккаунтов не смешивается");
+        forget(&c, 2, &["a".to_string()]).unwrap();
+        assert_eq!((load(&c, 1).unwrap().len(), load(&c, 2).unwrap().len()), (1, 1));
     }
 }

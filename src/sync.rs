@@ -255,6 +255,7 @@ fn rev_for(p: &dyn Provider, it: &drive::Item) -> Result<Option<i64>, String> {
 #[allow(clippy::too_many_arguments)]
 fn do_move(
     p: &dyn Provider,
+    acc: i64,
     conn: &Connection,
     m: &state::Move,
     base: &mut HashMap<String, state::Base>,
@@ -300,7 +301,7 @@ fn do_move(
                 let changed = !old_parent.is_empty() && new_parent != old_parent;
                 let (add, rem) = if changed { (Some(new_parent.as_str()), Some(old_parent.as_str())) } else { (None, None) };
                 let mut new = p.rename_move(&item.id, &cname, add, rem)?;
-                cache::upsert(conn, &new)?;
+                cache::upsert(conn, acc, &new)?;
                 if synced {
                     new.head_rev_ms =
                         p.head_revision_ms(&new.id)?.filter(|r| *r <= base_mod + db::TIME_TOLERANCE_MS);
@@ -555,7 +556,7 @@ fn replay_moves(cx: &Pass, conn: &Connection, s: &mut Sides, rep: &mut Report, e
     for m in &moves {
         rep.lines.push(format!("Move({:?}) {} -> {}", m.side, m.from, m.to));
         // ошибка прерывает проход: откат к «удалить + создать» после сбоя сети мог бы выбросить документ в корзину
-        if do_move(p, conn, m, &mut s.base, &mut s.cloud, &mut s.local, &s.sub_id, local_dir, mode, o.apply)? {
+        if do_move(p, cx.link.account_id, conn, m, &mut s.base, &mut s.cloud, &mut s.local, &s.sub_id, local_dir, mode, o.apply)? {
             rep.moves += 1;
             if o.apply {
                 let how = match m.side {
@@ -923,11 +924,11 @@ fn commit(cx: &Pass, conn: &mut Connection, sd: &Sides, jobs: &[Job], adopt: &[S
         .iter()
         .filter_map(|p| Some((p.clone(), cloud.get(p)?, sig.get(p).or_else(|| local2.get(p))?)))
         .collect();
-    state::record_in(conn, 1, Some(link.id), &rows)?;
+    state::record_in(conn, link.account_id, Some(link.id), &rows)?;
     // кеш листинга Drive отстаёт от наших изменений: вносим их сами (загрузки) и убираем убранное (с содержимым папок)
     for p in &touched {
         if let Some(it) = cloud.get(p) {
-            cache::upsert(conn, it)?;
+            cache::upsert(conn, link.account_id, it)?;
         }
     }
     let mut dead: Vec<String> = vec![];
@@ -935,7 +936,7 @@ fn commit(cx: &Pass, conn: &mut Connection, sd: &Sides, jobs: &[Job], adopt: &[S
         let pre = format!("{p}/");
         dead.extend(cloud.iter().filter(|(k, _)| *k == p || k.starts_with(&pre)).map(|(_, it)| it.id.clone()));
     }
-    cache::forget(conn, &dead)?;
+    cache::forget(conn, link.account_id, &dead)?;
     rep.recorded = touched.len();
     rep.deleted = gone.len();
     rep.skipped = skipped;
@@ -1132,6 +1133,7 @@ mod tests {
         let conn = state::open_db(&d.join("state.db").to_string_lossy()).unwrap();
         let loc = d.join("loc");
         std::fs::create_dir_all(&loc).unwrap();
+        config::ensure_account(&conn, "t@example.com").unwrap();
         let (link, _) = config::add_link(&conn, "sub", &loc.to_string_lossy()).unwrap();
         (conn, link, loc, vec![item("F", "sub", "R", 1, "", 0)])
     }

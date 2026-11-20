@@ -3,18 +3,21 @@ use rusqlite::Connection;
 
 pub const SCHEMA: &str = "
 PRAGMA foreign_keys=ON;
-CREATE TABLE accounts(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, root_dir TEXT NOT NULL,
+CREATE TABLE accounts(id INTEGER PRIMARY KEY, provider TEXT NOT NULL DEFAULT 'google', email TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '', root_dir TEXT NOT NULL,
   doc_mode TEXT NOT NULL DEFAULT 'office' CHECK(doc_mode IN ('office','opendocument','none')),
-  page_token TEXT, state TEXT NOT NULL DEFAULT 'ok', added_at INTEGER NOT NULL);
-CREATE TABLE links(id INTEGER PRIMARY KEY, drive_path TEXT NOT NULL UNIQUE, local_dir TEXT NOT NULL UNIQUE,
-  added_at INTEGER NOT NULL, pick INTEGER NOT NULL DEFAULT 0);
+  page_token TEXT, state TEXT NOT NULL DEFAULT 'ok', added_at INTEGER NOT NULL, UNIQUE(provider, email));
+CREATE TABLE links(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL DEFAULT 1 REFERENCES accounts(id) ON DELETE CASCADE,
+  drive_path TEXT NOT NULL, local_dir TEXT NOT NULL UNIQUE, added_at INTEGER NOT NULL, pick INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(account_id, drive_path));
 CREATE TABLE picks(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
   path TEXT NOT NULL, PRIMARY KEY(link_id, path));
 CREATE TABLE exclusions(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE,
   path TEXT NOT NULL, PRIMARY KEY(link_id, path));
 CREATE TABLE ignore_rules(pattern TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
 CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, link TEXT NOT NULL,
-  kind TEXT NOT NULL, path TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'ok');
+  kind TEXT NOT NULL, path TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'ok',
+  account_id INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX events_ts ON events(ts);
 CREATE TABLE pending_conflicts(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE, path TEXT NOT NULL,
   kind TEXT NOT NULL, detected_at INTEGER NOT NULL, local_size INTEGER, local_mtime_ns INTEGER, cloud_size INTEGER,

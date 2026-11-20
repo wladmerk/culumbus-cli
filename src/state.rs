@@ -39,13 +39,18 @@ pub fn cl_of(i: &Item) -> Cl {
 /// Версия схемы: 1 = первая; 2 = fs_items.ino и cl_items.rev_ms (переименования и ревизии документов);
 /// 3 = таблица links и nodes.link_id (несколько связей); 4 = таблица exclusions (исключённые подпапки);
 /// 5 = таблица ignore_rules (игнор-правила); 6 = таблица events (журнал событий);
-/// 7 = таблица pending_conflicts (конфликты, ожидающие решения).
-const SCHEMA_VERSION: i64 = 8;
+/// 7 = таблица pending_conflicts (конфликты, ожидающие решения);
+/// 8 = связи «отмеченные файлы» (`links.pick`, `picks`);
+/// 9 = несколько аккаунтов и облаков: `accounts.provider/label`, `links.account_id`, `events.account_id`, `drive_cache.account_id`.
+const SCHEMA_VERSION: i64 = 9;
 
 pub fn open_db(path: &str) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(e)?;
     let _: String = c.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(e)?;
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(e)?;
+    if v > 0 && v < SCHEMA_VERSION {
+        backup_before_migration(&c, path)?;
+    }
     if v == 0 {
         c.execute_batch(db::SCHEMA).map_err(e)?;
     } else {
@@ -97,11 +102,83 @@ pub fn open_db(path: &str) -> Result<Connection, String> {
             )
             .map_err(e)?;
         }
+        if v < 9 {
+            migrate_v9(&c)?;
+        }
     }
     if v < SCHEMA_VERSION {
         c.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};")).map_err(e)?;
     }
     Ok(c)
+}
+
+/// Копия базы перед миграцией схемы: `state.db.bak-before-schemaN` рядом с базой (последовательная, `VACUUM INTO`, поэтому
+/// цела и при включённом WAL). Уже есть копия с этим именем: ничего не делаем (самая первая копия самая ценная).
+fn backup_before_migration(c: &Connection, path: &str) -> Result<(), String> {
+    let bak = format!("{path}.bak-before-schema{SCHEMA_VERSION}");
+    if std::path::Path::new(&bak).exists() {
+        return Ok(());
+    }
+    c.execute("VACUUM INTO ?1", [&bak]).map_err(|x| format!("cannot back up the database before the migration to {bak}: {x}"))?;
+    Ok(())
+}
+
+/// v9: несколько аккаунтов. Таблицы `accounts` и `links` пересоздаются (в SQLite нельзя убрать `UNIQUE` на `email` и `drive_path`),
+/// существующие строки получают провайдера `google` и аккаунт связи (единственный прежний). Всё в одной транзакции.
+/// Значения по умолчанию оставлены, чтобы более старая версия программы, открыв такую базу, не ломалась на вставках.
+fn migrate_v9(c: &Connection) -> Result<(), String> {
+    let has_cache: bool = c
+        .query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='drive_cache'", [], |r| r.get::<_, i64>(0))
+        .map_err(e)?
+        > 0;
+    let acc: i64 = c.query_row("SELECT coalesce(min(id),1) FROM accounts", [], |r| r.get(0)).map_err(e)?;
+    c.execute_batch("PRAGMA foreign_keys=OFF;").map_err(e)?;
+    let sql = format!(
+        "BEGIN;
+         CREATE TABLE accounts_new(id INTEGER PRIMARY KEY, provider TEXT NOT NULL DEFAULT 'google', email TEXT NOT NULL,
+           label TEXT NOT NULL DEFAULT '', root_dir TEXT NOT NULL,
+           doc_mode TEXT NOT NULL DEFAULT 'office' CHECK(doc_mode IN ('office','opendocument','none')),
+           page_token TEXT, state TEXT NOT NULL DEFAULT 'ok', added_at INTEGER NOT NULL, UNIQUE(provider, email));
+         INSERT INTO accounts_new(id,provider,email,label,root_dir,doc_mode,page_token,state,added_at)
+           SELECT id,'google',email,email,root_dir,doc_mode,page_token,state,added_at FROM accounts;
+         DROP TABLE accounts;
+         ALTER TABLE accounts_new RENAME TO accounts;
+         CREATE TABLE links_new(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL DEFAULT 1 REFERENCES accounts(id) ON DELETE CASCADE,
+           drive_path TEXT NOT NULL, local_dir TEXT NOT NULL UNIQUE, added_at INTEGER NOT NULL, pick INTEGER NOT NULL DEFAULT 0,
+           UNIQUE(account_id, drive_path));
+         INSERT INTO links_new(id,account_id,drive_path,local_dir,added_at,pick)
+           SELECT id,{acc},drive_path,local_dir,added_at,pick FROM links;
+         DROP TABLE links;
+         ALTER TABLE links_new RENAME TO links;
+         ALTER TABLE events ADD COLUMN account_id INTEGER NOT NULL DEFAULT 1;
+         INSERT OR IGNORE INTO settings(key,value) SELECT 'drive_root.{acc}', value FROM settings WHERE key='drive_root';
+         {cache}
+         COMMIT;",
+        cache = if has_cache {
+            format!(
+                "CREATE TABLE drive_cache_new(account_id INTEGER NOT NULL DEFAULT 1, id TEXT NOT NULL, name TEXT NOT NULL,
+                   mime TEXT NOT NULL, parent TEXT, modified_ms INTEGER NOT NULL, version INTEGER, md5 TEXT, size INTEGER,
+                   PRIMARY KEY(account_id, id));
+                 INSERT INTO drive_cache_new(account_id,id,name,mime,parent,modified_ms,version,md5,size)
+                   SELECT {acc},id,name,mime,parent,modified_ms,version,md5,size FROM drive_cache;
+                 DROP TABLE drive_cache;
+                 ALTER TABLE drive_cache_new RENAME TO drive_cache;"
+            )
+        } else {
+            String::new()
+        }
+    );
+    let r = c.execute_batch(&sql);
+    if r.is_err() {
+        let _ = c.execute_batch("ROLLBACK;");
+    }
+    c.execute_batch("PRAGMA foreign_keys=ON;").map_err(e)?;
+    r.map_err(|x| format!("database migration to schema 9 failed (the database is unchanged, a copy is next to it): {x}"))?;
+    let bad: i64 = c.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).map_err(e)?;
+    if bad > 0 {
+        return Err(format!("database migration to schema 9 left {bad} broken references"));
+    }
+    Ok(())
 }
 
 /// Записывает «синхронизировано» для строк (путь, облако, диск). Родители раньше детей.
@@ -616,5 +693,83 @@ mod tests {
             acts(&base, &cl, &lo3),
             [("dir/a.txt".to_string(), Action::TrashCloud), ("new.txt".to_string(), Action::Upload)]
         );
+    }
+
+    /// Схема версии 8 (до нескольких аккаунтов): то, что лежит у пользователей.
+    const V8: &str = "
+        CREATE TABLE accounts(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, root_dir TEXT NOT NULL,
+          doc_mode TEXT NOT NULL DEFAULT 'office' CHECK(doc_mode IN ('office','opendocument','none')),
+          page_token TEXT, state TEXT NOT NULL DEFAULT 'ok', added_at INTEGER NOT NULL);
+        CREATE TABLE links(id INTEGER PRIMARY KEY, drive_path TEXT NOT NULL UNIQUE, local_dir TEXT NOT NULL UNIQUE,
+          added_at INTEGER NOT NULL, pick INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE picks(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE, path TEXT NOT NULL, PRIMARY KEY(link_id, path));
+        CREATE TABLE exclusions(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE, path TEXT NOT NULL, PRIMARY KEY(link_id, path));
+        CREATE TABLE ignore_rules(pattern TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
+        CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, link TEXT NOT NULL,
+          kind TEXT NOT NULL, path TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'ok');
+        CREATE TABLE pending_conflicts(link_id INTEGER NOT NULL REFERENCES links(id) ON DELETE CASCADE, path TEXT NOT NULL,
+          kind TEXT NOT NULL, detected_at INTEGER NOT NULL, local_size INTEGER, local_mtime_ns INTEGER, cloud_size INTEGER,
+          cloud_modified_ms INTEGER, choice TEXT, PRIMARY KEY(link_id, path));
+        CREATE TABLE nodes(id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL REFERENCES accounts ON DELETE CASCADE,
+          parent_id INTEGER REFERENCES nodes(id) ON DELETE RESTRICT, sync INTEGER NOT NULL DEFAULT 0,
+          link_id INTEGER REFERENCES links(id) ON DELETE CASCADE);
+        CREATE TABLE fs_items(node_id INTEGER PRIMARY KEY REFERENCES nodes ON DELETE CASCADE, name TEXT NOT NULL,
+          kind TEXT NOT NULL, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, md5 TEXT, ino INTEGER);
+        CREATE TABLE cl_items(node_id INTEGER PRIMARY KEY REFERENCES nodes ON DELETE CASCADE, cl_id TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, modified_ms INTEGER NOT NULL, version INTEGER, md5 TEXT,
+          size INTEGER, rev_ms INTEGER);
+        CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE drive_cache(id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL, parent TEXT,
+          modified_ms INTEGER NOT NULL, version INTEGER, md5 TEXT, size INTEGER);
+        PRAGMA user_version=8;";
+
+    #[test]
+    fn migration_to_schema_9_keeps_data_and_leaves_a_backup() {
+        let d = std::env::temp_dir().join(format!("culumbus-mig9-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("state.db").to_string_lossy().to_string();
+        {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+            c.execute_batch(V8).unwrap();
+            c.execute_batch(
+                "INSERT INTO accounts(id,email,root_dir,page_token,added_at) VALUES(1,'me@x.com','','tok7',5);
+                 INSERT INTO links(id,drive_path,local_dir,added_at,pick) VALUES(1,'Docs','/d',1,0),(2,'/','/r',1,0),(3,'Arch',  '/a',1,1);
+                 INSERT INTO picks(link_id,path) VALUES(3,'f.pdf');
+                 INSERT INTO exclusions(link_id,path) VALUES(1,'Docs/old');
+                 INSERT INTO events(ts,link,kind,path) VALUES(1,'Docs','upload','a.txt');
+                 INSERT INTO nodes(account_id,link_id) VALUES(1,1);
+                 INSERT INTO settings(key,value) VALUES('drive_root','ROOT1'),('conflict','ask');
+                 INSERT INTO drive_cache(id,name,mime,modified_ms) VALUES('a','A','text/plain',1),('b','B','text/plain',2);",
+            )
+            .unwrap();
+        }
+        let c = open_db(&p).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        // копия до миграции: прежняя схема и данные
+        let bak = Connection::open(format!("{p}.bak-before-schema{SCHEMA_VERSION}")).unwrap();
+        assert_eq!(bak.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
+        assert_eq!(bak.query_row("SELECT count(*) FROM links", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+        // данные на месте, связи принадлежат единственному аккаунту, провайдер google
+        let a: (String, String, String, Option<String>) = c.query_row("SELECT provider,email,label,page_token FROM accounts WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!(a, ("google".into(), "me@x.com".into(), "me@x.com".into(), Some("tok7".into())));
+        let ls: Vec<(i64, i64, String, i64)> = c.prepare("SELECT id,account_id,drive_path,pick FROM links ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(|x| x.unwrap()).collect();
+        assert_eq!(ls, vec![(1, 1, "Docs".into(), 0), (2, 1, "/".into(), 0), (3, 1, "Arch".into(), 1)]);
+        let cnt = |q: &str| c.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((cnt("SELECT count(*) FROM picks"), cnt("SELECT count(*) FROM exclusions"), cnt("SELECT count(*) FROM events WHERE account_id=1"), cnt("SELECT count(*) FROM nodes")), (1, 1, 1, 1));
+        assert_eq!(cnt("SELECT count(*) FROM drive_cache WHERE account_id=1"), 2);
+        assert_eq!(c.query_row("SELECT value FROM settings WHERE key='drive_root.1'", [], |r| r.get::<_, String>(0)).unwrap(), "ROOT1");
+        assert_eq!(cnt("SELECT count(*) FROM pragma_foreign_key_check"), 0);
+        // теперь один путь Drive может быть у двух аккаунтов, а одна почта у двух облаков
+        c.execute("INSERT INTO accounts(id,provider,email,label,root_dir,added_at) VALUES(2,'dropbox','me@x.com','me@x.com','',0)", []).unwrap();
+        c.execute("INSERT INTO links(account_id,drive_path,local_dir,added_at) VALUES(2,'Docs','/d2',1)", []).unwrap();
+        assert!(c.execute("INSERT INTO links(account_id,drive_path,local_dir,added_at) VALUES(2,'Docs','/d3',1)", []).is_err(), "в пределах аккаунта путь уникален");
+        // повторное открытие ничего не меняет и копию не перезаписывает
+        drop(c);
+        let c2 = open_db(&p).unwrap();
+        assert_eq!(c2.query_row("SELECT count(*) FROM links", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

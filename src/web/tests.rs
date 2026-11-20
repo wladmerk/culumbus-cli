@@ -127,6 +127,7 @@ fn fixture(c: &Ctx) {
         .unwrap();
     }
     config::put_raw(&conn, "drive_root", "R").unwrap();
+    config::ensure_account(&conn, "t@example.com").unwrap();
     config::add_link(&conn, "A", "/tmp/culumbus-fixture/A").unwrap();
 }
 
@@ -281,6 +282,7 @@ fn journal_clear_live_and_fs_api() {
     assert_eq!(call(&c, "POST", "/api/conflicts/clear", "").1["removed"], 0, "копий нет");
 
     // конфликты, ждущие решения
+    config::ensure_account(&conn, "t@example.com").unwrap();
     config::add_link(&conn, "A", "/tmp/culumbus-web6-link/A").unwrap();
     let lid = config::links(&conn).unwrap()[0].id;
     crate::pending::upsert(&conn, lid, "dir/f.txt", "LocalEditCloudEdit", 100, None, None).unwrap();

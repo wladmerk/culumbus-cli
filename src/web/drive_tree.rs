@@ -38,7 +38,7 @@ pub(super) fn load_tree(ctx: &Ctx, conn: &rusqlite::Connection) -> Result<Arc<Tr
             let _ = queue_sync(ctx, None, false); // список Drive ещё не загружен: запустить загрузку
             (503, "the Drive list is loading, this can take a minute on the first run".to_string())
         })?;
-    let items = cache::load(conn).map_err(|e| (500, e))?;
+    let items = cache::load(conn, config::default_account(conn).map_err(|e| (503, e))?).map_err(|e| (500, e))?;
     let tr = tree::build(&items, &root, &mode);
     let mut nodes: Vec<TNode> = tr
         .list

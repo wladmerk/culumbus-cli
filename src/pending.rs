@@ -103,6 +103,7 @@ mod tests {
     fn pending_lifecycle() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(crate::db::SCHEMA).unwrap();
+        c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,'a','/r',0)", []).unwrap();
         c.execute("INSERT INTO links(id,drive_path,local_dir,added_at) VALUES(1,'A','/a',0),(2,'/','/r',0)", []).unwrap();
         let l = Local { mtime_ns: 5_000_000_000, size: 10, dir: false, ino: 1 };
         assert!(upsert(&c, 1, "x/f.txt", "LocalEditCloudEdit", 100, Some(&l), None).unwrap(), "новый");
