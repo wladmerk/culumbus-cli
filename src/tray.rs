@@ -207,6 +207,7 @@ pub fn render(look: Look, pal: Palette, size: u32) -> ksni::Icon {
 // ---- сам значок ----
 
 struct GdTray {
+    lang: &'static str,
     look: Look,
     text: String,
     pal: Palette,
@@ -280,21 +281,22 @@ impl ksni::Tray for GdTray {
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
+        let tr = |s: &str| crate::i18n::tr(self.lang, s);
         let paused = self.look == Look::Paused;
         let offline = self.look == Look::Offline;
         vec![
             StandardItem { label: self.text.clone(), enabled: false, ..Default::default() }.into(),
             MenuItem::Separator,
-            StandardItem { label: "Открыть culumbus".into(), activate: Box::new(|_: &mut Self| open_ui()), ..Default::default() }.into(),
+            StandardItem { label: tr("Открыть culumbus"), activate: Box::new(|_: &mut Self| open_ui()), ..Default::default() }.into(),
             StandardItem {
-                label: "Синхронизировать сейчас".into(),
+                label: tr("Синхронизировать сейчас"),
                 enabled: !paused && !offline,
                 activate: Box::new(|_: &mut Self| ask("sync")),
                 ..Default::default()
             }
             .into(),
             StandardItem {
-                label: if paused { "Продолжить" } else { "Пауза" }.into(),
+                label: tr(if paused { "Продолжить" } else { "Пауза" }),
                 enabled: !offline,
                 activate: Box::new(move |_: &mut Self| ask(if paused { "resume" } else { "pause" })),
                 ..Default::default()
@@ -302,7 +304,7 @@ impl ksni::Tray for GdTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Выйти из culumbus".into(),
+                label: tr("Выйти из culumbus"),
                 activate: Box::new(|_: &mut Self| {
                     // демон останавливается чисто (код 0), systemd его не перезапускает; на следующем входе всё запустится снова
                     let _ = daemon::request(&json!({"cmd": "stop"}), Duration::from_secs(30));
@@ -312,7 +314,7 @@ impl ksni::Tray for GdTray {
             }
             .into(),
             StandardItem {
-                label: "Скрыть значок".into(),
+                label: tr("Скрыть значок"),
                 activate: Box::new(|_: &mut Self| {
                     if let Ok(conn) = state::open_db(&config::db_path().unwrap_or_default().to_string_lossy()) {
                         let _ = config::set(&conn, "tray", "off");
@@ -352,11 +354,12 @@ pub fn run() -> Result<(), String> {
     let conn = state::open_db(&config::db_path()?.to_string_lossy())?;
     let mut dark = desktop_is_dark();
     let style_now = |conn: &rusqlite::Connection| config::get(conn, "tray-style").unwrap_or_else(|_| "auto".into());
-    let tray = GdTray { look: Look::Offline, text: "Запуск…".into(), pal: palette(&style_now(&conn), dark) };
+    let lang0 = crate::i18n::current(&conn);
+    let tray = GdTray { lang: lang0, look: Look::Offline, text: crate::i18n::tr(lang0, "Запуск…"), pal: palette(&style_now(&conn), dark) };
     let handle = tray
         .spawn()
         .map_err(|e| format!("cannot show the tray icon: {e} (a StatusNotifier host is needed: GNOME requires the AppIndicator extension)"))?;
-    let mut last = (Look::Offline, String::new(), tray_pal(&handle));
+    let mut last = (Look::Offline, String::new(), tray_pal(&handle), lang0);
     let mut tick = 0u32;
     let started = std::time::Instant::now();
     let watcher0 = watcher_owner();
@@ -369,13 +372,15 @@ pub fn run() -> Result<(), String> {
         let status = daemon::request(&json!({"cmd": "status"}), Duration::from_secs(2)).ok();
         let signed_in = config::token_path().map_or(false, |p| p.exists());
         let (look0, text0) = classify(status.as_ref(), signed_in);
-        let now = (look0, text0, pal);
+        let lang = crate::i18n::current(&conn);
+        let now = (look0, crate::i18n::tr(lang, &text0), pal, lang);
         if now != last {
-            let (look, text, pal) = now.clone();
+            let (look, text, pal, lang) = now.clone();
             if handle.update(|t| {
                 t.look = look;
                 t.text = text;
                 t.pal = pal;
+                t.lang = lang;
             })
             .is_none()
             {

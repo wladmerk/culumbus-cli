@@ -414,6 +414,8 @@ SETTINGS
   tray-style      auto (default) | light | dark | color
                                             icon colours: auto follows the desktop theme (white icon on a dark
                                             panel, black on a light one); light = for dark panels, dark = for light panels
+  lang            auto (default) | ru | en | de
+                                            language of the web interface and tray menu (auto follows the system)
   ui-port         8484 (default); 0 = off   port of the web interface (restart the daemon to apply)
   ui-listen       127.0.0.1 (default)       address of the web interface; keep it local
   ui-hosts        host names, comma separated

@@ -42,7 +42,7 @@ const INIT_JS: &str = r#"
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("только http и https".into());
+        return Err("only http and https".into());
     }
     // у AppImage своё окружение библиотек: с ним системный xdg-open и браузер не запускаются
     let mut last = String::new();
@@ -133,11 +133,11 @@ fn reachable(addr: &SocketAddr) -> bool {
 /// Адрес интерфейса: `culumbus ui --print`. С запущенным демоном в нём одноразовый код входа (60 секунд, один раз);
 /// без демона только адрес и порт, код надо запросить заново, когда демон поднимется.
 fn ui_url(bin: &PathBuf) -> Result<String, String> {
-    let out = Command::new(bin).args(["ui", "--print"]).output().map_err(|e| format!("не удалось запустить culumbus ({}): {e}", bin.display()))?;
+    let out = Command::new(bin).args(["ui", "--print"]).output().map_err(|e| format!("cannot start culumbus ({}): {e}", bin.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
     match text.lines().find(|l| l.starts_with("http://")) {
         Some(u) => Ok(u.trim().to_string()),
-        None => Err(format!("culumbus не выдал адрес интерфейса: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        None => Err(format!("culumbus did not print the interface address: {}", String::from_utf8_lossy(&out.stderr).trim())),
     }
 }
 
@@ -154,19 +154,19 @@ fn connect(started: &Started) -> Result<(String, SocketAddr), String> {
     let bin = culumbus_bin();
     let mut url = ui_url(&bin)?;
     let host = url.trim_start_matches("http://").split('/').next().unwrap_or("").to_string();
-    let addr = host.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or("неверный адрес интерфейса")?;
+    let addr = host.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or("invalid interface address")?;
     if !reachable(&addr) {
         if unit_exists("culumbus.service") {
             // служба переживёт закрытие окна: синхронизация в фоне продолжается
             let _ = systemctl(&["start", "culumbus.service"]);
         } else {
-            let child = Command::new(&bin).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("не удалось запустить демон: {e}"))?;
+            let child = Command::new(&bin).arg("daemon").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("cannot start the daemon: {e}"))?;
             *started.0.lock().unwrap() = Some(child);
         }
         let t = Instant::now();
         while !reachable(&addr) {
             if t.elapsed() > Duration::from_secs(20) {
-                return Err("демон не ответил за 20 секунд. Попробуйте запустить в терминале: culumbus daemon".into());
+                return Err("the daemon did not answer within 20 seconds. Try starting it in a terminal: culumbus daemon".into());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -218,7 +218,7 @@ fn integrate_desktop(exe: &PathBuf) {
     }
     write(&icon, include_bytes!("../icons/128x128@2x.png"));
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Culumbus\nComment=Синхронизация Google Drive\nExec=\"{}\"\nIcon={id}\nCategories=Network;FileTransfer;\nStartupWMClass=culumbus-app\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName=Culumbus\nComment=Google Drive sync\nComment[ru]=Синхронизация Google Drive\nComment[de]=Google-Drive-Synchronisierung\nExec=\"{}\"\nIcon={id}\nCategories=Network;FileTransfer;\nStartupWMClass=culumbus-app\nTerminal=false\n",
         exe.display()
     );
     write(&entry, text.as_bytes());
@@ -306,10 +306,10 @@ fn main() {
                         match url.parse() {
                             Ok(u) => {
                                 if let Err(e) = win.navigate(u) {
-                                    fail(&format!("не удалось открыть интерфейс: {e}"));
+                                    fail(&format!("cannot open the interface: {e}"));
                                 }
                             }
-                            Err(e) => fail(&format!("неверный адрес {url}: {e}")),
+                            Err(e) => fail(&format!("invalid address {url}: {e}")),
                         }
                         // демон остановлен («Выйти из culumbus» в трее, `culumbus stop`): закрываем и приложение.
                         // 8 секунд без ответа подряд, чтобы не уйти из-за быстрого перезапуска службы
@@ -329,7 +329,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("не удалось создать окно");
+        .expect("cannot create the window");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             if let Some(mut child) = handle.state::<Started>().0.lock().unwrap().take() {

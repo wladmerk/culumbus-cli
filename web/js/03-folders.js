@@ -59,18 +59,18 @@ function classify() {
 function nodeChip(n) {
   const p = F.pending.get(n.path);
   if (p) {
-    if (p.want && n.state === 'none') return h('span', { class: 'chip info', text: 'Будет добавлена' });
-    if (p.want) return h('span', { class: 'chip info', text: 'Будет включена' });
-    return h('span', { class: 'chip info', text: n.link_root ? 'Будет убрана' : 'Будет исключена' });
+    if (p.want && n.state === 'none') return h('span', { class: 'chip info', text: t('Будет добавлена') });
+    if (p.want) return h('span', { class: 'chip info', text: t('Будет включена') });
+    return h('span', { class: 'chip info', text: n.link_root ? t('Будет убрана') : t('Будет исключена') });
   }
   const i = inherited(n.path);
-  if (i === true) return h('span', { class: 'chip info', text: 'Войдёт в добавляемую' });
-  if (i === false) return h('span', { class: 'chip', text: 'Уйдёт вместе с папкой' });
+  if (i === true) return h('span', { class: 'chip info', text: t('Войдёт в добавляемую') });
+  if (i === false) return h('span', { class: 'chip', text: t('Уйдёт вместе с папкой') });
   switch (n.state) {
-    case 'synced': return h('span', { class: 'chip ok', text: 'Синхронизировано' });
-    case 'partial': return n.contains_links ? h('span', { class: 'chip warn', text: n.picked ? `Отмечено файлов: ${n.picked}` : 'Есть связи внутри' }) : h('span', { class: 'chip warn', text: `Часть: исключено ${n.excluded_count}` });
-    case 'excluded': return n.exclusion_root ? h('span', { class: 'chip', text: 'Исключена' }) : h('span', { class: 'muted', style: 'font-size:13px', text: 'Исключена выше' });
-    default: return h('span', { class: 'muted', style: 'font-size:13px', text: 'Не синхронизируется' });
+    case 'synced': return h('span', { class: 'chip ok', text: t('Синхронизировано') });
+    case 'partial': return n.contains_links ? h('span', { class: 'chip warn', text: n.picked ? t('Отмечено файлов: {picked}', { picked: n.picked }) : t('Есть связи внутри') }) : h('span', { class: 'chip warn', text: t('Часть: исключено {excluded_count}', { excluded_count: n.excluded_count }) });
+    case 'excluded': return n.exclusion_root ? h('span', { class: 'chip', text: t('Исключена') }) : h('span', { class: 'muted', style: 'font-size:13px', text: t('Исключена выше') });
+    default: return h('span', { class: 'muted', style: 'font-size:13px', text: t('Не синхронизируется') });
   }
 }
 /* файлы папки: галочка отмечает файл для синхронизации или снимает отметку. В подключённой папке снятая галочка
@@ -78,7 +78,7 @@ function nodeChip(n) {
 async function toggleFile(n, on) {
   try {
     await api('POST', '/api/files/select', { drive_path: n.path, on });
-    toast(on ? `Файл «${n.name}» синхронизируется` : `Файл «${n.name}» больше не синхронизируется: на компьютере и в Drive он остаётся как есть`);
+    toast(on ? t('Файл «{name}» синхронизируется', { name: n.name }) : t('Файл «{name}» больше не синхронизируется: на компьютере и в Drive он остаётся как есть', { name: n.name }));
     await reloadTree(); poll(true);
   } catch (e) { toast(e.message, true); }
   redrawFolders();
@@ -86,7 +86,7 @@ async function toggleFile(n, on) {
 async function selectAllFiles(path, on) {
   try {
     const r = await api('POST', '/api/files/select-all', { folder: path, on });
-    toast(on ? `Отмечено файлов: ${r.picked}. Файлы, которые появятся в папке позже, отмечайте отдельно.` : 'Отметки сняты: файлы на компьютере и в Drive остались как есть');
+    toast(on ? t('Отмечено файлов: {picked}. Файлы, которые появятся в папке позже, отмечайте отдельно.', { picked: r.picked }) : t('Отметки сняты: файлы на компьютере и в Drive остались как есть'));
     await reloadTree(); poll(true);
   } catch (e) { toast(e.message, true); }
   redrawFolders();
@@ -102,47 +102,47 @@ function fileRows(path, depth, out) {
     const picked = all.filter((n) => n.state === 'synced').length;
     out.push(h('div', { class: 'tr sub filerow', style: pad },
       h('div', { style: 'grid-column:1/-1;display:flex;align-items:baseline;gap:14px;white-space:nowrap;min-width:0' },
-        h('span', { class: 'muted', style: 'font-size:13px', text: `Файлов: ${nf.format(all.length)}, отмечено ${nf.format(picked)}` }),
-        h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, onclick: () => selectAllFiles(path, true), text: 'Отметить все' }),
-        picked ? h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, onclick: () => selectAllFiles(path, false), text: 'Снять все' }) : null)));
+        h('span', { class: 'muted', style: 'font-size:13px', text: t('Файлов: {v}, отмечено {v2}', { v: nf.format(all.length), v2: nf.format(picked) }) }),
+        h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, onclick: () => selectAllFiles(path, true), text: t('Отметить все') }),
+        picked ? h('button', { class: 'linkbtn', type: 'button', disabled: F.busy, onclick: () => selectAllFiles(path, false), text: t('Снять все') }) : null)));
   }
   all.slice(0, lim).forEach((n) => {
     const dis = F.busy || (n.state === 'excluded' && !n.exclusion_root);
-    const cb = h('input', { type: 'checkbox', disabled: dis, 'aria-label': `Синхронизировать файл ${n.name}`, onchange: (e) => toggleFile(n, e.target.checked) });
+    const cb = h('input', { type: 'checkbox', disabled: dis, 'aria-label': t('Синхронизировать файл {name}', { name: n.name }), onchange: (e) => toggleFile(n, e.target.checked) });
     cb.checked = n.state === 'synced';
     out.push(h('div', { class: 'tr sub filerow', style: pad },
       h('div', { class: 'cell-name' }, h('span', { class: 'chev-sp' }),
         h('label', { class: dis ? 'dis' : '' }, cb, h('span', { class: 'nm', style: 'min-width:0;font-weight:500', text: n.name }))),
       h('div', { class: 'num', text: '' }), h('div', { class: 'num', text: bytes(n.size) }),
-      h('div', null, n.state === 'excluded' ? h('span', { class: 'chip', text: n.exclusion_root ? 'Исключён' : 'Исключён выше' }) : n.state === 'none' ? h('span', { class: 'muted', style: 'font-size:13px', text: 'не синхронизируется' }) : null)));
+      h('div', null, n.state === 'excluded' ? h('span', { class: 'chip', text: n.exclusion_root ? t('Исключён') : t('Исключён выше') }) : n.state === 'none' ? h('span', { class: 'muted', style: 'font-size:13px', text: t('не синхронизируется') }) : null)));
   });
-  if (all.length > lim) out.push(h('div', { class: 'tr', style: pad }, h('button', { class: 'linkbtn', type: 'button', onclick: () => { F.fileLimit.set(path, lim + 200); redrawFolders(); }, text: `Показать ещё файлы (${all.length - lim})` })));
+  if (all.length > lim) out.push(h('div', { class: 'tr', style: pad }, h('button', { class: 'linkbtn', type: 'button', onclick: () => { F.fileLimit.set(path, lim + 200); redrawFolders(); }, text: t('Показать ещё файлы ({v})', { v: all.length - lim }) })));
 }
 function treeRows(path, depth, out) {
   const kids = F.kids.get(path);
-  if (!kids) { out.push(h('div', { class: 'tr last', style: `padding-left:${8 + depth * 24}px` }, h('span', { class: 'muted', text: 'Загрузка…' }))); return; }
+  if (!kids) { out.push(h('div', { class: 'tr last', style: `padding-left:${8 + depth * 24}px` }, h('span', { class: 'muted', text: t('Загрузка…') }))); return; }
   kids.forEach((cp) => {
     const n = F.nodes.get(cp), open = F.open.has(cp), dis = isDisabled(n);
-    const cb = h('input', { type: 'checkbox', disabled: dis, 'aria-label': `Синхронизировать ${n.name}`, onchange: () => toggle(n) });
+    const cb = h('input', { type: 'checkbox', disabled: dis, 'aria-label': t('Синхронизировать {name}', { name: n.name }), onchange: () => toggle(n) });
     cb.checked = curChecked(n);
     cb.indeterminate = !F.pending.has(cp) && n.state === 'partial' && inherited(cp) === null;
     const chev = (n.has_children || n.has_files)
-      ? h('button', { class: 'chev', type: 'button', 'aria-expanded': String(open), 'aria-label': `${open ? 'Свернуть' : 'Развернуть'} ${n.name}`, onclick: () => toggleOpen(cp) }, icon('chev', 16))
+      ? h('button', { class: 'chev', type: 'button', 'aria-expanded': String(open), 'aria-label': t(open ? T('Свернуть {name}') : T('Развернуть {name}'), { name: n.name }), onclick: () => toggleOpen(cp) }, icon('chev', 16))
       : h('span', { class: 'chev-sp' });
     const outside = n.local && F.root && !(n.local === F.root || n.local.startsWith(F.root + '/'));
     out.push(h('div', { class: 'tr' + (depth ? ' sub' : ''), style: `padding-left:${8 + depth * 24}px` },
       h('div', { class: 'cell-name' }, chev,
         h('label', { class: dis ? 'dis' : '' }, cb, h('span', { style: 'min-width:0' }, h('span', { class: 'nm', style: 'display:block', text: n.name }),
-          n.local ? h('span', { class: 'loc', style: 'display:block', title: n.local, text: n.local + (outside ? ' · вне корня' : '') }) : null))),
+          n.local ? h('span', { class: 'loc', style: 'display:block', title: n.local, text: n.local + (outside ? t(' · вне корня') : '') }) : null))),
       h('div', { class: 'num', text: nf.format(n.files) }),
       h('div', { class: 'num' + (n.size >= 5 * 2 ** 30 ? ' huge' : ''), text: bytes(n.size) }),
       h('div', null, nodeChip(n))));
     if (open) { treeRows(cp, depth + 1, out); fileRows(cp, depth + 1, out); }
   });
-  if (!kids.length && !(F.files.get(path) || []).length) out.push(h('div', { class: 'tr last', style: `padding-left:${8 + depth * 24}px` }, h('span', { class: 'muted', text: 'Папок нет' })));
+  if (!kids.length && !(F.files.get(path) || []).length) out.push(h('div', { class: 'tr last', style: `padding-left:${8 + depth * 24}px` }, h('span', { class: 'muted', text: t('Папок нет') })));
 }
 async function saveRoot(v) {
-  try { const r = await api('POST', '/api/settings', { key: 'root', value: v }); F.root = r.value; F.rootEdit = false; toast('Корневая папка сохранена'); reloadTree(); } catch (e) { toast(e.message, true); }
+  try { const r = await api('POST', '/api/settings', { key: 'root', value: v }); F.root = r.value; F.rootEdit = false; toast(t('Корневая папка сохранена')); reloadTree(); } catch (e) { toast(e.message, true); }
 }
 function addsReady() {
   return classify().add.every(({ p }) => (p.mode === 'root' ? !!F.root : !!p.local.trim().startsWith('/')));
@@ -153,55 +153,55 @@ async function applyChanges() {
   F.busy = true; redrawFolders();
   const done = [], bad = [];
   const run = async (label, f) => { try { await f(); done.push(label); } catch (e) { bad.push(`${label}: ${e.message}`); } };
-  for (const { n } of ops.remove) await run(`убрана ${n.path}`, () => api('POST', '/api/links/remove', { drive_path: n.path }));
-  for (const { n } of ops.exclude) await run(`исключена ${n.path}`, () => api('POST', '/api/exclude', { drive_path: n.path }));
-  for (const { n, p } of ops.add) await run(`добавлена ${n.path}`, () => api('POST', '/api/links', { drive_path: n.path, local_dir: p.mode === 'custom' ? p.local.trim() : '' }));
-  for (const { n } of ops.include) await run(`включена ${n.path}`, () => api('POST', '/api/include', { drive_path: n.path }));
+  for (const { n } of ops.remove) await run(t('убрана {path}', { path: n.path }), () => api('POST', '/api/links/remove', { drive_path: n.path }));
+  for (const { n } of ops.exclude) await run(t('исключена {path}', { path: n.path }), () => api('POST', '/api/exclude', { drive_path: n.path }));
+  for (const { n, p } of ops.add) await run(t('добавлена {path}', { path: n.path }), () => api('POST', '/api/links', { drive_path: n.path, local_dir: p.mode === 'custom' ? p.local.trim() : '' }));
+  for (const { n } of ops.include) await run(t('включена {path}', { path: n.path }), () => api('POST', '/api/include', { drive_path: n.path }));
   F.pending.clear(); F.busy = false;
-  toast(bad.length ? `Не всё получилось: ${bad[0]}` : `Готово: ${done.length} ${plural(done.length, ['изменение', 'изменения', 'изменений'])}`, bad.length > 0);
+  toast(bad.length ? t('Не всё получилось: {v}', { v: bad[0] }) : t('Готово: {length} {v}', { length: done.length, v: plural(done.length, [T('изменение'), T('изменения'), T('изменений')]) }), bad.length > 0);
   await reloadTree();
   poll(true);
 }
 function foldersSide() {
   const ops = classify(), total = ops.add.reduce((s, { n }) => s + n.size, 0) + ops.include.reduce((s, { n }) => s + n.size, 0);
   const any = ops.remove.length + ops.exclude.length + ops.add.length + ops.include.length;
-  const parts = [h('h2', { text: 'Изменения' })];
+  const parts = [h('h2', { text: t('Изменения') })];
   if (!any) {
-    parts.push(h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'Как это работает' }),
-      h('div', { class: 'muted', style: 'line-height:1.5', text: 'Отметьте папки Drive, которые нужно держать на этом компьютере, и нажмите «Применить». Подпапки внутри синхронизируемой папки можно исключить: снимите с них галочку.' })));
-    parts.push(h('div', { class: 'note info' }, h('b', { text: 'Снятие галочки безопасно' }), h('div', { text: 'Файлы на диске и в Drive остаются как есть, папка просто перестаёт синхронизироваться. Вернуть её можно в любой момент.' })));
+    parts.push(h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: t('Как это работает') }),
+      h('div', { class: 'muted', style: 'line-height:1.5', text: t('Отметьте папки Drive, которые нужно держать на этом компьютере, и нажмите «Применить». Подпапки внутри синхронизируемой папки можно исключить: снимите с них галочку.') })));
+    parts.push(h('div', { class: 'note info' }, h('b', { text: t('Снятие галочки безопасно') }), h('div', { text: t('Файлы на диске и в Drive остаются как есть, папка просто перестаёт синхронизироваться. Вернуть её можно в любой момент.') })));
     return h('aside', { class: 'side' }, parts);
   }
   const lines = [];
-  ops.add.forEach(({ n }) => lines.push(['up', `Добавить «${n.path}»`, `${nf.format(n.files)} файлов, ${bytes(n.size)}`]));
-  ops.include.forEach(({ n }) => lines.push(['up', `Включить «${n.path}»`, bytes(n.size)]));
-  ops.exclude.forEach(({ n }) => lines.push(['trash', `Исключить «${n.path}»`, 'файлы останутся как есть']));
-  ops.remove.forEach(({ n }) => lines.push(['trash', `Убрать «${n.path}»`, 'файлы останутся как есть']));
-  parts.push(h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: 'После «Применить»' }),
+  ops.add.forEach(({ n }) => lines.push(['up', t('Добавить «{path}»', { path: n.path }), t('{v} файлов, {v2}', { v: nf.format(n.files), v2: bytes(n.size) })]));
+  ops.include.forEach(({ n }) => lines.push(['up', t('Включить «{path}»', { path: n.path }), bytes(n.size)]));
+  ops.exclude.forEach(({ n }) => lines.push(['trash', t('Исключить «{path}»', { path: n.path }), t('файлы останутся как есть')]));
+  ops.remove.forEach(({ n }) => lines.push(['trash', t('Убрать «{path}»', { path: n.path }), t('файлы останутся как есть')]));
+  parts.push(h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: t('После «Применить»') }),
     h('div', { class: 'ops' }, lines.map(([ic, a, b]) => h('div', { class: 'op' }, icon(ic, 18), h('div', null, h('b', { text: a }), h('div', { class: 'muted', style: 'font-size:12px', text: b }))))),
-    total ? h('div', { class: 'kv' }, h('span', { text: 'Будет скачано' }), h('b', { text: bytes(total) })) : null,
-    F.disk != null ? h('div', { class: 'kv' }, h('span', { text: 'Свободно на диске' }), h('b', { text: bytes(F.disk) })) : null,
-    h('button', { class: 'btn primary', id: 'apply', type: 'button', disabled: F.busy || !addsReady(), onclick: applyChanges, text: F.busy ? 'Применяю…' : 'Применить' }),
-    h('button', { class: 'btn', type: 'button', disabled: F.busy, onclick: () => { F.pending.clear(); redrawFolders(); }, text: 'Отменить' })));
-  if (F.disk != null && total > F.disk) parts.push(h('div', { class: 'note err', role: 'alert' }, h('b', { text: 'Не хватит места' }), h('div', { text: 'Свободного места меньше, чем нужно для загрузки.' })));
-  else if (total >= 2 ** 30) parts.push(h('div', { class: 'note warn' }, h('b', { text: 'Большая загрузка' }), h('div', { text: 'Первая загрузка займёт заметное время. Подпапки, которые не нужны на этом компьютере, можно исключить заранее: снимите с них галочки.' })));
+    total ? h('div', { class: 'kv' }, h('span', { text: t('Будет скачано') }), h('b', { text: bytes(total) })) : null,
+    F.disk != null ? h('div', { class: 'kv' }, h('span', { text: t('Свободно на диске') }), h('b', { text: bytes(F.disk) })) : null,
+    h('button', { class: 'btn primary', id: 'apply', type: 'button', disabled: F.busy || !addsReady(), onclick: applyChanges, text: F.busy ? t('Применяю…') : t('Применить') }),
+    h('button', { class: 'btn', type: 'button', disabled: F.busy, onclick: () => { F.pending.clear(); redrawFolders(); }, text: t('Отменить') })));
+  if (F.disk != null && total > F.disk) parts.push(h('div', { class: 'note err', role: 'alert' }, h('b', { text: t('Не хватит места') }), h('div', { text: t('Свободного места меньше, чем нужно для загрузки.') })));
+  else if (total >= 2 ** 30) parts.push(h('div', { class: 'note warn' }, h('b', { text: t('Большая загрузка') }), h('div', { text: t('Первая загрузка займёт заметное время. Подпапки, которые не нужны на этом компьютере, можно исключить заранее: снимите с них галочки.') })));
   ops.add.forEach(({ n, p }) => {
     const rootPath = F.root ? `${F.root}/${n.path}` : '';
-    const inp = h('input', { class: 'input', type: 'text', 'aria-label': `Папка на диске для ${n.name}`, placeholder: '/mnt/data/папка', value: p.local, disabled: p.mode !== 'custom', oninput: (e) => { p.local = e.target.value; refreshApply(); } });
-    parts.push(h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: `Куда сохранить «${n.name}»` }),
+    const inp = h('input', { class: 'input', type: 'text', 'aria-label': t('Папка на диске для {name}', { name: n.name }), placeholder: t('/mnt/data/папка'), value: p.local, disabled: p.mode !== 'custom', oninput: (e) => { p.local = e.target.value; refreshApply(); } });
+    parts.push(h('div', { class: 'card' }, h('div', { class: 'eyebrow', text: t('Куда сохранить «{name}»', { name: n.name }) }),
       h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'where-' + n.path, checked: p.mode === 'root', onchange: () => { p.mode = 'root'; redrawFolders(); } }),
-        h('span', null, h('b', { text: 'В корневую папку' }), h('small', { text: rootPath || 'корневая папка не задана: задайте её вверху или выберите свою' }))),
+        h('span', null, h('b', { text: t('В корневую папку') }), h('small', { text: rootPath || t('корневая папка не задана: задайте её вверху или выберите свою') }))),
       h('label', { class: 'opt' }, h('input', { type: 'radio', name: 'where-' + n.path, checked: p.mode === 'custom', onchange: () => { p.mode = 'custom'; redrawFolders(); } }),
-        h('span', null, h('b', { text: 'В другую папку на диске' }), h('small', { text: 'любая, вне корня; путь начинается с /' }))),
-      h('div', { class: 'pathrow' }, inp, h('button', { class: 'btn sm', type: 'button', onclick: async () => { const v = await pickDir(p.local || F.root, `Куда сохранить «${n.name}»`); if (v) { p.mode = 'custom'; p.local = v; redrawFolders(); } }, text: 'Выбрать…' })),
-      h('div', { class: 'muted', style: 'font-size:12px;line-height:1.5', text: 'Папка не должна лежать внутри другой синхронизируемой. Если в ней уже есть такие же файлы, они принимаются без скачивания.' })));
+        h('span', null, h('b', { text: t('В другую папку на диске') }), h('small', { text: t('любая, вне корня; путь начинается с /') }))),
+      h('div', { class: 'pathrow' }, inp, h('button', { class: 'btn sm', type: 'button', onclick: async () => { const v = await pickDir(p.local || F.root, t('Куда сохранить «{name}»', { name: n.name })); if (v) { p.mode = 'custom'; p.local = v; redrawFolders(); } }, text: t('Выбрать…') })),
+      h('div', { class: 'muted', style: 'font-size:12px;line-height:1.5', text: t('Папка не должна лежать внутри другой синхронизируемой. Если в ней уже есть такие же файлы, они принимаются без скачивания.') })));
   });
   return h('aside', { class: 'side' }, parts);
 }
 async function toggleRootFiles(on) {
   try {
     await api('POST', '/api/rootfiles', { enabled: on });
-    toast(on ? 'Файлы корня диска синхронизируются' : 'Синхронизация файлов корня выключена');
+    toast(on ? t('Файлы корня диска синхронизируются') : t('Синхронизация файлов корня выключена'));
     await reloadTree(); poll(true);
   } catch (e) { toast(e.message, true); }
   redrawFolders();
@@ -209,7 +209,7 @@ async function toggleRootFiles(on) {
 async function toggleRootFile(f, on) {
   try {
     await api('POST', on ? '/api/include' : '/api/exclude', { drive_path: f.path });
-    toast(on ? `Файл «${f.name}» снова синхронизируется` : `Файл «${f.name}» исключён: на компьютере и в Drive он остаётся как есть`);
+    toast(on ? t('Файл «{name}» снова синхронизируется', { name: f.name }) : t('Файл «{name}» исключён: на компьютере и в Drive он остаётся как есть', { name: f.name }));
     await reloadTree(); poll(true);
   } catch (e) { toast(e.message, true); }
   redrawFolders();
@@ -228,11 +228,11 @@ function rootFilesCard() {
     : null;
   return h('div', { class: 'card rootcard' },
     h('label', { class: 'rootfiles' }, cb,
-      h('div', { class: 'grow' }, h('b', { text: 'Файлы из корня диска' }),
+      h('div', { class: 'grow' }, h('b', { text: t('Файлы из корня диска') }),
         h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: noRoot && !rf.enabled
-          ? 'Сначала задайте корневую папку (вверху справа): файлы корня будут лежать в ней.'
-          : `Файлы, которые лежат прямо в корне Google Drive, вне папок: ${nf.format(rf.count)} шт., ${bytes(rf.size)}. На компьютере они появятся прямо в ${rf.local_dir || F.root}, подпапки корня эта галочка не трогает.` + (off ? ` Исключено файлов: ${off}.` : '') }))),
-    rf.enabled && files.length ? h('button', { class: 'linkbtn', type: 'button', style: 'margin:0 0 4px 52px', onclick: () => { F.rfOpen = !F.rfOpen; redrawFolders(); }, text: F.rfOpen ? 'Скрыть список файлов' : 'Выбрать файлы…' }) : null,
+          ? t('Сначала задайте корневую папку (вверху справа): файлы корня будут лежать в ней.')
+          : t('Файлы, которые лежат прямо в корне Google Drive, вне папок: {v} шт., {v2}. На компьютере они появятся прямо в {v3}, подпапки корня эта галочка не трогает.', { v: nf.format(rf.count), v2: bytes(rf.size), v3: rf.local_dir || F.root }) + (off ? t(' Исключено файлов: {off}.', { off: off }) : '') }))),
+    rf.enabled && files.length ? h('button', { class: 'linkbtn', type: 'button', style: 'margin:0 0 4px 52px', onclick: () => { F.rfOpen = !F.rfOpen; redrawFolders(); }, text: F.rfOpen ? t('Скрыть список файлов') : t('Выбрать файлы…') }) : null,
     list);
 }
 function pageFolders() {
@@ -240,14 +240,14 @@ function pageFolders() {
   const rows = [];
   if (F.kids.has('')) treeRows('', 0, rows);
   const root = F.rootEdit
-    ? (() => { const i = h('input', { class: 'input', type: 'text', value: F.root, 'aria-label': 'Корневая папка', placeholder: '/home/user/GoogleDrive' }); return h('div', { class: 'rootbar' }, h('span', { class: 'k', text: 'Корень' }), i, h('button', { class: 'btn sm', type: 'button', onclick: async () => { const v = await pickDir(i.value || F.root, 'Корневая папка'); if (v) i.value = v; }, text: 'Выбрать…' }), h('button', { class: 'btn sm primary', type: 'button', onclick: () => saveRoot(i.value.trim()), text: 'Сохранить' }), h('button', { class: 'btn sm', type: 'button', onclick: () => { F.rootEdit = false; redrawFolders(); }, text: 'Отмена' })); })()
-    : h('div', { class: 'rootbar' }, h('span', { class: 'k', text: 'Корень' }), h('span', { class: 'v', text: F.root || 'не задан' }), h('button', { class: 'linkbtn', type: 'button', onclick: () => { F.rootEdit = true; redrawFolders(); }, text: F.root ? 'Изменить' : 'Задать' }));
+    ? (() => { const i = h('input', { class: 'input', type: 'text', value: F.root, 'aria-label': t('Корневая папка'), placeholder: '/home/user/GoogleDrive' }); return h('div', { class: 'rootbar' }, h('span', { class: 'k', text: t('Корень') }), i, h('button', { class: 'btn sm', type: 'button', onclick: async () => { const v = await pickDir(i.value || F.root, t('Корневая папка')); if (v) i.value = v; }, text: t('Выбрать…') }), h('button', { class: 'btn sm primary', type: 'button', onclick: () => saveRoot(i.value.trim()), text: t('Сохранить') }), h('button', { class: 'btn sm', type: 'button', onclick: () => { F.rootEdit = false; redrawFolders(); }, text: t('Отмена') })); })()
+    : h('div', { class: 'rootbar' }, h('span', { class: 'k', text: t('Корень') }), h('span', { class: 'v', text: F.root || t('не задан') }), h('button', { class: 'linkbtn', type: 'button', onclick: () => { F.rootEdit = true; redrawFolders(); }, text: F.root ? t('Изменить') : t('Задать') }));
   const main = h('main', { class: 'main' },
-    h('div', { class: 'head' }, h('div', null, h('h1', { text: 'Папки' }), h('div', { class: 'sub', text: 'Отметьте папки Google Drive, которые нужно держать на этом компьютере.' })), root),
-    F.err ? h('div', { class: 'note err', role: 'alert' }, h('b', { text: 'Не удалось загрузить дерево' }), h('div', { text: F.err })) : null,
+    h('div', { class: 'head' }, h('div', null, h('h1', { text: t('Папки') }), h('div', { class: 'sub', text: t('Отметьте папки Google Drive, которые нужно держать на этом компьютере.') })), root),
+    F.err ? h('div', { class: 'note err', role: 'alert' }, h('b', { text: t('Не удалось загрузить дерево') }), h('div', { text: F.err })) : null,
     rootFilesCard(),
     h('div', { class: 'card', style: 'padding:8px 8px 12px' }, h('div', { class: 'table tree' }, h('div', { style: 'min-width:620px' },
-      h('div', { class: 'tr h', style: 'padding-left:8px' }, h('div', { text: 'Папка Drive' }), h('div', { class: 'num', text: 'Файлов' }), h('div', { class: 'num', text: 'Размер' }), h('div', { text: 'Состояние' })),
-      rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: F.err ? '' : 'Загрузка…' }))))));
+      h('div', { class: 'tr h', style: 'padding-left:8px' }, h('div', { text: t('Папка Drive') }), h('div', { class: 'num', text: t('Файлов') }), h('div', { class: 'num', text: t('Размер') }), h('div', { text: t('Состояние') })),
+      rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: F.err ? '' : t('Загрузка…') }))))));
   return [main, foldersSide()];
 }

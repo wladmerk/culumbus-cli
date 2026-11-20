@@ -150,6 +150,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("ui-hosts", "", "extra host names the web interface answers to (e.g. your Tailscale name), comma separated"),
     ("tray", "off", "icon in the system tray (needs a desktop session): on | off"),
     ("tray-style", "auto", "tray icon colours: auto (black or white following the desktop theme) | light | dark | color"),
+    ("lang", "auto", "interface language: auto (follow the system) | ru | en | de"),
 ];
 
 fn int_in(v: &str, lo: i64, hi: i64) -> Result<String, String> {
@@ -179,6 +180,8 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         },
         "tray-style" if matches!(value, "auto" | "light" | "dark" | "color") => Ok(value.into()),
         "tray-style" => Err("tray-style must be `auto`, `light`, `dark` or `color`".into()),
+        "lang" if matches!(value, "auto" | "ru" | "en" | "de") => Ok(value.into()),
+        "lang" => Err("lang must be `auto`, `ru`, `en` or `de`".into()),
         "tray" if matches!(value, "on" | "off") => Ok(value.into()),
         "tray" => Err("tray must be `on` or `off`".into()),
         "ui-listen" => value.parse::<std::net::IpAddr>().map(|a| a.to_string()).map_err(|_| "ui-listen must be an IP address".into()),

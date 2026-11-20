@@ -184,7 +184,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     let app = window_cmd().ok_or("нет systemd и нечего запускать: запустите окно AppImage")?;
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Culumbus\nComment=Синхронизация Google Drive\nExec=\"{app}\" --background\nIcon=io.github.wladmerk.culumbus\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Culumbus\nComment=Google Drive sync\nComment[ru]=Синхронизация Google Drive\nComment[de]=Google-Drive-Synchronisierung\nExec=\"{app}\" --background\nIcon=io.github.wladmerk.culumbus\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     );
     std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
 }

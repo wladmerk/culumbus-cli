@@ -15,10 +15,11 @@
 </head>
 <body>
 <div class="box">
-  <div class="logo">g</div>
-  <div id="msg">Запускаю culumbus…</div>
+  <div class="logo">C</div>
+  <div id="msg">Starting culumbus…</div>
 </div>
 <script>
+  { const l = (navigator.language || 'en').slice(0, 2); const m = document.getElementById('msg'); if (l === 'ru') m.textContent = 'Запускаю culumbus…'; else if (l === 'de') m.textContent = 'culumbus wird gestartet…'; }
   window.__fail = (m) => { const e = document.getElementById('msg'); e.className = 'err'; e.textContent = m; };
 </script>
 </body>

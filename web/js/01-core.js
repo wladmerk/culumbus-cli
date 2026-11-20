@@ -46,15 +46,16 @@ function icon(name, size = 20) {
   for (const d of ICONS[name] || []) { const p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', d); s.append(p); }
   return s;
 }
-const nf = new Intl.NumberFormat('ru-RU');
 function bytes(n) {
   if (n == null) return '—';
-  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  const u = [t('Б'), t('КБ'), t('МБ'), t('ГБ'), t('ТБ')];
   let v = n, i = 0;
   while (v >= 1024 && i < 4) { v /= 1024; i++; }
-  return (i === 0 ? String(Math.round(v)) : v.toFixed(v >= 100 ? 0 : 1).replace('.', ',')) + ' ' + u[i];
+  return (i === 0 ? String(Math.round(v)) : v.toFixed(v >= 100 ? 0 : 1).replace('.', LANG === 'en' ? '.' : ',')) + ' ' + u[i];
 }
+// ru: три формы; en, de: две ("one|other" в словаре по первой русской форме)
 function plural(n, f) {
+  if (LANG !== 'ru') { const p = (t(f[0]) || '').split('|'); return p.length > 1 ? (n === 1 ? p[0] : p[1]) : f[0]; }
   const m = n % 100, d = n % 10;
   if (m > 10 && m < 20) return f[2];
   if (d === 1) return f[0];
@@ -63,19 +64,19 @@ function plural(n, f) {
 const count = (n, f) => `${nf.format(n)} ${plural(n, f)}`;
 function ago(ts) {
   const d = Math.max(0, Math.round(Date.now() / 1000 - ts));
-  if (d < 90) return `${d} с назад`;
-  if (d < 5400) return `${Math.round(d / 60)} мин назад`;
-  if (d < 172800) return `${Math.round(d / 3600)} ч назад`;
-  return new Date(ts * 1000).toLocaleDateString('ru-RU');
+  if (d < 90) return t('{d} с назад', { d: d });
+  if (d < 5400) return t('{v} мин назад', { v: Math.round(d / 60) });
+  if (d < 172800) return t('{v} ч назад', { v: Math.round(d / 3600) });
+  return new Date(ts * 1000).toLocaleDateString(LOCALES[LANG]);
 }
 function when(ts) {
   const d = new Date(ts * 1000), t = new Date();
-  const hm = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const hm = d.toLocaleTimeString(LOCALES[LANG], { hour: '2-digit', minute: '2-digit' });
   const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((day(t) - day(d)) / 864e5);
-  if (diff === 0) return `сегодня ${hm}`;
-  if (diff === 1) return `вчера ${hm}`;
-  return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }) + ' ' + hm;
+  if (diff === 0) return t('сегодня {hm}', { hm: hm });
+  if (diff === 1) return t('вчера {hm}', { hm: hm });
+  return d.toLocaleDateString(LOCALES[LANG], { day: '2-digit', month: '2-digit' }) + ' ' + hm;
 }
 let toastTimer = 0;
 function toast(msg, isErr) {
@@ -99,25 +100,25 @@ function pickDir(start, title) {
       draw();
     }
     async function mkdir() {
-      const name = window.prompt('Название новой папки');
+      const name = window.prompt(t('Название новой папки'));
       if (!name || !name.trim()) return;
       try { const r = await api('POST', '/api/fs/mkdir', { path: data.path, name }); await load(r.path); } catch (e) { toast(e.message, true); }
     }
     function draw() {
       const list = h('div', { class: 'list', role: 'list' },
         data.dirs.length ? data.dirs.map((d) => h('button', { class: 'dir', type: 'button', role: 'listitem', onclick: () => load(d.path) }, icon('folder', 18), d.name))
-          : h('div', { class: 'muted', style: 'padding:14px', text: 'Подпапок нет. Можно выбрать эту папку или создать новую.' }));
+          : h('div', { class: 'muted', style: 'padding:14px', text: t('Подпапок нет. Можно выбрать эту папку или создать новую.') }));
       const dlg = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
         h('div', { class: 'mh' }, h('h2', { text: title }), h('div', { class: 'crumb', text: data.path }),
           h('div', { class: 'tools' },
-            h('button', { class: 'btn sm', type: 'button', disabled: !data.parent, onclick: () => load(data.parent), text: '↑ Вверх' }),
-            h('button', { class: 'btn sm', type: 'button', onclick: () => load(data.home), text: 'Домой' }),
-            h('button', { class: 'btn sm', type: 'button', onclick: mkdir, text: 'Новая папка' }),
-            h('label', null, h('input', { type: 'checkbox', checked: hidden, onchange: (e) => { hidden = e.target.checked; load(data.path); } }), 'скрытые'))),
+            h('button', { class: 'btn sm', type: 'button', disabled: !data.parent, onclick: () => load(data.parent), text: t('↑ Вверх') }),
+            h('button', { class: 'btn sm', type: 'button', onclick: () => load(data.home), text: t('Домой') }),
+            h('button', { class: 'btn sm', type: 'button', onclick: mkdir, text: t('Новая папка') }),
+            h('label', null, h('input', { type: 'checkbox', checked: hidden, onchange: (e) => { hidden = e.target.checked; load(data.path); } }), t('скрытые')))),
         list,
-        h('div', { class: 'mf' }, data.writable ? null : h('span', { class: 'warn', text: 'В эту папку нельзя писать' }),
-          h('button', { class: 'btn', type: 'button', onclick: () => done(null), text: 'Отмена' }),
-          h('button', { class: 'btn primary', type: 'button', id: 'pick-ok', disabled: !data.writable, onclick: () => done(data.path), text: 'Выбрать эту папку' })));
+        h('div', { class: 'mf' }, data.writable ? null : h('span', { class: 'warn', text: t('В эту папку нельзя писать') }),
+          h('button', { class: 'btn', type: 'button', onclick: () => done(null), text: t('Отмена') }),
+          h('button', { class: 'btn primary', type: 'button', id: 'pick-ok', disabled: !data.writable, onclick: () => done(data.path), text: t('Выбрать эту папку') })));
       bg.replaceChildren(dlg);
     }
     document.body.append(bg);
@@ -140,32 +141,32 @@ function reportDialog(title0) {
   }
   const full = () => `# ${R.res.title}\n\n${R.res.body}`;
   async function copy() {
-    try { await navigator.clipboard.writeText(full()); toast('Отчёт скопирован'); } catch (e) { bg.querySelector('#rep-text').select(); toast('Выделено: нажмите Ctrl+C', true); }
+    try { await navigator.clipboard.writeText(full()); toast(t('Отчёт скопирован')); } catch (e) { bg.querySelector('#rep-text').select(); toast(t('Выделено: нажмите Ctrl+C'), true); }
   }
   async function save() {
-    try { const r = await api('POST', '/api/report/save', { text: full() }); toast('Сохранено: ' + r.path); } catch (e) { toast(e.message, true); }
+    try { const r = await api('POST', '/api/report/save', { text: full() }); toast(t('Сохранено: ') + r.path); } catch (e) { toast(e.message, true); }
   }
   async function submit() {
-    if (!R.res || !confirm('Создать обращение в ' + R.res.repo + ' от вашего аккаунта GitHub (через gh) с этим текстом?')) return;
-    try { const r = await api('POST', '/api/report/submit', { title: R.title, note: R.note, with_paths: R.paths }); toast('Обращение создано: ' + r.url); window.open(r.url, '_blank', 'noopener'); } catch (e) { toast(e.message, true); }
+    if (!R.res || !confirm(t('Создать обращение в ') + R.res.repo + t(' от вашего аккаунта GitHub (через gh) с этим текстом?'))) return;
+    try { const r = await api('POST', '/api/report/submit', { title: R.title, note: R.note, with_paths: R.paths }); toast(t('Обращение создано: ') + r.url); window.open(r.url, '_blank', 'noopener'); } catch (e) { toast(e.message, true); }
   }
   function openGh() { if (R.res) window.open(R.res.url, '_blank', 'noopener'); }
-  const title = h('input', { class: 'input', type: 'text', id: 'rep-title', placeholder: 'Коротко: что не так (необязательно)', 'aria-label': 'Заголовок', value: title0 || '', oninput: (e) => { R.title = e.target.value; } });
-  const note = h('textarea', { class: 'input', id: 'rep-note', rows: 3, placeholder: 'Что делали, что ожидали и что получилось', 'aria-label': 'Описание', oninput: (e) => { R.note = e.target.value; } });
+  const title = h('input', { class: 'input', type: 'text', id: 'rep-title', placeholder: t('Коротко: что не так (необязательно)'), 'aria-label': t('Заголовок'), value: title0 || '', oninput: (e) => { R.title = e.target.value; } });
+  const note = h('textarea', { class: 'input', id: 'rep-note', rows: 3, placeholder: t('Что делали, что ожидали и что получилось'), 'aria-label': t('Описание'), oninput: (e) => { R.note = e.target.value; } });
   const rebuild = () => build();
   title.addEventListener('change', rebuild); note.addEventListener('change', rebuild);
-  const dlg = h('div', { class: 'modal wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Сообщить о проблеме' },
-    h('div', { class: 'mh' }, h('h2', { text: 'Сообщить о проблеме' }),
-      h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: 'Ниже текст, который уйдёт в обращение на GitHub. Токены, ключи, почта и домашняя папка уже вычищены. Ничего не отправляется, пока вы сами не нажмёте кнопку на странице GitHub.' }),
+  const dlg = h('div', { class: 'modal wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('Сообщить о проблеме') },
+    h('div', { class: 'mh' }, h('h2', { text: t('Сообщить о проблеме') }),
+      h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: t('Ниже текст, который уйдёт в обращение на GitHub. Токены, ключи, почта и домашняя папка уже вычищены. Ничего не отправляется, пока вы сами не нажмёте кнопку на странице GitHub.') }),
       title, note,
-      h('label', { class: 'opt', style: 'font-size:13px' }, h('input', { type: 'checkbox', onchange: (e) => { R.paths = e.target.checked; build(); } }), 'Оставить имена файлов и папок (по умолчанию скрыты)')),
-    h('textarea', { class: 'input rep-text', id: 'rep-text', readonly: true, rows: 12, 'aria-label': 'Текст отчёта', value: 'Собираю отчёт…' }),
+      h('label', { class: 'opt', style: 'font-size:13px' }, h('input', { type: 'checkbox', onchange: (e) => { R.paths = e.target.checked; build(); } }), t('Оставить имена файлов и папок (по умолчанию скрыты)'))),
+    h('textarea', { class: 'input rep-text', id: 'rep-text', readonly: true, rows: 12, 'aria-label': t('Текст отчёта'), value: t('Собираю отчёт…') }),
     h('div', { class: 'mf' },
-      h('button', { class: 'btn', type: 'button', onclick: done, text: 'Закрыть' }),
-      h('button', { class: 'btn', type: 'button', onclick: save, text: 'Сохранить файлом' }),
-      h('button', { class: 'btn', type: 'button', onclick: copy, text: 'Копировать' }),
-      h('button', { class: 'btn primary', type: 'button', id: 'rep-open', onclick: openGh, text: 'Открыть на GitHub' }),
-      h('button', { class: 'btn', type: 'button', id: 'rep-gh', hidden: true, onclick: submit, text: 'Отправить через gh' })));
+      h('button', { class: 'btn', type: 'button', onclick: done, text: t('Закрыть') }),
+      h('button', { class: 'btn', type: 'button', onclick: save, text: t('Сохранить файлом') }),
+      h('button', { class: 'btn', type: 'button', onclick: copy, text: t('Копировать') }),
+      h('button', { class: 'btn primary', type: 'button', id: 'rep-open', onclick: openGh, text: t('Открыть на GitHub') }),
+      h('button', { class: 'btn', type: 'button', id: 'rep-gh', hidden: true, onclick: submit, text: t('Отправить через gh') })));
   bg.append(dlg);
   document.body.append(bg);
   build();
@@ -177,17 +178,17 @@ async function api(method, path, body) {
   let r;
   try {
     r = await fetch(path, { method, credentials: 'same-origin', headers: { 'X-Culumbus': '1', 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
-  } catch (e) { throw new Error('нет связи с демоном'); }
+  } catch (e) { throw new Error(t('нет связи с демоном')); }
   if (r.status === 401) throw new AuthError();
   const txt = await r.text();
   let j;
   try { j = JSON.parse(txt); } catch { j = { ok: false, error: txt.slice(0, 200) }; }
-  if (!r.ok || j.ok === false) throw new Error(j.error || `ошибка ${r.status}`);
+  if (!r.ok || j.ok === false) throw new Error(j.error || t('ошибка {status}', { status: r.status }));
   return j;
 }
 
 /* ---------- тема ---------- */
-const THEMES = [['light', 'Светлая', 'Светлая тема'], ['dark', 'Тёмная', 'Тёмная тема'], ['system', 'Авто', 'Как в системе']];
+const THEMES = [['light', T('Светлая'), T('Светлая тема')], ['dark', T('Тёмная'), T('Тёмная тема')], ['system', T('Авто'), T('Как в системе')]];
 function getTheme() { try { return localStorage.getItem('culumbus-theme') || localStorage.getItem('gdsync-theme') || 'system'; } catch { return 'system'; } }
 function setTheme(t) {
   try { localStorage.setItem('culumbus-theme', t); } catch { /* нет хранилища: тема только на сессию */ }

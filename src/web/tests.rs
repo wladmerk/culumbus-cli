@@ -531,3 +531,102 @@ fn redirect_cannot_inject_headers() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+
+/// Литералы `t('…')` и `T('…')` из исходника; пробел или символ вне идентификатора перед `t`/`T`.
+fn i18n_keys(src: &str) -> Vec<String> {
+    let b = src.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i + 3 < b.len() {
+        if (b[i] == b't' || b[i] == b'T') && b[i + 1] == b'(' && b[i + 2] == b'\'' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.')) {
+            let mut j = i + 3;
+            let mut key = String::new();
+            while j < b.len() && b[j] != b'\'' {
+                if b[j] == b'\\' {
+                    j += 1;
+                    key.push(match b[j] { b'n' => '\n', c => c as char });
+                    j += 1;
+                    continue;
+                }
+                let ch = src[j..].chars().next().unwrap();
+                key.push(ch);
+                j += ch.len_utf8();
+            }
+            out.push(key);
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Текст без комментариев и без литералов `t('…')`/`T('…')`: в нём не должно остаться русских букв.
+fn without_keys_and_comments(src: &str) -> String {
+    let mut out = String::new();
+    let b = src.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if src[i..].starts_with("/*") {
+            i += src[i..].find("*/").map(|e| e + 2).unwrap_or(b.len() - i);
+        } else if src[i..].starts_with("//") && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'\n' || b[i - 1] == b'\t') {
+            i += src[i..].find('\n').unwrap_or(b.len() - i);
+        } else if (b[i] == b't' || b[i] == b'T') && i + 2 < b.len() && b[i + 1] == b'(' && b[i + 2] == b'\'' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.')) {
+            let mut j = i + 3;
+            while j < b.len() && b[j] != b'\'' {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            i = j + 1;
+        } else {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn dict(name: &str) -> serde_json::Map<String, Value> {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/js/").to_string() + name).unwrap();
+    let from = text.find("= {").unwrap() + 2;
+    let to = text.rfind('}').unwrap();
+    serde_json::from_str(&text[from..=to]).unwrap()
+}
+
+#[test]
+fn every_interface_string_is_translated() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/web/js/");
+    let (en, de) = (dict("i18n-en.js"), dict("i18n-de.js"));
+    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "js")).collect();
+    files.sort();
+    let mut keys = std::collections::BTreeSet::new();
+    for f in &files {
+        let name = f.file_name().unwrap().to_string_lossy().to_string();
+        if name.starts_with("i18n-") {
+            continue;
+        }
+        let src = std::fs::read_to_string(f).unwrap();
+        for k in i18n_keys(&src) {
+            keys.insert(k);
+        }
+        let rest = without_keys_and_comments(&src);
+        let cyr: Vec<&str> = rest.lines().filter(|l| !l.starts_with("const LANGS")).filter(|l| l.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))).collect();
+        assert!(cyr.is_empty(), "{name}: Russian text outside t()/T(): {cyr:?}");
+    }
+    for k in keys.iter().filter(|k| k.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))) {
+        for (lang, d) in [("en", &en), ("de", &de)] {
+            let v = d.get(k).and_then(|v| v.as_str()).unwrap_or_else(|| panic!("no {lang} translation for {k:?}"));
+            let ph = |s: &str| -> Vec<String> {
+                let mut v: Vec<String> = s.split('{').skip(1).filter_map(|x| x.split('}').next()).map(String::from).collect();
+                v.sort();
+                v
+            };
+            assert_eq!(ph(k), ph(v), "{lang}: placeholders differ for {k:?}");
+        }
+    }
+    for (lang, d) in [("en", &en), ("de", &de)] {
+        for k in d.keys() {
+            assert!(keys.contains(k), "{lang}: unused key {k:?}");
+        }
+    }
+}

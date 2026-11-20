@@ -42,6 +42,9 @@ const CSS: &str = include_str!("../../web/app.css");
 /// Скрипт интерфейса склеен из частей `web/js/` по порядку: все они лежат в одной области видимости (одно замыкание
 /// открывается в первой части и закрывается в последней).
 const JS: &str = concat!(
+    include_str!("../../web/js/00-i18n.js"),
+    include_str!("../../web/js/i18n-en.js"),
+    include_str!("../../web/js/i18n-de.js"),
     include_str!("../../web/js/01-core.js"),
     include_str!("../../web/js/02-status.js"),
     include_str!("../../web/js/03-folders.js"),
