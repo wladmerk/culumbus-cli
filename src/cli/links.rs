@@ -174,7 +174,7 @@ pub(crate) fn accounts_cmd(json: bool) -> Result<u8, String> {
     let dir = config::dir()?;
     let rows: Vec<Value> = config::accounts(&conn)?
         .iter()
-        .map(|a| json!({"id": a.id, "provider": a.provider, "label": a.label, "email": a.email, "signed_in": config::has_token_in(&dir, a.id)}))
+        .map(|a| json!({"id": a.id, "provider": a.provider, "label": a.label, "email": a.email, "state": a.state, "signed_in": config::has_token_in(&dir, a.id)}))
         .collect();
     if json {
         println!("{}", json!({"accounts": rows}));

@@ -197,6 +197,8 @@ pub fn access_token_for(id: i64) -> Result<String, String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
     pub id: i64,
+    /// "ok" | "error" | "needs_reauth" (по итогу последнего прохода).
+    pub state: String,
     /// "google" | "dropbox" | "onedrive"
     pub provider: String,
     pub email: String,
@@ -205,8 +207,8 @@ pub struct Account {
 }
 
 pub fn accounts(conn: &Connection) -> Result<Vec<Account>, String> {
-    let mut st = conn.prepare("SELECT id,provider,email,label FROM accounts ORDER BY id").map_err(e)?;
-    let rows = st.query_map([], |r| Ok(Account { id: r.get(0)?, provider: r.get(1)?, email: r.get(2)?, label: r.get(3)? })).map_err(e)?;
+    let mut st = conn.prepare("SELECT id,provider,email,label,state FROM accounts ORDER BY id").map_err(e)?;
+    let rows = st.query_map([], |r| Ok(Account { id: r.get(0)?, provider: r.get(1)?, email: r.get(2)?, label: r.get(3)?, state: r.get(4)? })).map_err(e)?;
     rows.collect::<Result<_, _>>().map_err(e)
 }
 
