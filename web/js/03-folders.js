@@ -231,7 +231,7 @@ function rootFilesCard() {
       h('div', { class: 'grow' }, h('b', { text: t('Файлы из корня диска') }),
         h('div', { class: 'muted', style: 'font-size:13px;line-height:1.5', text: noRoot && !rf.enabled
           ? t('Сначала задайте корневую папку (вверху справа): файлы корня будут лежать в ней.')
-          : t('Файлы, которые лежат прямо в корне Google Drive, вне папок: {v} шт., {v2}. На компьютере они появятся прямо в {v3}, подпапки корня эта галочка не трогает.', { v: nf.format(rf.count), v2: bytes(rf.size), v3: rf.local_dir || F.root }) + (off ? t(' Исключено файлов: {off}.', { off: off }) : '') }))),
+          : t('Файлы, которые лежат прямо в корне {cloud}, вне папок: {v} шт., {v2}. На компьютере они появятся прямо в {v3}, подпапки корня эта галочка не трогает.', { cloud: (PROV[(acctById(F.acc) || {}).provider] || PROV.google)[0], v: nf.format(rf.count), v2: bytes(rf.size), v3: rf.local_dir || F.root }) + (off ? t(' Исключено файлов: {off}.', { off: off }) : '') }))),
     rf.enabled && files.length ? h('button', { class: 'linkbtn', type: 'button', style: 'margin:0 0 4px 52px', onclick: () => { F.rfOpen = !F.rfOpen; redrawFolders(); }, text: F.rfOpen ? t('Скрыть список файлов') : t('Выбрать файлы…') }) : null,
     list);
 }
@@ -291,7 +291,7 @@ function pageFolders() {
     F.err ? h('div', { class: 'note err', role: 'alert' }, h('b', { text: t('Не удалось загрузить дерево') }), h('div', { text: F.err })) : null,
     rootFilesCard(),
     h('div', { class: 'card', style: 'padding:8px 8px 12px' }, h('div', { class: 'table tree' }, h('div', { style: 'min-width:620px' },
-      h('div', { class: 'tr h', style: 'padding-left:8px' }, h('div', { text: t('Папка Drive') }), h('div', { class: 'num', text: t('Файлов') }), h('div', { class: 'num', text: t('Размер') }), h('div', { text: t('Состояние') })),
+      h('div', { class: 'tr h', style: 'padding-left:8px' }, h('div', { text: t('Папка облака') }), h('div', { class: 'num', text: t('Файлов') }), h('div', { class: 'num', text: t('Размер') }), h('div', { text: t('Состояние') })),
       rows.length ? rows : h('div', { class: 'tr last' }, h('span', { class: 'muted', text: F.err ? '' : t('Загрузка…') }))))));
   return [main, foldersSide()];
 }
