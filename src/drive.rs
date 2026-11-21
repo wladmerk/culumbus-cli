@@ -130,13 +130,17 @@ pub fn head_revision_ms(token: &str, id: &str) -> Result<Option<i64>, String> {
     }
 }
 
-/// Один агент на процесс: переиспользует соединения, с таймаутами (у ureq их по умолчанию нет).
+/// Один агент на процесс, с таймаутами (у ureq их по умолчанию нет). Соединения не копятся в пуле:
+/// после обрыва сети «мёртвое» соединение из пула вешало вызов навсегда (`timeout_read` на нём не срабатывал).
 pub fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
         ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(60))
+            .timeout_write(Duration::from_secs(60))
+            .max_idle_connections(0)
+            .max_idle_connections_per_host(0)
             .build()
     })
 }
@@ -277,5 +281,27 @@ mod tests {
         assert!(export_mime("application/vnd.google-apps.spreadsheet", "opendocument")
             .unwrap()
             .ends_with("spreadsheet"));
+    }
+
+    #[test]
+    fn agent_does_not_reuse_connections() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            let mut conns = 0;
+            for _ in 0..2 {
+                let (mut c, _) = l.accept().unwrap();
+                conns += 1;
+                let mut buf = [0u8; 1024];
+                let _ = c.read(&mut buf);
+                c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+            }
+            conns
+        });
+        for _ in 0..2 {
+            assert_eq!(agent().get(&url).call().unwrap().into_string().unwrap(), "ok");
+        }
+        assert_eq!(h.join().unwrap(), 2, "a pooled connection could hang forever after a network drop");
     }
 }
