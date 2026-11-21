@@ -335,7 +335,12 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
             let b = body_json(req)?;
             let (k, v) = (b["key"].as_str().unwrap_or(""), b["value"].as_str().unwrap_or(""));
             let conn = db(ctx)?;
-            let v = config::set(&conn, k, v).map_err(|e| (400, e))?;
+            let v = if k == "root" && b.get("account").is_some() {
+                let acc = acc_arg(&conn, b.get("account"))?;
+                config::set_root_for(&conn, acc, v).map_err(|e| (400, e))?
+            } else {
+                config::set(&conn, k, v).map_err(|e| (400, e))?
+            };
             if k == "tray" {
                 crate::tray::apply(v == "on");
             }

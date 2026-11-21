@@ -177,8 +177,8 @@ pub(super) fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
             v
         })
         .collect();
-    let free = links.first().and_then(|l| disk_free(&l.local)).or_else(|| config::get(&conn, "root").ok().and_then(|r| disk_free(&r)));
-    let mut out = json!({"ok": true, "path": path, "children": rows, "disk_free": free, "root": config::get(&conn, "root").unwrap_or_default()});
+    let free = links.first().and_then(|l| disk_free(&l.local)).or_else(|| config::root_for(&conn, acc).ok().and_then(|r| disk_free(&r)));
+    let mut out = json!({"ok": true, "path": path, "children": rows, "disk_free": free, "root": config::root_for(&conn, acc).unwrap_or_default()});
     if path.is_empty() {
         // файлы прямо в корне Drive синхронизируются отдельной галочкой
         let (count, size) = t.nodes.iter().filter(|n| !n.folder && !n.path.contains('/')).fold((0i64, 0i64), |a, n| (a.0 + 1, a.1 + n.size));

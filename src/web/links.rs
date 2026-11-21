@@ -14,7 +14,7 @@ pub(super) fn api_link_add(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)>
     let local = match b["local_dir"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
         Some(d) => d.to_string(),
         None => {
-            let root = config::get(&conn, "root").map_err(|e| (500, e))?;
+            let root = config::root_for(&conn, acc).map_err(|e| (500, e))?;
             if root.is_empty() {
                 return Err((400, "no local folder: set the root folder first, or choose a folder for this one".into()));
             }
@@ -101,7 +101,7 @@ pub(super) fn api_file_select(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Strin
         return Err((400, "this file lies in the Drive root: turn on «Файлы из корня диска» first".to_string()));
     };
     if on {
-        let root = config::get(&conn, "root").map_err(|e| (500, e))?;
+        let root = config::root_for(&conn, acc).map_err(|e| (500, e))?;
         if root.is_empty() {
             return Err((400, "set the root folder first (`culumbus root set <dir>`)".to_string()));
         }
@@ -138,7 +138,7 @@ pub(super) fn api_files_select_all(ctx: &Ctx, req: &Req) -> Result<Value, (u16, 
     if files.is_empty() {
         return Err((400, format!("no files directly in `{folder}`")));
     }
-    let root = config::get(&conn, "root").map_err(|e| (500, e))?;
+    let root = config::root_for(&conn, acc).map_err(|e| (500, e))?;
     if root.is_empty() {
         return Err((400, "set the root folder first (`culumbus root set <dir>`)".to_string()));
     }

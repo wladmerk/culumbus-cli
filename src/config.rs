@@ -382,6 +382,40 @@ pub fn put_raw(conn: &Connection, key: &str, value: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Local root folder of an account. Google keeps the global `root`; every other cloud has its own
+/// (`root.<id>`), by default `~/Dropbox` and the like, so clouds never share a folder.
+pub fn root_for(conn: &Connection, acc: i64) -> Result<String, String> {
+    let provider = accounts(conn)?.into_iter().find(|a| a.id == acc).map(|a| a.provider).unwrap_or_else(|| "google".into());
+    if provider == "google" {
+        return get(conn, "root");
+    }
+    if let Some(v) = get_raw(conn, &format!("root.{acc}"))?.filter(|v| !v.is_empty()) {
+        return Ok(v);
+    }
+    let name = match provider.as_str() {
+        "dropbox" => "Dropbox",
+        "onedrive" => "OneDrive",
+        other => other,
+    };
+    Ok(home()?.join(name).to_string_lossy().into_owned())
+}
+
+pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, String> {
+    let v = set_normalized_root(value)?;
+    let provider = accounts(conn)?.into_iter().find(|a| a.id == acc).map(|a| a.provider).unwrap_or_else(|| "google".into());
+    if provider == "google" {
+        return set(conn, "root", &v);
+    }
+    put_raw(conn, &format!("root.{acc}"), &v)?;
+    Ok(v)
+}
+
+fn set_normalized_root(value: &str) -> Result<String, String> {
+    let p = Path::new(value);
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map_err(|x| x.to_string())?.join(p) };
+    Ok(abs.to_string_lossy().trim_end_matches('/').to_string())
+}
+
 pub fn get_raw(conn: &Connection, key: &str) -> Result<Option<String>, String> {
     conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional().map_err(e)
 }
@@ -684,7 +718,7 @@ pub fn set_root_files(conn: &Connection, acc: i64, enable: bool) -> Result<(), S
     match (enable, cur) {
         (true, Some(_)) | (false, None) => Ok(()),
         (true, None) => {
-            let root = get(conn, "root")?;
+            let root = root_for(conn, acc)?;
             if root.is_empty() || !Path::new(&root).is_absolute() {
                 return Err("set the root folder first: `culumbus root set <dir>` (files of the Drive root are kept there)".into());
             }
@@ -1020,6 +1054,8 @@ mod tests {
         // файлы корня у каждого аккаунта свои
         put_raw(&c, "root", "/tmp/culumbus-2a/root").unwrap();
         set_root_files(&c, g, true).unwrap();
+        assert_eq!(root_for(&c, d).unwrap(), format!("{}/Dropbox", std::env::var("HOME").unwrap()), "у Dropbox свой корень по умолчанию");
+        set_root_for(&c, d, "/tmp/culumbus-2a/root").unwrap();
         assert!(set_root_files(&c, d, true).is_err(), "та же локальная корневая папка занята");
         assert!(root_files_link(&c, d).unwrap().is_none());
         assert_eq!(root_files_links(&c).unwrap().len(), 1);

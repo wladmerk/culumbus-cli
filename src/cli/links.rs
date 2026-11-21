@@ -63,7 +63,7 @@ pub(crate) fn add_cmd(json: bool, drive_path: String, to: Option<PathBuf>, exclu
     let local = match to {
         Some(t) => abs(&t)?,
         None => {
-            let root = config::get(&conn, "root")?;
+            let root = config::root_for(&conn, acc)?;
             if root.is_empty() {
                 return Err("no local folder: pass --to <dir> or set a root with `culumbus root set <dir>`".into());
             }

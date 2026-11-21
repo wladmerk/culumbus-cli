@@ -142,7 +142,7 @@ function treeRows(path, depth, out) {
   if (!kids.length && !(F.files.get(path) || []).length) out.push(h('div', { class: 'tr last', style: `padding-left:${8 + depth * 24}px` }, h('span', { class: 'muted', text: t('Папок нет') })));
 }
 async function saveRoot(v) {
-  try { const r = await api('POST', '/api/settings', { key: 'root', value: v }); F.root = r.value; F.rootEdit = false; toast(t('Корневая папка сохранена')); reloadTree(); } catch (e) { toast(e.message, true); }
+  try { const r = await api('POST', '/api/settings', { key: 'root', value: v, account: F.acc }); F.root = r.value; F.rootEdit = false; toast(t('Корневая папка сохранена')); reloadTree(); } catch (e) { toast(e.message, true); }
 }
 function addsReady() {
   return classify().add.every(({ p }) => (p.mode === 'root' ? !!F.root : !!p.local.trim().startsWith('/')));
