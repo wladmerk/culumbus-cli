@@ -233,7 +233,16 @@ fn file_mtime_iso(path: &Path) -> String {
 }
 
 fn item_of(v: &Value) -> Result<Item, String> {
-    match parse_entry(v)? {
+    item_tagged(v, "file")
+}
+
+/// Upload and create_folder answers carry no `.tag`: the caller knows the kind.
+fn item_tagged(v: &Value, default_tag: &str) -> Result<Item, String> {
+    let mut v = v.clone();
+    if v[".tag"].is_null() {
+        v[".tag"] = json!(default_tag);
+    }
+    match parse_entry(&v)? {
         Entry::Item(i) => Ok(i),
         _ => Err("the cloud did not return a file or a folder".into()),
     }
@@ -376,7 +385,7 @@ impl Provider for Dropbox {
     fn create_folder(&self, name: &str, parent: &str) -> Result<Item, String> {
         let path = Self::join(&self.path_of(parent)?, name);
         let j = rpc(&self.token, "files/create_folder_v2", Some(&json!({"path": path, "autorename": false})))?;
-        let it = item_of(&j["metadata"])?;
+        let it = item_tagged(&j["metadata"], "folder")?;
         if let Some(p) = &it.path {
             self.paths.borrow_mut().insert(it.id.clone(), p.clone());
         }
@@ -437,6 +446,14 @@ mod tests {
         assert!(matches!(parse_entry(&paper).unwrap(), Entry::Skip));
         assert!(parse_entry(&json!({".tag": "weird"})).is_err());
         assert!(parse_entry(&json!({".tag": "file", "name": "x"})).is_err(), "без номера нельзя");
+    }
+
+    #[test]
+    fn upload_and_folder_answers_without_tag() {
+        let f = item_of(&json!({"id": "id:1", "name": "a", "path_lower": "/a", "size": 3})).unwrap();
+        assert_eq!(f.mime, "application/octet-stream");
+        let d = item_tagged(&json!({"id": "id:2", "name": "d", "path_lower": "/d"}), "folder").unwrap();
+        assert_eq!(d.mime, FOLDER);
     }
 
     #[test]
