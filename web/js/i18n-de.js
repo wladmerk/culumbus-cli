@@ -372,6 +372,7 @@ const DICT_DE = {
  "Ключи сохранены{v}": "Schlüssel gespeichert{v}",
  "Файл слишком большой для ключей Google.": "Die Datei ist zu groß für Google-Schlüssel.",
  "Ключ сохранён": "Schlüssel gespeichert",
+ "Вставьте ключ приложения в поле.": "Fügen Sie den App-Key in das Feld ein.",
  "Подключение Dropbox": "Dropbox verbinden",
  "App key приложения Dropbox": "App key der Dropbox-App",
  "Адрес после входа": "Adresse nach der Anmeldung",

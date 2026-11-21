@@ -43,7 +43,7 @@ async function doLogout() {
   try { await api('POST', '/api/google/logout'); toast(t('Вы вышли из Google')); await loadConnect(); poll(true); } catch (e) { toast(e.message, true); }
 }
 /* ---------- выбор облака и вход в Dropbox ---------- */
-const D = { info: null, loaded: false, started: null, paste: '', busy: false, note: null, timer: 0 };
+const D = { info: null, loaded: false, started: null, paste: '', keyDraft: '', busy: false, note: null, timer: 0 };
 function cloudPicker(active) {
   const tab = (id, text, off) => h('button', { class: 'pill', type: 'button', disabled: !!off, 'aria-pressed': String(active === id), onclick: () => { location.hash = '#/connect?cloud=' + id; }, text });
   return h('div', { class: 'acct-tabs', role: 'group', 'aria-label': t('Облака') }, tab('google', 'Google Drive'), tab('dropbox', 'Dropbox'), tab('onedrive', 'OneDrive · ' + t('скоро'), true));
@@ -64,8 +64,9 @@ function watchDropbox() {
   }, 2000);
 }
 async function saveDropboxKey(v) {
+  if (!v.trim()) { D.note = { err: true, text: t('Вставьте ключ приложения в поле.') }; redrawPage('connect'); return; }
   D.busy = true; redrawPage('connect');
-  try { await api('POST', '/api/settings', { key: 'dropbox-key', value: v.trim() }); toast(t('Ключ сохранён')); D.note = null; await loadDropbox(); }
+  try { await api('POST', '/api/settings', { key: 'dropbox-key', value: v.trim() }); toast(t('Ключ сохранён')); D.keyDraft = ''; D.note = null; await loadDropbox(); }
   catch (e) { D.note = { err: true, text: e.message }; }
   D.busy = false; redrawPage('connect');
 }
@@ -85,7 +86,7 @@ function pageDropbox() {
   const head = (sub) => h('div', { class: 'head' }, h('div', null, h('h1', { text: t('Подключение Dropbox') }), h('div', { class: 'sub', text: sub })));
   if (!D.loaded) { loadDropbox(); return [h('main', { class: 'main' }, head(t('Загрузка…')), cloudPicker('dropbox')), null]; }
   const info = D.info, remote = !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-  const keyIn = h('input', { class: 'input', type: 'text', id: 'dbx-key', autocomplete: 'off', spellcheck: 'false', placeholder: 'abc123xyz789', 'aria-label': t('App key приложения Dropbox') });
+  const keyIn = h('input', { class: 'input', type: 'text', id: 'dbx-key', value: D.keyDraft, oninput: (e) => { D.keyDraft = e.target.value; }, autocomplete: 'off', spellcheck: 'false', placeholder: 'abc123xyz789', 'aria-label': t('App key приложения Dropbox') });
   const pasteIn = h('input', { class: 'input', type: 'text', value: D.paste, placeholder: 'http://127.0.0.1:8484/?code=…&state=…', 'aria-label': t('Адрес после входа'), oninput: (e) => { D.paste = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && D.paste) finishDropbox(); } });
   const how = h('details', { class: 'how' }, h('summary', { text: t('Как получить App key') }), h('ol', null,
     h('li', { text: t('Откройте dropbox.com/developers/apps и нажмите «Create app».') }),
@@ -96,7 +97,7 @@ function pageDropbox() {
   const step1 = h('div', { class: 'step' }, h('div', { class: 'num-c' + (info.key ? ' done' : ''), text: info.key ? '✓' : '1' }),
     h('div', { class: 'body' }, h('h2', { text: t('Ключ приложения') }),
       info.key ? h('div', null, h('span', { class: 'chip ok', text: t('Ключ сохранён') }), ' ', h('span', { class: 'muted mono', text: `…${info.key_hint}` })) : h('span', { class: 'chip warn', text: t('Ключа ещё нет') }),
-      h('div', { class: 'pathrow' }, keyIn, h('button', { class: 'btn', type: 'button', disabled: D.busy, onclick: () => saveDropboxKey(keyIn.value), text: t('Сохранить') })),
+      h('div', { class: 'pathrow' }, keyIn, h('button', { class: 'btn', type: 'button', disabled: D.busy, onclick: () => saveDropboxKey(D.keyDraft), text: t('Сохранить') })),
       how));
   const started = D.started && h('div', { class: 'note info', role: 'status' }, h('b', { text: t('Окно входа открыто') }),
     h('div', null, t('Войдите в Dropbox и подтвердите доступ. '), h('a', { href: D.started.url, target: '_blank', rel: 'noopener', text: t('Не открылось? Откройте ссылку.') })),
