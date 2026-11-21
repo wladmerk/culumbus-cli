@@ -1162,6 +1162,7 @@ mod tests {
             version: None,
             trashed: false,
             head_rev_ms: None,
+            path: None,
         }
     }
 

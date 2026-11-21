@@ -44,6 +44,7 @@ pub fn open(conn: &rusqlite::Connection, acc: i64) -> Result<Box<dyn Provider>, 
         .map_err(|e| format!("account {acc}: {e}"))?;
     match kind.as_str() {
         "google" => Ok(Box::new(Google::for_account(acc)?)),
+        "dropbox" => Ok(Box::new(crate::dropbox::Dropbox::for_account(conn, acc)?)),
         other => Err(format!("the cloud `{other}` is not supported yet")),
     }
 }

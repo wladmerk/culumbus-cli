@@ -42,7 +42,8 @@ pub fn cl_of(i: &Item) -> Cl {
 /// 7 = таблица pending_conflicts (конфликты, ожидающие решения);
 /// 8 = связи «отмеченные файлы» (`links.pick`, `picks`);
 /// 9 = несколько аккаунтов и облаков: `accounts.provider/label`, `links.account_id`, `events.account_id`, `drive_cache.account_id`.
-const SCHEMA_VERSION: i64 = 9;
+/// 10 = пути в кеше листинга (`drive_cache.path`, `parent_path`): родитель по пути для Dropbox.
+const SCHEMA_VERSION: i64 = 10;
 
 pub fn open_db(path: &str) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(e)?;
@@ -104,6 +105,20 @@ pub fn open_db(path: &str) -> Result<Connection, String> {
         }
         if v < 9 {
             migrate_v9(&c)?;
+        }
+        if v < 10 {
+            // кеш листинга создаётся при первом обращении; существующему добавляем колонки путей
+            let has: bool = c
+                .query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='drive_cache'", [], |r| r.get::<_, i64>(0))
+                .map_err(e)?
+                > 0;
+            if has {
+                c.execute_batch(
+                    "ALTER TABLE drive_cache ADD COLUMN path TEXT; ALTER TABLE drive_cache ADD COLUMN parent_path TEXT;
+                     CREATE INDEX IF NOT EXISTS drive_cache_path ON drive_cache(account_id, path);",
+                )
+                .map_err(e)?;
+            }
         }
     }
     if v < SCHEMA_VERSION {
@@ -518,6 +533,7 @@ mod tests {
             version,
             trashed: false,
             head_rev_ms: None,
+            path: None,
         }
     }
 
@@ -760,6 +776,7 @@ mod tests {
         let cnt = |q: &str| c.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!((cnt("SELECT count(*) FROM picks"), cnt("SELECT count(*) FROM exclusions"), cnt("SELECT count(*) FROM events WHERE account_id=1"), cnt("SELECT count(*) FROM nodes")), (1, 1, 1, 1));
         assert_eq!(cnt("SELECT count(*) FROM drive_cache WHERE account_id=1"), 2);
+        assert_eq!(cnt("SELECT count(*) FROM drive_cache WHERE path IS NULL AND parent_path IS NULL"), 2, "колонки путей добавлены (v10)");
         assert_eq!(c.query_row("SELECT value FROM settings WHERE key='drive_root.1'", [], |r| r.get::<_, String>(0)).unwrap(), "ROOT1");
         assert_eq!(cnt("SELECT count(*) FROM pragma_foreign_key_check"), 0);
         // теперь один путь Drive может быть у двух аккаунтов, а одна почта у двух облаков

@@ -39,7 +39,7 @@ pub fn load_client(json: &str) -> Result<Client, String> {
     })
 }
 
-fn random_b64() -> Result<String, String> {
+pub(crate) fn random_b64() -> Result<String, String> {
     let mut b = [0u8; 32];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
@@ -51,7 +51,7 @@ pub fn challenge(verifier: &str) -> String {
     B64.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| {
             if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {

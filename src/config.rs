@@ -151,6 +151,13 @@ pub fn save_token_in(dir: &Path, id: i64, refresh_token: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Временный токен доступа (Dropbox, из консоли приложения): без refresh token, живёт несколько часов.
+pub fn save_access_token_in(dir: &Path, id: i64, access: &str) -> Result<(), String> {
+    let d = account_dir_in(dir, id);
+    std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    write_private(&d.join("token.json"), serde_json::json!({ "access_token": access }).to_string().as_bytes())
+}
+
 /// Забыть вход аккаунта (токен; связи и файлы не трогаются). true: токен был.
 pub fn remove_token_in(dir: &Path, id: i64) -> Result<bool, String> {
     let mut had = false;
@@ -287,6 +294,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("tray", "off", "icon in the system tray (needs a desktop session): on | off"),
     ("tray-style", "auto", "tray icon colours: auto (black or white following the desktop theme) | light | dark | color"),
     ("lang", "auto", "interface language: auto (follow the system) | ru | en | de"),
+    ("dropbox-key", "", "app key of your Dropbox app (letters and digits; see docs/PROVIDERS.md)"),
 ];
 
 fn int_in(v: &str, lo: i64, hi: i64) -> Result<String, String> {
@@ -316,6 +324,8 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         },
         "tray-style" if matches!(value, "auto" | "light" | "dark" | "color") => Ok(value.into()),
         "tray-style" => Err("tray-style must be `auto`, `light`, `dark` or `color`".into()),
+        "dropbox-key" if value.is_empty() || (value.len() >= 6 && value.len() <= 64 && value.chars().all(|c| c.is_ascii_alphanumeric())) => Ok(value.into()),
+        "dropbox-key" => Err("dropbox-key must be the App key of your Dropbox app: 6 to 64 letters and digits".into()),
         "lang" if matches!(value, "auto" | "ru" | "en" | "de") => Ok(value.into()),
         "lang" => Err("lang must be `auto`, `ru`, `en` or `de`".into()),
         "tray" if matches!(value, "on" | "off") => Ok(value.into()),
