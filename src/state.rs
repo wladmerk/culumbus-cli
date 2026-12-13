@@ -43,7 +43,8 @@ pub fn cl_of(i: &Item) -> Cl {
 /// 8 = связи «отмеченные файлы» (`links.pick`, `picks`);
 /// 9 = несколько аккаунтов и облаков: `accounts.provider/label`, `links.account_id`, `events.account_id`, `drive_cache.account_id`.
 /// 10 = пути в кеше листинга (`drive_cache.path`, `parent_path`): родитель по пути для Dropbox.
-const SCHEMA_VERSION: i64 = 10;
+/// 11 = Dropbox убран из программы: аккаунты Dropbox, их связи, кеш, события и настройки удаляются (файлы не трогаются).
+const SCHEMA_VERSION: i64 = 11;
 
 pub fn open_db(path: &str) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(e)?;
@@ -120,6 +121,9 @@ pub fn open_db(path: &str) -> Result<Connection, String> {
                 .map_err(e)?;
             }
         }
+        if v < 11 {
+            migrate_v11(&c)?;
+        }
     }
     if v < SCHEMA_VERSION {
         c.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};")).map_err(e)?;
@@ -192,6 +196,60 @@ fn migrate_v9(c: &Connection) -> Result<(), String> {
     let bad: i64 = c.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).map_err(e)?;
     if bad > 0 {
         return Err(format!("database migration to schema 9 left {bad} broken references"));
+    }
+    Ok(())
+}
+
+/// v11: Dropbox убран. Удаляются аккаунты Dropbox вместе со связями, узлами, кешем листинга, событиями и настройками
+/// (`root.<id>`, `drive_root.<id>`, `dropbox-key`). Ни локальные файлы, ни файлы в облаке не затрагиваются.
+/// Внешние ключи на время выключены (у `nodes.parent_id` стоит RESTRICT, каскад упёрся бы в порядок «родитель раньше детей»),
+/// поэтому всё удаляется явно, а целостность проверяется в конце.
+fn migrate_v11(c: &Connection) -> Result<(), String> {
+    let has_cache: bool = c
+        .query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='drive_cache'", [], |r| r.get::<_, i64>(0))
+        .map_err(e)?
+        > 0;
+    let ids: Vec<i64> = c
+        .prepare("SELECT id FROM accounts WHERE provider='dropbox'")
+        .map_err(e)?
+        .query_map([], |r| r.get(0))
+        .map_err(e)?
+        .collect::<Result<_, _>>()
+        .map_err(e)?;
+    c.execute_batch("PRAGMA foreign_keys=OFF; BEGIN;").map_err(e)?;
+    let r = (|| -> Result<(), rusqlite::Error> {
+        for id in &ids {
+            let by_node = "node_id IN (SELECT id FROM nodes WHERE account_id=?1)";
+            let by_link = "link_id IN (SELECT id FROM links WHERE account_id=?1)";
+            c.execute(&format!("DELETE FROM fs_items WHERE {by_node}"), [id])?;
+            c.execute(&format!("DELETE FROM cl_items WHERE {by_node}"), [id])?;
+            c.execute("DELETE FROM nodes WHERE account_id=?1", [id])?;
+            for t in ["picks", "exclusions", "pending_conflicts"] {
+                c.execute(&format!("DELETE FROM {t} WHERE {by_link}"), [id])?;
+            }
+            c.execute("DELETE FROM links WHERE account_id=?1", [id])?;
+            if has_cache {
+                c.execute("DELETE FROM drive_cache WHERE account_id=?1", [id])?;
+            }
+            c.execute("DELETE FROM events WHERE account_id=?1", [id])?;
+            c.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [format!("root.{id}"), format!("drive_root.{id}")])?;
+            c.execute("DELETE FROM accounts WHERE id=?1", [id])?;
+        }
+        c.execute("DELETE FROM settings WHERE key='dropbox-key'", [])?;
+        Ok(())
+    })();
+    let done = match r {
+        Ok(()) => c.execute_batch("COMMIT;"),
+        Err(x) => {
+            let _ = c.execute_batch("ROLLBACK;");
+            Err(x)
+        }
+    };
+    c.execute_batch("PRAGMA foreign_keys=ON;").map_err(e)?;
+    done.map_err(|x| format!("database migration to schema 11 failed (the database is unchanged, a copy is next to it): {x}"))?;
+    let bad: i64 = c.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).map_err(e)?;
+    if bad > 0 {
+        return Err(format!("database migration to schema 11 left {bad} broken references"));
     }
     Ok(())
 }
@@ -787,6 +845,49 @@ mod tests {
         drop(c);
         let c2 = open_db(&p).unwrap();
         assert_eq!(c2.query_row("SELECT count(*) FROM links", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn migration_to_schema_11_removes_dropbox_and_keeps_google() {
+        let d = std::env::temp_dir().join(format!("culumbus-mig11-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("state.db").to_string_lossy().to_string();
+        {
+            let c = open_db(&p).unwrap();
+            c.execute_batch(
+                "INSERT INTO accounts(id,provider,email,label,root_dir,added_at) VALUES(1,'google','g@x.com','g@x.com','',0),(2,'dropbox','d@x.com','d@x.com','',0);
+                 INSERT INTO links(id,account_id,drive_path,local_dir,added_at) VALUES(1,1,'Docs','/g/Docs',1),(2,2,'Test','/d/Test',1);
+                 INSERT INTO exclusions(link_id,path) VALUES(2,'Test/old');
+                 INSERT INTO nodes(id,account_id,link_id,parent_id) VALUES(1,1,1,NULL),(2,2,2,NULL),(3,2,2,2),(4,2,2,3);
+                 INSERT INTO fs_items(node_id,name,kind,mtime_ns,size) VALUES(3,'x','dir',1,0),(4,'y','file',1,1);
+                 INSERT INTO cl_items(node_id,cl_id,name,kind,mime,modified_ms) VALUES(4,'c4','y','file','text/plain',1);
+                 INSERT INTO events(ts,link,kind,path,account_id) VALUES(1,'Docs','upload','a',1),(1,'Test','download','b',2);
+                 INSERT INTO settings(key,value) VALUES('drive_root.1','G'),('drive_root.2','D'),('root.2','/d'),('dropbox-key','abc123XYZ'),('conflict','ask');
+                 PRAGMA user_version=10;",
+            )
+            .unwrap();
+            c.execute_batch(
+                "CREATE TABLE drive_cache(account_id INTEGER NOT NULL DEFAULT 1, id TEXT NOT NULL, name TEXT NOT NULL,
+                   mime TEXT NOT NULL, parent TEXT, modified_ms INTEGER NOT NULL, version INTEGER, md5 TEXT, size INTEGER, path TEXT, parent_path TEXT,
+                   PRIMARY KEY(account_id, id));
+                 INSERT INTO drive_cache(account_id,id,name,mime,modified_ms) VALUES(1,'a','A','text/plain',1),(2,'b','B','text/plain',2);",
+            )
+            .unwrap();
+        }
+        let c = open_db(&p).unwrap();
+        let cnt = |q: &str| c.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(cnt("PRAGMA user_version"), SCHEMA_VERSION);
+        assert!(std::path::Path::new(&format!("{p}.bak-before-schema{SCHEMA_VERSION}")).exists(), "копия базы до миграции");
+        assert_eq!((cnt("SELECT count(*) FROM accounts"), cnt("SELECT count(*) FROM accounts WHERE provider='google'")), (1, 1));
+        assert_eq!((cnt("SELECT count(*) FROM links"), cnt("SELECT count(*) FROM links WHERE account_id=1")), (1, 1));
+        assert_eq!((cnt("SELECT count(*) FROM exclusions"), cnt("SELECT count(*) FROM nodes"), cnt("SELECT count(*) FROM events")), (0, 1, 1));
+        assert_eq!((cnt("SELECT count(*) FROM fs_items"), cnt("SELECT count(*) FROM cl_items")), (0, 0), "цепочка родитель-потомок удалена целиком");
+        assert_eq!(cnt("SELECT count(*) FROM drive_cache WHERE account_id=2"), 0);
+        assert_eq!(cnt("SELECT count(*) FROM drive_cache WHERE account_id=1"), 1, "кеш Google цел");
+        let keys: Vec<String> = c.prepare("SELECT key FROM settings ORDER BY key").unwrap().query_map([], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect();
+        assert_eq!(keys, vec!["conflict", "drive_root.1"]);
+        assert_eq!(cnt("SELECT count(*) FROM pragma_foreign_key_check"), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

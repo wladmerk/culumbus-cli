@@ -41,7 +41,7 @@ function cloudsCard() {
         a.signed_in ? h('button', { class: 'linkbtn', type: 'button', style: 'color:var(--err)', onclick: () => cloudLogout(a), text: t('Выйти') }) : null)))
       : h('div', { class: 'muted', style: 'font-size:13px', text: t('Аккаунтов пока нет.') }),
     h('a', { class: 'btn', href: '#/connect' }, icon('plus', 16), t('Добавить облако')),
-    h('div', { class: 'muted', style: 'font-size:13px;margin-top:8px', text: t('Доступны Google Drive и Dropbox. OneDrive появится позже.') }));
+    h('div', { class: 'muted', style: 'font-size:13px;margin-top:8px', text: t('Сейчас доступен Google Drive. OneDrive появится позже.') }));
 }
 function pageSettings() {
   if (!ST.loaded) {

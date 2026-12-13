@@ -54,56 +54,8 @@ pub(super) fn api_google_start(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Stri
     let local = matches!(host, "127.0.0.1" | "localhost" | "::1" | "");
     let redirect = if local { format!("http://127.0.0.1:{}", ctx.port) } else { "http://127.0.0.1:1".to_string() };
     let (url, verifier, state) = crate::auth::begin(&c, &redirect).map_err(|e| (500, e))?;
-    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { provider: "google".into(), verifier, state, redirect: redirect.clone(), at: std::time::Instant::now() });
+    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { verifier, state, redirect: redirect.clone(), at: std::time::Instant::now() });
     Ok(json!({"ok": true, "url": url, "redirect": redirect}))
-}
-
-/// Что известно о каждом облаке для экрана «Подключение»: ключи и вход.
-pub(super) fn api_clouds(ctx: &Ctx) -> Result<Value, (u16, String)> {
-    let conn = db(ctx)?;
-    let key = config::get(&conn, "dropbox-key").unwrap_or_default();
-    let accounts: Vec<Value> = config::accounts(&conn)
-        .unwrap_or_default()
-        .iter()
-        .filter(|a| a.provider == "dropbox")
-        .map(|a| json!({"id": a.id, "email": a.email, "label": a.label, "signed_in": config::has_token_in(&ctx.dir, a.id)}))
-        .collect();
-    Ok(json!({"ok": true, "dropbox": {"key": !key.is_empty(), "key_hint": key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<String>(),
-              "accounts": accounts, "redirect": format!("http://127.0.0.1:{}/", ctx.port)}}))
-}
-
-/// Начало входа в Dropbox. Адрес возврата зарегистрирован в приложении Dropbox заранее: `http://127.0.0.1:<порт интерфейса>/`
-/// на этом компьютере и `http://127.0.0.1:1/` при открытии с другого устройства (тогда адрес вставляют вручную).
-pub(super) fn api_dropbox_start(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
-    let conn = db(ctx)?;
-    let key = config::get(&conn, "dropbox-key").map_err(|e| (500, e))?;
-    if key.is_empty() {
-        return Err((400, "set the Dropbox App key first".into()));
-    }
-    let host = req.headers.get("host").map(|h| h.rsplit_once(':').map_or(h.as_str(), |(a, _)| a).trim_matches(|c| c == '[' || c == ']')).unwrap_or("");
-    let local = matches!(host, "127.0.0.1" | "localhost" | "::1" | "");
-    let redirect = if local { format!("http://127.0.0.1:{}/", ctx.port) } else { "http://127.0.0.1:1/".to_string() };
-    let (url, verifier, state) = crate::dropbox::begin(&key, &redirect).map_err(|e| (500, e))?;
-    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { provider: "dropbox".into(), verifier, state, redirect: redirect.clone(), at: std::time::Instant::now() });
-    Ok(json!({"ok": true, "url": url, "redirect": redirect}))
-}
-
-fn finish_dropbox(ctx: &Ctx, p: &Pending, code: &str) -> Result<String, (u16, String)> {
-    use crate::provider::Provider;
-    let conn = db(ctx)?;
-    let key = config::get(&conn, "dropbox-key").map_err(|e| (500, e))?;
-    if key.is_empty() {
-        return Err((400, "the Dropbox App key is not set".into()));
-    }
-    let (access, refresh) = crate::dropbox::finish(&key, code, &p.redirect, &p.verifier).map_err(|e| (400, e))?;
-    let (email, _) = crate::dropbox::Dropbox::new(access).whoami().map_err(|e| (502, format!("cannot read the Dropbox account: {e}")))?;
-    if email.is_empty() {
-        return Err((502, "Dropbox did not tell which account this is; try again".into()));
-    }
-    let id = config::find_or_add_account(&conn, "dropbox", &email).map_err(|e| (500, e))?;
-    config::save_token_in(&ctx.dir, id, &refresh).map_err(|e| (500, e))?;
-    let _ = queue_sync(ctx, None, false);
-    Ok(email)
 }
 
 /// code и state из адреса, на который Google вернул пользователя (целиком или только строка запроса).
@@ -139,9 +91,6 @@ pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str, keep_on_mismatch:
     }
     if p.at.elapsed() > Duration::from_secs(900) {
         return Err((400, "the sign-in took too long; press the button again".into()));
-    }
-    if p.provider == "dropbox" {
-        return finish_dropbox(ctx, &p, code);
     }
     let c = load_client(ctx)?;
     let t = crate::auth::finish(&c, code, &p.redirect, &p.verifier).map_err(|e| (400, e))?;

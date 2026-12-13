@@ -305,7 +305,7 @@ details.how ol { margin: 10px 0 0; padding-left: 20px; line-height: 1.6; font-si
 .cl-add { color: var(--accent); }
 .cl-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cl-mark { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; font-size: 12px; font-weight: 800; color: #fff; flex: 0 0 auto; }
-.cl-google { background: #4285f4; } .cl-dropbox { background: #0061ff; } .cl-onedrive { background: #0f6cbd; }
+.cl-google { background: #4285f4; } .cl-onedrive { background: #0f6cbd; }
 .clouds .dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; background: var(--ok); }
 .clouds .dot.warn { background: var(--warn, #d9a400); } .clouds .dot.err { background: var(--err); }
 .acct-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }

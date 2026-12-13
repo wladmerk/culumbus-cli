@@ -151,13 +151,6 @@ pub fn save_token_in(dir: &Path, id: i64, refresh_token: &str) -> Result<(), Str
     Ok(())
 }
 
-/// Временный токен доступа (Dropbox, из консоли приложения): без refresh token, живёт несколько часов.
-pub fn save_access_token_in(dir: &Path, id: i64, access: &str) -> Result<(), String> {
-    let d = account_dir_in(dir, id);
-    std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-    write_private(&d.join("token.json"), serde_json::json!({ "access_token": access }).to_string().as_bytes())
-}
-
 /// Забыть вход аккаунта (токен; связи и файлы не трогаются). true: токен был.
 pub fn remove_token_in(dir: &Path, id: i64) -> Result<bool, String> {
     let mut had = false;
@@ -206,7 +199,7 @@ pub struct Account {
     pub id: i64,
     /// "ok" | "error" | "needs_reauth" (по итогу последнего прохода).
     pub state: String,
-    /// "google" | "dropbox" | "onedrive"
+    /// "google" (позже "onedrive")
     pub provider: String,
     pub email: String,
     /// Подпись в интерфейсе (по умолчанию почта).
@@ -294,7 +287,6 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("tray", "off", "icon in the system tray (needs a desktop session): on | off"),
     ("tray-style", "auto", "tray icon colours: auto (black or white following the desktop theme) | light | dark | color"),
     ("lang", "auto", "interface language: auto (follow the system) | ru | en | de"),
-    ("dropbox-key", "", "app key of your Dropbox app (letters and digits; see docs/PROVIDERS.md)"),
 ];
 
 fn int_in(v: &str, lo: i64, hi: i64) -> Result<String, String> {
@@ -324,8 +316,6 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         },
         "tray-style" if matches!(value, "auto" | "light" | "dark" | "color") => Ok(value.into()),
         "tray-style" => Err("tray-style must be `auto`, `light`, `dark` or `color`".into()),
-        "dropbox-key" if value.is_empty() || (value.len() >= 6 && value.len() <= 64 && value.chars().all(|c| c.is_ascii_alphanumeric())) => Ok(value.into()),
-        "dropbox-key" => Err("dropbox-key must be the App key of your Dropbox app: 6 to 64 letters and digits".into()),
         "lang" if matches!(value, "auto" | "ru" | "en" | "de") => Ok(value.into()),
         "lang" => Err("lang must be `auto`, `ru`, `en` or `de`".into()),
         "tray" if matches!(value, "on" | "off") => Ok(value.into()),
@@ -383,7 +373,7 @@ pub fn put_raw(conn: &Connection, key: &str, value: &str) -> Result<(), String> 
 }
 
 /// Local root folder of an account. Google keeps the global `root`; every other cloud has its own
-/// (`root.<id>`), by default `~/Dropbox` and the like, so clouds never share a folder.
+/// (`root.<id>`), by default `~/OneDrive` and the like, so clouds never share a folder.
 pub fn root_for(conn: &Connection, acc: i64) -> Result<String, String> {
     let provider = accounts(conn)?.into_iter().find(|a| a.id == acc).map(|a| a.provider).unwrap_or_else(|| "google".into());
     if provider == "google" {
@@ -393,7 +383,6 @@ pub fn root_for(conn: &Connection, acc: i64) -> Result<String, String> {
         return Ok(v);
     }
     let name = match provider.as_str() {
-        "dropbox" => "Dropbox",
         "onedrive" => "OneDrive",
         other => other,
     };
@@ -1014,12 +1003,12 @@ mod tests {
         assert!(default_account(&c).is_err(), "нет аккаунтов: нет входа");
         let g = find_or_add_account(&c, "google", "me@x.com").unwrap();
         assert_eq!(find_or_add_account(&c, "google", "me@x.com").unwrap(), g, "тот же аккаунт");
-        let d = find_or_add_account(&c, "dropbox", "me@x.com").unwrap();
+        let d = find_or_add_account(&c, "onedrive", "me@x.com").unwrap();
         assert_ne!(g, d, "одна почта в двух облаках это два аккаунта");
         let other = find_or_add_account(&c, "google", "you@x.com").unwrap();
         assert_eq!(default_account(&c).unwrap(), g);
         let list = accounts(&c).unwrap();
-        assert_eq!(list.iter().map(|a| (a.id, a.provider.as_str())).collect::<Vec<_>>(), vec![(g, "google"), (d, "dropbox"), (other, "google")]);
+        assert_eq!(list.iter().map(|a| (a.id, a.provider.as_str())).collect::<Vec<_>>(), vec![(g, "google"), (d, "onedrive"), (other, "google")]);
         assert_eq!(list[0].label, "me@x.com");
     }
 
@@ -1027,7 +1016,7 @@ mod tests {
     fn same_drive_path_in_two_accounts() {
         let c = mem();
         let g = 1;
-        let d = find_or_add_account(&c, "dropbox", "me@x.com").unwrap();
+        let d = find_or_add_account(&c, "onedrive", "me@x.com").unwrap();
         // один путь Drive у двух аккаунтов: можно, пока локальные папки разные
         add_link(&c, g, "Docs", "/tmp/culumbus-2a/g/Docs").unwrap();
         add_link(&c, d, "Docs", "/tmp/culumbus-2a/d/Docs").unwrap();
@@ -1046,7 +1035,7 @@ mod tests {
         assert_eq!(links(&c).unwrap().iter().filter(|l| l.drive_path == "Docs").count(), 1);
         // выбор аккаунта по аргументу
         assert!(resolve_account(&c, None).unwrap_err().contains("several accounts"));
-        assert_eq!(resolve_account(&c, Some("dropbox")).unwrap(), d);
+        assert_eq!(resolve_account(&c, Some("onedrive")).unwrap(), d);
         assert_eq!(resolve_account(&c, Some(&g.to_string())).unwrap(), g);
         find_or_add_account(&c, "google", "me@x.com").unwrap();
         assert!(resolve_account(&c, Some("me@x.com")).unwrap_err().contains("several"), "одна почта у двух облаков");
@@ -1054,7 +1043,7 @@ mod tests {
         // файлы корня у каждого аккаунта свои
         put_raw(&c, "root", "/tmp/culumbus-2a/root").unwrap();
         set_root_files(&c, g, true).unwrap();
-        assert_eq!(root_for(&c, d).unwrap(), format!("{}/Dropbox", std::env::var("HOME").unwrap()), "у Dropbox свой корень по умолчанию");
+        assert_eq!(root_for(&c, d).unwrap(), format!("{}/OneDrive", std::env::var("HOME").unwrap()), "у другого облака свой корень по умолчанию");
         set_root_for(&c, d, "/tmp/culumbus-2a/root").unwrap();
         assert!(set_root_files(&c, d, true).is_err(), "та же локальная корневая папка занята");
         assert!(root_files_link(&c, d).unwrap().is_none());

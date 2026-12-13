@@ -48,14 +48,14 @@ function icon(name, size = 20) {
   return s;
 }
 /* ---------- облака и аккаунты ---------- */
-const PROV = { google: ['Google Drive', 'G'], dropbox: ['Dropbox', 'D'], onedrive: ['OneDrive', 'O'] };
+const PROV = { google: ['Google Drive', 'G'], onedrive: ['OneDrive', 'O'] };
 const accounts = () => (S.st && S.st.accounts) || [];
 const acctById = (id) => accounts().find((a) => a.id === id);
 const provName = (p) => (PROV[p] || [p])[0];
 const acctName = (a) => `${provName(a.provider)} · ${a.label || a.email}`;
 const acctState = (a) => (!a.signed_in || a.state === 'needs_reauth' ? 'warn' : a.state === 'error' ? 'err' : 'ok');
 const acctStateText = (a) => (acctState(a) === 'warn' ? t('Нужен вход') : acctState(a) === 'err' ? t('Ошибка') : t('Работает'));
-/* значок облака: буква на цветном круге (цвет задаёт класс cl-google, cl-dropbox, cl-onedrive) */
+/* значок облака: буква на цветном круге (цвет задаёт класс cl-google, cl-onedrive) */
 function cloudMark(provider) { return h('span', { class: 'cl-mark cl-' + provider, 'aria-hidden': 'true', title: provName(provider), text: (PROV[provider] || ['', '?'])[1] }); }
 function bytes(n) {
   if (n == null) return '—';

@@ -1,6 +1,6 @@
 //! Облако как интерфейс: всё, что движку нужно от хранилища. Один объект на аккаунт, токен доступа внутри.
 //! Сейчас единственная реализация это Google Drive (`Google`, тонкая обёртка над `drive` и `push`);
-//! Dropbox и OneDrive подключаются тем же интерфейсом (`docs/PROVIDERS.md`).
+//! Другие облака (позже OneDrive) подключаются тем же интерфейсом (`docs/PROVIDERS.md`).
 use crate::{
     config,
     drive::{self, Changes, Item},
@@ -10,7 +10,7 @@ use crate::{
 use std::{io::Write, path::Path};
 
 pub trait Provider {
-    /// "google" | "dropbox" | "onedrive"
+    /// "google" (позже "onedrive")
     fn kind(&self) -> &'static str;
     /// Каким алгоритмом облако считает хеш содержимого (`Item.hash`).
     fn hash_kind(&self) -> HashKind;
@@ -44,7 +44,6 @@ pub fn open(conn: &rusqlite::Connection, acc: i64) -> Result<Box<dyn Provider>, 
         .map_err(|e| format!("account {acc}: {e}"))?;
     match kind.as_str() {
         "google" => Ok(Box::new(Google::for_account(acc)?)),
-        "dropbox" => Ok(Box::new(crate::dropbox::Dropbox::for_account(conn, acc)?)),
         other => Err(format!("the cloud `{other}` is not supported yet")),
     }
 }

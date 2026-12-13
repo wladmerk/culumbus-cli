@@ -490,7 +490,7 @@ fn real_socket_roundtrip() {
 fn foreign_login_answer_does_not_cancel_a_pending_sign_in() {
     let d = std::env::temp_dir().join(format!("culumbus-web-oauth-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
-    *c.oauth.lock().unwrap() = Some(Pending { provider: "google".into(), verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:8484".into(), at: std::time::Instant::now() });
+    *c.oauth.lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:8484".into(), at: std::time::Instant::now() });
     // без токена и cookie, как запрос со стороннего сайта
     let r = handle(&c, &req("GET", "/?code=x&state=wrong-state", &[])).0;
     assert_eq!(r.status, 302);
@@ -641,27 +641,3 @@ fn every_interface_string_is_translated() {
     }
 }
 
-#[test]
-fn dropbox_login_start_needs_the_app_key() {
-    let d = std::env::temp_dir().join(format!("culumbus-web9-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    let (c, _rx) = ctx(&d);
-    let (st, v) = call(&c, "POST", "/api/dropbox/login/start", "");
-    assert_eq!(st, 400, "без ключа приложения входа нет: {v}");
-    let conn = state::open_db(&d.join("state.db").to_string_lossy()).unwrap();
-    assert!(config::set(&conn, "dropbox-key", "bad key!").is_err(), "ключ: только буквы и цифры");
-    config::set(&conn, "dropbox-key", "abc123XYZ789").unwrap();
-    let (_, info) = call(&c, "GET", "/api/clouds", "");
-    assert_eq!((info["dropbox"]["key"].as_bool(), info["dropbox"]["key_hint"].as_str()), (Some(true), Some("Z789")), "{info}");
-    assert!(!info.to_string().contains("abc123XYZ789"), "ключ целиком не показываем");
-    let (st, v) = call(&c, "POST", "/api/dropbox/login/start", "");
-    assert_eq!(st, 200, "{v}");
-    let url = v["url"].as_str().unwrap();
-    assert!(url.starts_with("https://www.dropbox.com/oauth2/authorize") && url.contains("client_id=abc123XYZ789") && url.contains("token_access_type=offline"), "{url}");
-    assert_eq!(v["redirect"], "http://127.0.0.1:8484/");
-    // ответ с чужим state отвергается и сбрасывает начатый вход
-    let (st, v) = call(&c, "POST", "/api/google/login/finish", &json!({"redirect_url": "http://127.0.0.1:8484/?code=abc&state=WRONG"}).to_string());
-    assert_eq!(st, 400);
-    assert!(v["error"].as_str().unwrap().contains("does not match"), "{v}");
-    let _ = std::fs::remove_dir_all(&d);
-}
