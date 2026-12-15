@@ -386,7 +386,8 @@ pub fn root_for(conn: &Connection, acc: i64) -> Result<String, String> {
             return Ok(v);
         }
         let (label, email) = found.map(|a| (a.label, a.email)).unwrap_or_default();
-        return Ok(home()?.join(format!("GoogleDrive-{}", default_root_name(&label, &email))).to_string_lossy().into_owned());
+        let name = unique_root_name(conn, acc, &label, &email)?;
+        return Ok(home()?.join(format!("GoogleDrive-{name}")).to_string_lossy().into_owned());
     }
     if let Some(v) = get_raw(conn, &format!("root.{acc}"))?.filter(|v| !v.is_empty()) {
         return Ok(v);
@@ -396,6 +397,21 @@ pub fn root_for(conn: &Connection, acc: i64) -> Result<String, String> {
         other => other,
     };
     Ok(home()?.join(name).to_string_lossy().into_owned())
+}
+
+/// Default folder name for a later Google account, made unique against earlier ones: if an earlier
+/// Google account (not the first one, which uses the global `root`) has the same default name,
+/// the name gets the account id as a suffix (`name-<acc>`), so two accounts never share a folder.
+fn unique_root_name(conn: &Connection, acc: i64, label: &str, email: &str) -> Result<String, String> {
+    let n = default_root_name(label, email);
+    let google: Vec<Account> = accounts(conn)?.into_iter().filter(|a| a.provider == "google").collect();
+    let first = google.iter().map(|a| a.id).min();
+    for other in google.iter().filter(|a| a.id < acc && Some(a.id) != first) {
+        if default_root_name(&other.label, &other.email) == n {
+            return Ok(format!("{n}-{acc}"));
+        }
+    }
+    Ok(n)
 }
 
 /// True when `acc` has the smallest id among accounts of `provider`, or when `acc` is not an account at all.
@@ -1133,5 +1149,14 @@ mod tests {
         // (d) and root_for returns the written value
         assert_eq!(root_for(&c, second).unwrap(), "/tmp/culumbus-cr/Vlad");
         assert_eq!(root_for(&c, 1).unwrap(), "/tmp/culumbus-cr/Google");
+    }
+
+    #[test]
+    fn second_and_third_google_accounts_get_unique_default_roots() {
+        let c = mem(); // account 1 is the first Google account (uses the global `root`)
+        let two = ensure_account(&c, "a@x.test").unwrap();
+        let three = ensure_account(&c, "a@y.test").unwrap();
+        assert!(root_for(&c, two).unwrap().ends_with("/GoogleDrive-a"), "{}", root_for(&c, two).unwrap());
+        assert!(root_for(&c, three).unwrap().ends_with(&format!("/GoogleDrive-a-{three}")), "{}", root_for(&c, three).unwrap());
     }
 }
