@@ -1,0 +1,66 @@
+// Folders page: drive tree with checkboxes, expand arrows and a state chip per folder.
+import { T } from "../theme.slint";
+import { ListView } from "std-widgets.slint";
+import { Pill } from "../components.slint";
+import { TreeRow } from "../types.slint";
+
+export component FoldersPage inherits Rectangle {
+    in property <[TreeRow]> rows;
+    in property <string> title: "Папки";
+    in property <string> subtitle;
+    in property <string> root-text;
+    in property <string> notice; // non-empty: shown instead of the list (loading / error)
+    callback toggle-open(string);
+    callback toggle-check(string);
+
+    VerticalLayout {
+        padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px;
+        Text { text: root.title; color: T.text; font-size: 22px; font-weight: 800; }
+        Text { text: root.subtitle; color: T.muted; font-size: 13px; }
+        if root.root-text != "": Text { text: "Корень на компьютере: " + root.root-text; color: T.muted; font-size: 13px; overflow: elide; }
+        Rectangle { height: 8px; }
+        Rectangle {
+            vertical-stretch: 1;
+            background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
+            if root.notice != "": Text {
+                text: root.notice; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
+            }
+            if root.notice == "" && root.rows.length == 0: Text {
+                text: "Папок нет"; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
+            }
+            if root.notice == "": ListView {
+                for r in root.rows: Rectangle {
+                    height: 40px;
+                    Rectangle { y: 0; height: 1px; background: T.line; }
+                    HorizontalLayout {
+                        padding-left: 14px + r.depth * 22px; padding-right: 14px; spacing: 8px;
+                        Rectangle {
+                            width: 18px;
+                            Text {
+                                text: r.has-children ? (r.open ? "▾" : "▸") : "";
+                                color: T.muted; font-size: 14px; horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            if r.has-children: TouchArea { clicked => { root.toggle-open(r.path); } }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 18px; height: 18px; border-radius: 5px;
+                                border-width: 1.5px; border-color: T.muted;
+                                background: r.checked ? T.accent : transparent;
+                                opacity: r.disabled ? 0.45 : 1.0;
+                                Text { visible: r.checked; text: "✓"; color: white; font-size: 13px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                                if !r.disabled: TouchArea { clicked => { root.toggle-check(r.path); } }
+                            }
+                        }
+                        Text {
+                            text: r.name; color: T.text; font-size: 14px; font-weight: r.checked ? 700 : 400;
+                            vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+                        }
+                        VerticalLayout { alignment: center; Pill { text: r.chip; kind: r.chip-kind; visible: r.chip != ""; } }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,3 +1,5 @@
 // Shared data structs; re-exported from main.slint so Rust sees them via include_modules!().
 export struct Acc { ini: string, color: color, mail: string, kind: int, selected: bool }
 export struct LinkRow { name: string, path: string, status: string, kind: int }
+// One visible row of the folder tree; chip-kind: 0 ok, 1 warn, 2 err, 3 idle (as Pill).
+export struct TreeRow { path: string, name: string, depth: int, has-children: bool, open: bool, checked: bool, disabled: bool, chip: string, chip-kind: int }
