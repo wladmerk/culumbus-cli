@@ -1,0 +1,19 @@
+// Colour palette for the trial window. Light and dark values follow Palette.color-scheme.
+import { Palette } from "std-widgets.slint";
+
+export global T {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> bg: dark ? #171A1E : #F4F5FC;
+    out property <color> strip: dark ? #1B1F24 : #E4E6F8;
+    out property <color> nav: dark ? #131519 : #FAFAFF;
+    out property <color> card: dark ? #1F2328 : #FFFFFF;
+    out property <color> soft: dark ? #262B31 : #F3F4FF;
+    out property <color> line: dark ? #2F353C : #E1E4F4;
+    out property <color> text: dark ? #E6E8EB : #1E2355;
+    out property <color> muted: dark ? #A4ABB4 : #5A6088;
+    out property <color> faint: dark ? #7A828C : #8A90B5;
+    out property <color> accent: dark ? #6E9EE0 : #4B50D6;
+    out property <color> ok: dark ? #6FD8A8 : #17794F;
+    out property <color> warn: dark ? #F2C879 : #7A5200;
+    out property <color> err: dark ? #FF9F98 : #B3262B;
+}
