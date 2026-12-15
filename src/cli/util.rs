@@ -240,9 +240,17 @@ pub(crate) fn set_pause(paused: bool, json: bool, account: Option<String>) -> Re
         // Per-account pause is a setting in the database: the daemon reads it on every pass.
         let acc = config::resolve_account(&conn, Some(&arg))?;
         config::set_account_paused(&conn, acc, paused)?;
+        // Resuming one account does not lift a global pause: say so.
+        let global_on = !paused && config::is_paused(&conn);
         out(
             json,
-            || format!("{}: account {acc}", if paused { "paused" } else { "resumed" }),
+            || {
+                format!(
+                    "{}: account {acc}{}",
+                    if paused { "paused" } else { "resumed" },
+                    if global_on { " (global pause is still on)" } else { "" }
+                )
+            },
             || json!({"paused": paused, "account": acc}),
         );
         return Ok(0);

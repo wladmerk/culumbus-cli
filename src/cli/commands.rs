@@ -137,7 +137,7 @@ pub(crate) fn status(conn: &Connection, json: bool) -> Result<(), String> {
         println!("  PAUSED  : nothing syncs until `culumbus resume`{}", if live.is_none() { " (applies when the daemon starts)" } else { "" });
     }
     for (id, label) in &paused_accounts {
-        println!("paused  : account {id} ({label})");
+        println!("  paused  : account {id}{}", if label.is_empty() { String::new() } else { format!(" ({label})") });
     }
     if let Some(f) = live.as_ref().and_then(|d| d["watch_failed"].as_array()).filter(|a| !a.is_empty()) {
         println!("  no live watching (polling only): {}", f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "));
