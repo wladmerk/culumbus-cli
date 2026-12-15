@@ -162,6 +162,31 @@ fn settings_root_per_account() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[test]
+fn several_accounts_need_an_account_argument() {
+    let d = std::env::temp_dir().join(format!("culumbus-web11-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    fixture(&c);
+    {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        config::ensure_account(&conn, "second@x.test").unwrap();
+    }
+    // Two accounts and no `account` argument: the request is refused.
+    let (status, v) = call(&c, "GET", "/api/tree?path=", "");
+    assert_eq!(status, 400);
+    assert!(!v["error"].as_str().unwrap_or("").is_empty());
+    // Unknown account number.
+    let (status, _) = call(&c, "GET", "/api/settings?account=99", "");
+    assert_eq!(status, 400);
+    // Empty account value counts as not given.
+    let (status, _) = call(&c, "GET", "/api/settings?account=", "");
+    assert_eq!(status, 400);
+    // Existing account number is accepted.
+    let (status, _) = call(&c, "GET", "/api/settings?account=1", "");
+    assert_eq!(status, 200);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Тестовый Drive: R/{A/{a1, B/{b1}}, C/{c1}}; связь на A.
 fn fixture(c: &Ctx) {
     let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
