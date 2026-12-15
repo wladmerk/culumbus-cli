@@ -10,6 +10,7 @@ import { JournalPage } from "pages/journal.slint";
 import { SettingsPage } from "pages/settings.slint";
 import { HelpPage } from "pages/help.slint";
 import { FoldersPage } from "pages/folders.slint";
+import { LoginPage } from "pages/login.slint";
 
 export { Acc, LinkRow, ChangeRow, EventRow }
 
@@ -59,7 +60,18 @@ export component MainWindow inherits Window {
     callback settings-set-lang(int);
     callback settings-set-tray(bool);
     callback settings-set-autostart(bool);
-    callback open-login();
+    // Login page (Google sign-in)
+    in property <bool> lg-has-client;
+    in property <string> lg-hint;
+    in property <bool> lg-signed;
+    in property <string> lg-email;
+    in property <string> lg-redirect;
+    in property <string> lg-notice;
+    in property <string> lg-step;
+    in property <bool> lg-busy;
+    callback login-save-client(string, string);
+    callback login-start();
+    callback login-finish(string);
     callback journal-toggle-problems();
     callback journal-clear();
     callback journal-more();
@@ -69,14 +81,12 @@ export component MainWindow inherits Window {
     callback folders-toggle-check(string);
     callback select-account(int);
     callback toggle-pause();
-    callback add-account();
     callback sync-now();
-    callback relogin();
     in property <string> account-problem; // empty = account is fine
 
     VerticalLayout {
         // account strip
-        AccountStrip { accounts: root.accounts; paused: root.paused; z: 10; select(i) => { root.select-account(i); } add() => { root.add-account(); } }
+        AccountStrip { accounts: root.accounts; paused: root.paused; z: 10; select(i) => { root.select-account(i); } add() => { root.page = "login"; } }
         Rectangle { height: 1px; background: T.line; }
 
         HorizontalLayout {
@@ -104,7 +114,7 @@ export component MainWindow inherits Window {
                 links: root.links;
                 problem: root.account-problem;
                 sync-now() => { root.sync-now(); }
-                relogin() => { root.relogin(); }
+                relogin() => { root.page = "login"; }
             }
             if root.page == "journal": JournalPage {
                 rows: root.journal-rows;
@@ -130,7 +140,21 @@ export component MainWindow inherits Window {
                 set-tray(b) => { root.settings-set-tray(b); }
                 set-autostart(b) => { root.settings-set-autostart(b); }
                 open-help() => { root.page = "help"; }
-                open-login() => { root.open-login(); }
+                open-login() => { root.page = "login"; }
+            }
+            if root.page == "login": LoginPage {
+                has-client: root.lg-has-client;
+                client-hint: root.lg-hint;
+                signed-in: root.lg-signed;
+                email: root.lg-email;
+                redirect: root.lg-redirect;
+                notice: root.lg-notice;
+                step-text: root.lg-step;
+                busy: root.lg-busy;
+                save-client(i, s) => { root.login-save-client(i, s); }
+                start-login() => { root.login-start(); }
+                finish-login(a) => { root.login-finish(a); }
+                back() => { root.page = "settings"; }
             }
             // reached only from the Settings page button (no rail item)
             if root.page == "help": HelpPage { }

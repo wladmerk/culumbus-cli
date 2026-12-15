@@ -8,6 +8,7 @@ use pages::journal::JournalState;
 use pages::settings::{lang_code, SettingsState};
 use model::settings::conflict_value;
 use model::apply::Request;
+use model::google::{client_request, finish_request, open_url_request, parse_google, parse_start, start_request, GoogleInfo};
 use model::log::{parse_events, Page};
 use serde_json::{json, Value};
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::{mpsc::{channel, Sender}, Arc}, time::Duration};
@@ -29,6 +30,36 @@ type Applied = (i64, Vec<String>, Vec<String>);
 enum SettingsMsg {
     Loaded { settings: Result<Value, String>, autostart: Result<Value, String> },
     Saved { key: String, value: String, result: Result<Value, String> },
+}
+
+/// Login page state shown in the window.
+#[derive(Default)]
+struct LoginUi { info: GoogleInfo, notice: String, step: String, busy: bool, loaded: bool }
+
+/// Messages from login worker threads to the UI thread.
+enum LoginMsg {
+    Info(Result<Value, String>),
+    Done { what: &'static str, result: Result<Value, String> },
+}
+
+fn refresh_login(ui: &MainWindow, st: &LoginUi) {
+    ui.set_lg_has_client(st.info.client);
+    ui.set_lg_hint(st.info.client_hint.clone().into());
+    ui.set_lg_signed(st.info.signed_in);
+    ui.set_lg_email(st.info.email.clone().into());
+    ui.set_lg_redirect(st.info.redirect.clone().into());
+    ui.set_lg_notice(st.notice.clone().into());
+    ui.set_lg_step(st.step.clone().into());
+    ui.set_lg_busy(st.busy);
+}
+
+/// Runs one POST in a worker thread and reports it as `Done { what }`.
+fn spawn_login_post(api: &Arc<Api>, tx: &Sender<LoginMsg>, what: &'static str, req: Request) {
+    let (api, tx) = (api.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let result = api.post_json(&req.path, &req.body);
+        let _ = tx.send(LoginMsg::Done { what, result });
+    });
 }
 
 slint::include_modules!();
@@ -249,6 +280,69 @@ fn main() {
             save_setting(&ui, &api, &stx, &st, "autostart", v, Ok(SettingsState::autostart_request(on)));
         });
     }
+    let login = Rc::new(RefCell::new(LoginUi::default()));
+    let (gtx, grx) = channel::<LoginMsg>();
+    {
+        let (api, ui_w, st, gtx) = (api.clone(), ui.as_weak(), login.clone(), gtx.clone());
+        ui.on_login_save_client(move |id, secret| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            match client_request(id.as_str(), secret.as_str()) {
+                Err(e) => st.borrow_mut().notice = e,
+                Ok(req) => {
+                    st.borrow_mut().busy = true;
+                    spawn_login_post(&api, &gtx, "client", req);
+                }
+            }
+            refresh_login(&ui, &st.borrow());
+        });
+    }
+    {
+        let (api, ui_w, st, gtx) = (api.clone(), ui.as_weak(), login.clone(), gtx.clone());
+        ui.on_login_start(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            if !st.borrow().info.client {
+                st.borrow_mut().notice = "Сначала сохраните ключи".into();
+            } else {
+                {
+                    let mut s = st.borrow_mut();
+                    s.busy = true;
+                    s.notice.clear();
+                }
+                let (api, gtx) = (api.clone(), gtx.clone());
+                std::thread::spawn(move || {
+                    let req = start_request();
+                    // start the flow, then ask the daemon to open the address in the desktop browser
+                    let result = api
+                        .post_json(&req.path, &req.body)
+                        .and_then(|v| parse_start(&v))
+                        .and_then(|url| {
+                            let o = open_url_request(&url);
+                            api.post_json(&o.path, &o.body)
+                        });
+                    let _ = gtx.send(LoginMsg::Done { what: "start", result });
+                });
+            }
+            refresh_login(&ui, &st.borrow());
+        });
+    }
+    {
+        let (api, ui_w, st, gtx) = (api.clone(), ui.as_weak(), login.clone(), gtx.clone());
+        ui.on_login_finish(move |addr| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            match finish_request(addr.as_str()) {
+                Err(e) => st.borrow_mut().notice = e,
+                Ok(req) => {
+                    {
+                        let mut s = st.borrow_mut();
+                        s.busy = true;
+                        s.notice.clear();
+                    }
+                    spawn_login_post(&api, &gtx, "finish", req);
+                }
+            }
+            refresh_login(&ui, &st.borrow());
+        });
+    }
     let (atx, arx) = channel::<Applied>();
     let (ltx, lrx) = std::sync::mpsc::channel::<Loaded>();
 
@@ -362,6 +456,8 @@ fn main() {
         let (journal, journal_model, jtx) = (journal.clone(), journal_model.clone(), jtx.clone());
         let mut ticks = 0u32;
         let (settings, stx) = (settings.clone(), stx.clone());
+        let (login, gtx) = (login.clone(), gtx.clone());
+        let (mut g_ticks, mut g_inflight) = (0u32, false);
         let (mut s_ticks, mut s_inflight) = (0u32, false);
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
             let mut newest = None;
@@ -461,6 +557,57 @@ fn main() {
                             Err(e) => settings.borrow_mut().failed(&e),
                         }
                         refresh_settings(&ui, &settings.borrow(), with_poll);
+                    }
+                }
+            }
+            // login: load on first open, then every 2 s while open to notice a finished sign-in
+            if ui.get_page() == "login" {
+                g_ticks += 1;
+                if !g_inflight && (!login.borrow().loaded || g_ticks >= 8) {
+                    g_ticks = 0;
+                    g_inflight = true;
+                    let (api, gtx) = (api.clone(), gtx.clone());
+                    std::thread::spawn(move || {
+                        let _ = gtx.send(LoginMsg::Info(api.get("/api/google")));
+                    });
+                }
+            } else {
+                g_ticks = 0;
+            }
+            while let Ok(msg) = grx.try_recv() {
+                match msg {
+                    LoginMsg::Info(res) => {
+                        g_inflight = false;
+                        let mut st = login.borrow_mut();
+                        st.loaded = true;
+                        match res {
+                            Ok(v) => {
+                                let info = parse_google(&v);
+                                if info.signed_in && !st.info.signed_in && !st.step.is_empty() {
+                                    st.step = "Готово: вход выполнен".into();
+                                }
+                                st.info = info;
+                            }
+                            Err(e) => st.notice = format!("Не удалось загрузить состояние входа: {e}"),
+                        }
+                        drop(st);
+                        refresh_login(&ui, &login.borrow());
+                    }
+                    LoginMsg::Done { what, result } => {
+                        {
+                            let mut st = login.borrow_mut();
+                            st.busy = false;
+                            match (what, result) {
+                                (_, Err(e)) => st.notice = e,
+                                ("client", Ok(_)) => st.notice.clear(),
+                                ("start", Ok(_)) => st.step = "Откройте страницу входа в браузере и разрешите доступ".into(),
+                                ("finish", Ok(_)) => st.step = "Проверяю вход…".into(),
+                                _ => {}
+                            }
+                            // reload the state right away (also after errors: the daemon may have changed it)
+                            st.loaded = false;
+                        }
+                        refresh_login(&ui, &login.borrow());
                     }
                 }
             }
