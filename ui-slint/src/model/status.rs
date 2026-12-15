@@ -3,17 +3,48 @@ use crate::api::Api;
 use serde_json::Value;
 
 #[derive(Clone, Default)]
+pub struct Totals {
+    pub links: i64,
+    pub items: i64,
+    pub size: i64,
+    pub disk_free: Option<i64>,
+}
+
+#[derive(Clone, Default)]
 pub struct Snap {
     pub accounts: Vec<(i64, String, String, i32)>, // id, initial, email, kind
     pub links: Vec<(i64, String, String, String, i32)>, // account, name, path, status, kind
     pub paused: bool,
     pub version: String,
     pub connected: bool,
+    pub totals: Totals,
+}
+
+/// Formats a byte count with binary units (B, KB, MB, GB, TB); negative counts count as zero.
+pub fn fmt_size(bytes: i64) -> String {
+    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let n = bytes.max(0);
+    if n < 1024 {
+        return format!("{n} B");
+    }
+    let (mut v, mut i) = (n as f64, 0);
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    format!("{v:.1} {}", U[i])
 }
 
 /// Builds the snapshot from an already-fetched `/api/status` JSON value.
 pub fn parse_status(st: &Value) -> Snap {
-    let mut s = Snap { connected: true, version: st["version"].as_str().unwrap_or("").to_string(), paused: st["paused"].as_bool().unwrap_or(false), ..Default::default() };
+    let t = &st["totals"];
+    let totals = Totals {
+        links: t["links"].as_i64().unwrap_or(0),
+        items: t["items"].as_i64().unwrap_or(0),
+        size: t["size"].as_i64().unwrap_or(0),
+        disk_free: t["disk_free"].as_i64(),
+    };
+    let mut s = Snap { connected: true, version: st["version"].as_str().unwrap_or("").to_string(), paused: st["paused"].as_bool().unwrap_or(false), totals, ..Default::default() };
     let reports = st["last_pass"]["result"]["reports"].as_array().cloned().unwrap_or_default();
     for a in st["accounts"].as_array().cloned().unwrap_or_default() {
         let mail = a["email"].as_str().unwrap_or("?").to_string();
@@ -91,5 +122,31 @@ mod tests {
         assert!(s.connected);
         assert!(s.accounts.is_empty() && s.links.is_empty());
         assert!(!s.paused);
+    }
+
+    #[test]
+    fn formats_sizes_with_binary_units() {
+        assert_eq!(fmt_size(0), "0 B");
+        assert_eq!(fmt_size(1023), "1023 B");
+        assert_eq!(fmt_size(1536), "1.5 KB");
+        assert_eq!(fmt_size(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(fmt_size(5 * 1024 * 1024 * 1024), "5.0 GB");
+        assert_eq!(fmt_size(-5), "0 B");
+    }
+
+    #[test]
+    fn parses_totals() {
+        let st = json!({"totals": {"links": 3, "items": 120, "size": 2048, "disk_free": 1048576}});
+        let s = parse_status(&st);
+        assert_eq!(s.totals.links, 3);
+        assert_eq!(s.totals.items, 120);
+        assert_eq!(s.totals.size, 2048);
+        assert_eq!(s.totals.disk_free, Some(1048576));
+
+        let s = parse_status(&json!({}));
+        assert_eq!(s.totals.links, 0);
+        assert_eq!(s.totals.items, 0);
+        assert_eq!(s.totals.size, 0);
+        assert_eq!(s.totals.disk_free, None);
     }
 }
