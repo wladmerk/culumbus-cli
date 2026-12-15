@@ -95,11 +95,18 @@ pub(crate) fn status(conn: &Connection, json: bool) -> Result<(), String> {
     let mut links = config::links(conn)?;
     links.extend(config::pick_links(conn)?);
     let signed_in = config::dir().map(|d| config::any_token_in(&d)).unwrap_or(false);
+    // Accounts paused on their own (`culumbus pause --account N`); the global pause is shown separately.
+    let paused_accounts: Vec<(i64, String)> = config::accounts(conn)?
+        .into_iter()
+        .filter(|a| config::is_account_paused(conn, a.id))
+        .map(|a| (a.id, a.label))
+        .collect();
     if json {
         println!(
             "{}",
             json!({"signed_in": signed_in, "daemon": live, "links": links.len(), "last_pass": last,
-                   "conflict": config::get(conn, "conflict")?, "poll_interval": config::get(conn, "poll-interval")?})
+                   "conflict": config::get(conn, "conflict")?, "poll_interval": config::get(conn, "poll-interval")?,
+                   "paused_accounts": paused_accounts.iter().map(|(id, _)| *id).collect::<Vec<i64>>()})
         );
         return Ok(());
     }
@@ -128,6 +135,9 @@ pub(crate) fn status(conn: &Connection, json: bool) -> Result<(), String> {
     }
     if paused_flag {
         println!("  PAUSED  : nothing syncs until `culumbus resume`{}", if live.is_none() { " (applies when the daemon starts)" } else { "" });
+    }
+    for (id, label) in &paused_accounts {
+        println!("paused  : account {id} ({label})");
     }
     if let Some(f) = live.as_ref().and_then(|d| d["watch_failed"].as_array()).filter(|a| !a.is_empty()) {
         println!("  no live watching (polling only): {}", f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "));
