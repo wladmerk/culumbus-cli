@@ -6,6 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 mod api;
 mod model;
+mod pages;
 
 use model::status::{fmt_size, snapshot, Snap};
 
