@@ -222,7 +222,15 @@ pub fn find_or_add_account(conn: &Connection, provider: &str, email: &str) -> Re
         params![provider, email],
     )
     .map_err(e)?;
-    Ok(conn.last_insert_rowid())
+    let id = conn.last_insert_rowid();
+    // Freeze the computed root of a later Google account, so a label change or removal of another
+    // account cannot move it. Errors are ignored: the root then stays computed.
+    if provider == "google" && !is_first_of_provider(conn, id, provider)? {
+        if let Ok(r) = root_for(conn, id) {
+            let _ = set_root_for(conn, id, &r);
+        }
+    }
+    Ok(id)
 }
 
 /// Есть ли вход хоть в один аккаунт (токен нового или прежнего места).
@@ -851,6 +859,21 @@ mod tests {
         c.execute_batch(crate::db::SCHEMA).unwrap();
         c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,'a','',0)", []).unwrap();
         c
+    }
+
+    #[test]
+    fn new_google_account_root_is_frozen() {
+        let c = mem();
+        let two = ensure_account(&c, "a@x.test").unwrap();
+        let three = ensure_account(&c, "a@y.test").unwrap();
+        assert!(get_raw(&c, &format!("root.{two}")).unwrap().unwrap().ends_with("/GoogleDrive-a"));
+        assert!(get_raw(&c, &format!("root.{three}")).unwrap().unwrap().ends_with("/GoogleDrive-a-3"));
+        let before = root_for(&c, two).unwrap();
+        c.execute("UPDATE accounts SET label='Renamed' WHERE id=2", []).unwrap();
+        assert_eq!(root_for(&c, two).unwrap(), before);
+        c.execute("DELETE FROM accounts WHERE id=2", []).unwrap();
+        assert!(root_for(&c, three).unwrap().ends_with("/GoogleDrive-a-3"));
+        assert_eq!(get_raw(&c, "root.1").unwrap(), None);
     }
 
     #[test]
