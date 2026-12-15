@@ -407,7 +407,8 @@ fn unique_root_name(conn: &Connection, acc: i64, label: &str, email: &str) -> Re
     let google: Vec<Account> = accounts(conn)?.into_iter().filter(|a| a.provider == "google").collect();
     let first = google.iter().map(|a| a.id).min();
     for other in google.iter().filter(|a| a.id < acc && Some(a.id) != first) {
-        if default_root_name(&other.label, &other.email) == n {
+        // Compare with the FINAL name of the earlier account (it may carry a suffix itself).
+        if unique_root_name(conn, other.id, &other.label, &other.email)? == n {
             return Ok(format!("{n}-{acc}"));
         }
     }
@@ -426,6 +427,14 @@ fn is_first_of_provider(conn: &Connection, acc: i64, provider: &str) -> Result<b
 
 pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, String> {
     let v = set_normalized_root(value)?;
+    // A root must not equal or nest with the root of any other account.
+    for other in accounts(conn)?.into_iter().filter(|a| a.id != acc) {
+        if let Ok(r) = root_for(conn, other.id) {
+            if !r.is_empty() && overlaps(&v, &r) {
+                return Err(format!("{} overlaps the root of account {} ({})", v, other.id, other.label));
+            }
+        }
+    }
     let provider = accounts(conn)?.into_iter().find(|a| a.id == acc).map(|a| a.provider).unwrap_or_else(|| "google".into());
     if provider == "google" {
         if is_first_of_provider(conn, acc, &provider)? {
@@ -1099,7 +1108,7 @@ mod tests {
         put_raw(&c, "root", "/tmp/culumbus-2a/root").unwrap();
         set_root_files(&c, g, true).unwrap();
         assert_eq!(root_for(&c, d).unwrap(), format!("{}/OneDrive", std::env::var("HOME").unwrap()), "у другого облака свой корень по умолчанию");
-        set_root_for(&c, d, "/tmp/culumbus-2a/root").unwrap();
+        put_raw(&c, &format!("root.{d}"), "/tmp/culumbus-2a/root").unwrap(); // bypass the overlap check on purpose
         assert!(set_root_files(&c, d, true).is_err(), "та же локальная корневая папка занята");
         assert!(root_files_link(&c, d).unwrap().is_none());
         assert_eq!(root_files_links(&c).unwrap().len(), 1);
@@ -1158,5 +1167,31 @@ mod tests {
         let three = ensure_account(&c, "a@y.test").unwrap();
         assert!(root_for(&c, two).unwrap().ends_with("/GoogleDrive-a"), "{}", root_for(&c, two).unwrap());
         assert!(root_for(&c, three).unwrap().ends_with(&format!("/GoogleDrive-a-{three}")), "{}", root_for(&c, three).unwrap());
+    }
+
+    #[test]
+    fn four_google_accounts_get_pairwise_unique_roots() {
+        let c = mem();
+        let two = ensure_account(&c, "a@x.test").unwrap();
+        let three = ensure_account(&c, "a@y.test").unwrap();
+        let r2 = root_for(&c, two).unwrap();
+        assert!(r2.ends_with("/GoogleDrive-a"), "{r2}");
+        let four = ensure_account(&c, "a-3@z.test").unwrap();
+        assert_eq!(root_for(&c, two).unwrap(), r2); // stable after adding later accounts
+        let r3 = root_for(&c, three).unwrap();
+        assert!(r3.ends_with("/GoogleDrive-a-3"), "{r3}");
+        assert_ne!(root_for(&c, four).unwrap(), r3);
+    }
+
+    #[test]
+    fn set_root_rejects_overlap_with_other_accounts() {
+        let c = mem();
+        put_raw(&c, "root", "/tmp/culumbus-cr/Google").unwrap();
+        let second = ensure_account(&c, "b@x.test").unwrap();
+        let e1 = set_root_for(&c, second, "/tmp/culumbus-cr/Google").unwrap_err();
+        assert!(e1.contains("overlaps"), "{e1}");
+        assert!(set_root_for(&c, second, "/tmp/culumbus-cr/Google/sub").unwrap_err().contains("overlaps"));
+        assert_eq!(set_root_for(&c, second, "/tmp/culumbus-cr/Googlex").unwrap(), "/tmp/culumbus-cr/Googlex");
+        assert_eq!(set_root_for(&c, second, "/tmp/culumbus-cr/Other").unwrap(), "/tmp/culumbus-cr/Other");
     }
 }
