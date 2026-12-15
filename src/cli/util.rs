@@ -234,8 +234,19 @@ pub(crate) fn report_from_json(v: &Value) -> Report {
     }
 }
 
-pub(crate) fn set_pause(paused: bool, json: bool) -> Result<u8, String> {
+pub(crate) fn set_pause(paused: bool, json: bool, account: Option<String>) -> Result<u8, String> {
     let conn = db()?;
+    if let Some(arg) = account {
+        // Per-account pause is a setting in the database: the daemon reads it on every pass.
+        let acc = config::resolve_account(&conn, Some(&arg))?;
+        config::set_account_paused(&conn, acc, paused)?;
+        out(
+            json,
+            || format!("{}: account {acc}", if paused { "paused" } else { "resumed" }),
+            || json!({"paused": paused, "account": acc}),
+        );
+        return Ok(0);
+    }
     if daemon::is_running() {
         let r = daemon::request(&json!({"cmd": if paused { "pause" } else { "resume" }}), Duration::from_secs(30))?;
         if r["ok"].as_bool() != Some(true) {

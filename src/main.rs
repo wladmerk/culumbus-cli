@@ -28,8 +28,11 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<u8, String> {
     let json = cli.json;
-    if matches!(cli.cmd, Cmd::Pause | Cmd::Resume) {
-        return set_pause(matches!(cli.cmd, Cmd::Pause), json);
+    if let Cmd::Pause { account } = cli.cmd {
+        return set_pause(true, json, account);
+    }
+    if let Cmd::Resume { account } = cli.cmd {
+        return set_pause(false, json, account);
     }
     match cli.cmd {
         Cmd::Daemon => daemon::run().map(|_| 0),
@@ -50,7 +53,7 @@ fn run(cli: Cli) -> Result<u8, String> {
         Cmd::Remove { drive_path, account } => remove_cmd(json, drive_path, account),
         Cmd::Exclude { drive_path, account } => exclude_cmd(json, drive_path, account),
         Cmd::Include { drive_path, account } => include_cmd(json, drive_path, account),
-        Cmd::Pause | Cmd::Resume => unreachable!("handled below"),
+        Cmd::Pause { .. } | Cmd::Resume { .. } => unreachable!("handled above"),
         Cmd::Ui { print, start, tailscale } => ui_cmd(json, print, start, tailscale),
         Cmd::Report { title, note, with_paths, output, github, yes } => report_cmd(json, title, note, with_paths, output, github, yes),
         Cmd::Log { limit, link, kind, problems, clear } => log_cmd(json, limit, link, kind, problems, clear),

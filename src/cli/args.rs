@@ -369,10 +369,18 @@ sign in and agree, and Google sends that browser to an address that does not loa
                       is running stops between two actions (what is done stays done). The pause survives a restart of \
                       the daemon. While paused, `culumbus sync` refuses (`--dry-run` still works). Undo with `culumbus resume`."
     )]
-    Pause,
+    Pause {
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one. Without it the pause is global
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Resume synchronization after a pause
     #[command(long_about = "Clear the pause and check everything right away.")]
-    Resume,
+    Resume {
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one. Without it the pause is global
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Ignore rules: files that must never be synced
     #[command(
         long_about = "Files matching an ignore rule are left out of the sync on both sides: not uploaded, not downloaded, \
