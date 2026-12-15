@@ -158,7 +158,25 @@ pub fn autostart_enabled() -> bool {
 /// Путь к окну (AppImage), записанный самим окном.
 fn window_cmd() -> Option<String> {
     let p = home().ok()?.join(".config/culumbus/window-cmd");
-    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
+        .or_else(|| ui_binary().map(|b| b.to_string_lossy().into_owned()))
+}
+
+/// First regular executable file `name` in the `:`-separated `path_var`.
+pub fn find_in_path(name: &str, path_var: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    path_var.split(':').filter(|d| !d.is_empty()).map(|d| std::path::Path::new(d).join(name)).find(|p| std::fs::metadata(p).map_or(false, |m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+/// The packaged Slint window (`culumbus-ui`): in PATH, then the usual install places.
+pub fn ui_binary() -> Option<PathBuf> {
+    find_in_path("culumbus-ui", &std::env::var("PATH").unwrap_or_default()).or_else(|| {
+        let local = home().ok().map(|h| h.join(".local/bin"));
+        [Some(PathBuf::from("/usr/bin")), local].into_iter().flatten().map(|d| d.join("culumbus-ui")).find(|p| find_in_path("culumbus-ui", &p.parent().unwrap().to_string_lossy()).is_some())
+    })
 }
 
 /// Автозапуск через службу systemd: она работает в любой среде (Hyprland, GNOME, KDE) и не зависит от того, читает ли
@@ -206,6 +224,26 @@ pub fn save_report(text: &str) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn find_in_path_picks_first_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("culumbus-fip-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        for (d, n, m) in [(&a, "tool", 0o644), (&b, "tool", 0o755), (&a, "plain", 0o644), (&a, "both", 0o755), (&b, "both", 0o755)] {
+            std::fs::write(d.join(n), "x").unwrap();
+            std::fs::set_permissions(d.join(n), std::fs::Permissions::from_mode(m)).unwrap();
+        }
+        let pv = format!("{}:{}", a.display(), b.display());
+        assert_eq!(super::find_in_path("tool", &pv), Some(b.join("tool")));
+        assert_eq!(super::find_in_path("both", &pv), Some(a.join("both")));
+        assert_eq!(super::find_in_path("plain", &pv), None);
+        assert_eq!(super::find_in_path("nope", &pv), None);
+        assert_eq!(super::find_in_path("both", ""), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     use super::*;
 
     #[test]
