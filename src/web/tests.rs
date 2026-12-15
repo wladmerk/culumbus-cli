@@ -107,6 +107,22 @@ fn status_and_settings_api() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[test]
+fn status_accounts_have_root_links_and_paused() {
+    let d = std::env::temp_dir().join(format!("culumbus-web9-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    fixture(&c);
+    let ck = format!("culumbus={}", c.token);
+    let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
+    let (r, _) = handle(&c, &req("GET", "/api/status", &hdr));
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    let a = &v["accounts"][0];
+    assert!(a["root"].is_string());
+    assert_eq!(a["links"], 1);
+    assert_eq!(a["paused"].as_bool(), Some(false));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Тестовый Drive: R/{A/{a1, B/{b1}}, C/{c1}}; связь на A.
 fn fixture(c: &Ctx) {
     let conn = state::open_db(&c.db.to_string_lossy()).unwrap();

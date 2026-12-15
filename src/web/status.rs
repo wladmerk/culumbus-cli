@@ -41,7 +41,14 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let accounts: Vec<Value> = config::accounts(&conn)
         .unwrap_or_default()
         .iter()
-        .map(|a| json!({"id": a.id, "provider": a.provider, "email": a.email, "label": a.label, "state": a.state, "signed_in": config::has_token_in(&ctx.dir, a.id)}))
+        .map(|a| {
+            json!({"id": a.id, "provider": a.provider, "email": a.email, "label": a.label, "state": a.state,
+                   "signed_in": config::has_token_in(&ctx.dir, a.id),
+                   "root": config::root_for(&conn, a.id).unwrap_or_default(),
+                   "links": links.iter().filter(|l| l.account_id == a.id).count(),
+                   // per-account pause comes later (card C-11)
+                   "paused": false})
+        })
         .collect();
     let free = links.first().and_then(|l| disk_free(&l.local_dir));
     st["ok"] = json!(true);
