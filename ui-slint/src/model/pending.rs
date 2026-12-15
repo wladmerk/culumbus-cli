@@ -16,6 +16,9 @@ pub struct Pending { pub changes: HashMap<String, Change> }
 
 /// Actions behind the pending changes (Drive paths). In JS the order is the Map insertion
 /// order; HashMap has none, so every list is sorted by path here.
+/// Group order (remove, exclude, add, include) is what matters to the daemon; order inside a
+/// group is not; paths are sorted for determinism. For `add` take mode/local from
+/// `changes[path]` (Custom needs `local.trim()` starting with '/').
 #[derive(Default, Debug, PartialEq)]
 pub struct Ops { pub remove: Vec<String>, pub exclude: Vec<String>, pub add: Vec<String>, pub include: Vec<String> }
 
@@ -67,6 +70,8 @@ impl Pending {
         let mut ops = Ops::default();
         for (path, p) in &self.changes {
             let Some(n) = tree.nodes.get(path) else { continue };
+            // An ancestor's decision already covers this path; a separate op would overlap it.
+            if self.inherited(tree, path).is_some() { continue; }
             let list = if p.want {
                 if n.state == "none" { &mut ops.add }
                 else if n.state == "excluded" && n.exclusion_root { &mut ops.include }
@@ -162,6 +167,64 @@ mod tests {
         assert!(p.is_disabled(&t, &t.nodes["A"], true));
         assert!(p.is_disabled(&t, &t.nodes["E"], false));
         assert!(p.is_disabled(&t, &t.nodes["P"], false));
+    }
+
+    #[test]
+    fn classify_skips_child_of_added_parent() {
+        let t = tree(vec![node("A", "none"), node("A/x", "none")]);
+        let mut p = Pending::default();
+        p.changes.insert("A".into(), want(true));
+        p.changes.insert("A/x".into(), want(true));
+        let ops = p.classify(&t);
+        assert_eq!(ops.add, vec!["A".to_string()]);
+        assert!(ops.remove.is_empty() && ops.exclude.is_empty() && ops.include.is_empty());
+    }
+
+    #[test]
+    fn classify_skips_exclude_under_removed_link() {
+        let mut a = node("A", "synced");
+        a.link_root = true;
+        let t = tree(vec![a, node("A/x", "synced")]);
+        let mut p = Pending::default();
+        p.changes.insert("A/x".into(), want(false));
+        p.changes.insert("A".into(), want(false));
+        let ops = p.classify(&t);
+        assert_eq!(ops.remove, vec!["A".to_string()]);
+        assert!(ops.exclude.is_empty());
+    }
+
+    #[test]
+    fn own_mark_of_child_wins_over_inherited() {
+        let t = tree(vec![node("A", "none"), node("A/x", "synced")]);
+        let mut p = Pending::default();
+        p.changes.insert("A".into(), want(true));
+        p.changes.insert("A/x".into(), want(false));
+        let x = &t.nodes["A/x"];
+        assert_eq!(p.inherited(&t, "A/x"), Some(true));
+        assert!(!p.cur_checked(&t, x));
+        assert!(p.is_disabled(&t, x, false));
+    }
+
+    #[test]
+    fn toggle_of_child_under_added_parent_makes_no_change() {
+        let t = tree(vec![node("A", "none"), node("A/y", "none")]);
+        let mut p = Pending::default();
+        p.changes.insert("A".into(), want(true));
+        let y = t.nodes["A/y"].clone();
+        assert!(p.is_disabled(&t, &y, false));
+        p.toggle(&t, &y);
+        assert!(!p.changes.contains_key("A/y"));
+    }
+
+    #[test]
+    fn partial_without_links_is_checked_and_toggles_to_exclude() {
+        let t = tree(vec![node("P", "partial")]);
+        let n = t.nodes["P"].clone();
+        assert!(Pending::orig_checked(&n));
+        let mut p = Pending::default();
+        p.toggle(&t, &n);
+        assert_eq!(p.changes.get("P"), Some(&want(false)));
+        assert_eq!(p.classify(&t).exclude, vec!["P".to_string()]);
     }
 
     #[test]
