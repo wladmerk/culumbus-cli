@@ -3,3 +3,6 @@ pub mod tree;
 pub mod log;
 pub mod settings;
 pub mod fs;
+pub mod conflicts;
+
+pub mod pending;

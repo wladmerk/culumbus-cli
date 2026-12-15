@@ -1,6 +1,7 @@
 //! Parsing of the daemon's `GET /api/tree` answer (see src/web/drive_tree.rs).
 
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 /// One Drive row. Missing answer fields become "", 0 or false.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -95,5 +96,114 @@ mod tests {
         let c = parse_children(&json!({"ok": true, "path": "A", "disk_free": null}));
         assert!(c.nodes.is_empty());
         assert_eq!((c.root.as_str(), c.disk_free), ("", None));
+    }
+}
+
+/// Folder tree state kept outside Slint: child folders per parent, expanded folders.
+#[derive(Default)]
+pub struct TreeState {
+    pub nodes: HashMap<String, Node>,
+    /// Parent path ("" for the root) -> paths of its child folders, in answer order.
+    pub kids: HashMap<String, Vec<String>>,
+    pub open: HashSet<String>,
+}
+
+/// One visible line of the folder tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub path: String,
+    pub name: String,
+    pub depth: i32,
+    pub has_children: bool,
+    pub open: bool,
+    pub state: String,
+}
+
+impl TreeState {
+    /// Stores all nodes of one answer and the child folders of `parent`.
+    pub fn apply_children(&mut self, parent: &str, c: &Children) {
+        for n in &c.nodes {
+            self.nodes.insert(n.path.clone(), n.clone());
+        }
+        let folders = c.nodes.iter().filter(|n| n.folder).map(|n| n.path.clone()).collect();
+        self.kids.insert(parent.to_string(), folders);
+    }
+
+    /// Flips the expanded state of `path`; returns true when it is now open.
+    pub fn toggle_open(&mut self, path: &str) -> bool {
+        if self.open.remove(path) {
+            false
+        } else {
+            self.open.insert(path.to_string());
+            true
+        }
+    }
+
+    /// True when the children of folder `path` have not been loaded yet.
+    pub fn needs_load(&self, path: &str) -> bool {
+        !self.kids.contains_key(path)
+    }
+
+    /// Visible folder rows in display order (depth-first from the root). Files are not included.
+    pub fn flatten(&self) -> Vec<Row> {
+        let mut out = Vec::new();
+        self.push_rows("", 0, &mut out);
+        out
+    }
+
+    fn push_rows(&self, parent: &str, depth: i32, out: &mut Vec<Row>) {
+        let Some(list) = self.kids.get(parent) else { return };
+        for path in list {
+            let n = self.nodes.get(path).cloned().unwrap_or_default();
+            let open = self.open.contains(path);
+            out.push(Row {
+                path: path.clone(), name: n.name, depth, has_children: n.has_children,
+                open, state: n.state,
+            });
+            if open {
+                self.push_rows(path, depth + 1, out);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn answer(v: Value) -> Children {
+        parse_children(&v)
+    }
+
+    #[test]
+    fn root_lists_only_folders() {
+        let mut t = TreeState::default();
+        t.apply_children("", &answer(json!({"children": [
+            {"name": "A", "path": "A", "folder": true},
+            {"name": "B", "path": "B", "folder": true, "has_children": true, "state": "synced"},
+            {"name": "f.txt", "path": "f.txt", "folder": false}]})));
+        let rows = t.flatten();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.depth == 0));
+        assert_eq!(rows[1], Row { path: "B".into(), name: "B".into(), depth: 0, has_children: true,
+            open: false, state: "synced".into() });
+        assert!(t.nodes.contains_key("f.txt"));
+    }
+
+    #[test]
+    fn expanding_shows_children_and_closing_hides_them() {
+        let mut t = TreeState::default();
+        t.apply_children("", &answer(json!({"children": [{"name": "A", "path": "A", "folder": true}]})));
+        assert!(t.toggle_open("A"));
+        assert!(t.needs_load("A"));
+        t.apply_children("A", &answer(json!({"children": [
+            {"name": "x", "path": "A/x", "folder": true},
+            {"name": "y", "path": "A/y", "folder": true}]})));
+        let paths: Vec<(String, i32)> = t.flatten().into_iter().map(|r| (r.path, r.depth)).collect();
+        assert_eq!(paths, vec![("A".to_string(), 0), ("A/x".to_string(), 1), ("A/y".to_string(), 1)]);
+        assert!(!t.needs_load("A"));
+        assert!(!t.toggle_open("A"));
+        assert_eq!(t.flatten().len(), 1);
     }
 }
