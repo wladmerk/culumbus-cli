@@ -440,6 +440,18 @@ fn is_first_of_provider(conn: &Connection, acc: i64, provider: &str) -> Result<b
 }
 
 pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, String> {
+    if value.trim().is_empty() {
+        // Empty value: reset an explicit `root.<id>` to the computed default.
+        if get_raw(conn, &format!("root.{acc}"))?.is_some() {
+            conn.execute("DELETE FROM settings WHERE key=?1", [format!("root.{acc}")]).map_err(e)?;
+            return root_for(conn, acc);
+        }
+        let provider = accounts(conn)?.into_iter().find(|a| a.provider == "google" && a.id == acc);
+        if provider.is_some() && is_first_of_provider(conn, acc, "google")? {
+            return set(conn, "root", "");
+        }
+        return root_for(conn, acc);
+    }
     let v = set_normalized_root(value)?;
     check_root_overlap(conn, &v, Some(acc))?;
     let provider = accounts(conn)?.into_iter().find(|a| a.id == acc).map(|a| a.provider).unwrap_or_else(|| "google".into());
@@ -471,7 +483,24 @@ fn check_root_overlap(conn: &Connection, v: &str, skip: Option<i64>) -> Result<(
 fn set_normalized_root(value: &str) -> Result<String, String> {
     let p = Path::new(value);
     let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map_err(|x| x.to_string())?.join(p) };
-    Ok(abs.to_string_lossy().trim_end_matches('/').to_string())
+    Ok(normalize_lexical(&abs))
+}
+
+/// Lexical normalization of an absolute path (no filesystem access): drops `.`, resolves `..`
+/// (never above `/`), collapses repeated and trailing slashes.
+fn normalize_lexical(p: &Path) -> String {
+    use std::path::Component;
+    let mut parts: Vec<String> = Vec::new();
+    for c in p.components() {
+        match c {
+            Component::Normal(x) => parts.push(x.to_string_lossy().into_owned()),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            _ => {}
+        }
+    }
+    format!("/{}", parts.join("/")).trim_end_matches('/').to_string()
 }
 
 pub fn get_raw(conn: &Connection, key: &str) -> Result<Option<String>, String> {
@@ -1281,5 +1310,24 @@ mod tests {
         set_root_for(&c, 1, "/tmp/culumbus-xyz/new").unwrap();
         assert_eq!(get_raw(&c, "root.1").unwrap().as_deref(), Some("/tmp/culumbus-xyz/new"));
         assert_eq!(root_for(&c, 1).unwrap(), "/tmp/culumbus-xyz/new");
+    }
+
+    #[test]
+    fn root_normalization_and_reset() {
+        assert_eq!(normalize_lexical(Path::new("/tmp/culumbus-xyz/a/../b/./c/")), "/tmp/culumbus-xyz/b/c");
+        assert_eq!(normalize_lexical(Path::new("/../x")), "/x");
+        assert_eq!(normalize_lexical(Path::new("/tmp//culumbus-xyz///y")), "/tmp/culumbus-xyz/y");
+        let c = mem();
+        set(&c, "root", "/tmp/culumbus-xyz/Google").unwrap();
+        let second = ensure_account(&c, "b@x.test").unwrap();
+        let err = set_root_for(&c, second, "/tmp/culumbus-xyz/x/../Google").unwrap_err();
+        assert!(err.contains("overlaps"), "{err}");
+        // plain path works as before
+        assert_eq!(set_root_for(&c, second, "/tmp/culumbus-xyz/plain").unwrap(), "/tmp/culumbus-xyz/plain");
+        // empty value resets the explicit root
+        let r = set_root_for(&c, second, "").unwrap();
+        assert_eq!(get_raw(&c, &format!("root.{second}")).unwrap(), None);
+        assert_eq!(r, root_for(&c, second).unwrap());
+        assert!(r.contains("GoogleDrive-"), "{r}");
     }
 }
