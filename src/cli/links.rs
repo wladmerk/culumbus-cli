@@ -174,7 +174,7 @@ pub(crate) fn accounts_cmd(json: bool) -> Result<u8, String> {
     let dir = config::dir()?;
     let rows: Vec<Value> = config::accounts(&conn)?
         .iter()
-        .map(|a| json!({"id": a.id, "provider": a.provider, "label": a.label, "email": a.email, "state": a.state, "signed_in": config::has_token_in(&dir, a.id)}))
+        .map(|a| json!({"id": a.id, "provider": a.provider, "label": a.label, "email": a.email, "state": a.state, "root": config::root_for(&conn, a.id).unwrap_or_default(), "signed_in": config::has_token_in(&dir, a.id)}))
         .collect();
     if json {
         println!("{}", json!({"accounts": rows}));
@@ -182,7 +182,7 @@ pub(crate) fn accounts_cmd(json: bool) -> Result<u8, String> {
         println!("no accounts: run `culumbus login`");
     } else {
         for r in &rows {
-            println!("{}: {:<8} {}{}", r["id"], r["provider"].as_str().unwrap_or(""), r["label"].as_str().unwrap_or(""), if r["signed_in"] == true { "" } else { "   (signed out)" });
+            println!("{}: {:<8} {}  {}{}", r["id"], r["provider"].as_str().unwrap_or(""), r["label"].as_str().unwrap_or(""), r["root"].as_str().unwrap_or(""), if r["signed_in"] == true { "" } else { "   (signed out)" });
         }
     }
     Ok(0)
