@@ -5,8 +5,11 @@ use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 use model::apply::{download_bytes, plan_requests, space_warning, summary, SpaceWarning};
 use pages::folders::{result_text, run_requests, FoldersState};
 use pages::journal::JournalState;
+use pages::settings::{lang_code, SettingsState};
+use model::settings::conflict_value;
+use model::apply::Request;
 use model::log::{parse_events, Page};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::{mpsc::{channel, Sender}, Arc}, time::Duration};
 
 mod api;
@@ -21,6 +24,12 @@ type Loaded = (i64, String, Result<Children, String>);
 type LogLoaded = (i64, bool, Result<Page, String>);
 /// Result of an apply run: (account, done labels, error labels).
 type Applied = (i64, Vec<String>, Vec<String>);
+
+/// Messages from settings worker threads to the UI thread.
+enum SettingsMsg {
+    Loaded { settings: Result<Value, String>, autostart: Result<Value, String> },
+    Saved { key: String, value: String, result: Result<Value, String> },
+}
 
 slint::include_modules!();
 
@@ -105,6 +114,44 @@ fn spawn_log(api: &Arc<Api>, tx: &Sender<LogLoaded>, account: i64, query: String
     });
 }
 
+/// Shows the settings state; `with_poll` also resets the interval field (not while the user types in it).
+fn refresh_settings(ui: &MainWindow, st: &SettingsState, with_poll: bool) {
+    ui.set_s_conflict(st.conflict_idx());
+    if with_poll {
+        ui.set_s_poll(st.settings.poll_interval.clone().into());
+    }
+    ui.set_s_lang(st.lang_idx());
+    ui.set_s_tray(st.tray_on());
+    ui.set_s_autostart(st.autostart);
+    ui.set_s_notice(st.notice.clone().into());
+    ui.set_s_root(st.settings.root.clone().into());
+}
+
+/// Loads settings and autostart in one worker thread.
+fn spawn_settings_load(api: &Arc<Api>, tx: &Sender<SettingsMsg>) {
+    let (api, tx) = (api.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(SettingsMsg::Loaded { settings: api.get("/api/settings"), autostart: api.get("/api/autostart") });
+    });
+}
+
+/// Validates and sends one setting; a validation error is shown at once, the daemon answer comes through `tx`.
+fn save_setting(ui: &MainWindow, api: &Arc<Api>, tx: &Sender<SettingsMsg>, st: &Rc<RefCell<SettingsState>>, key: &str, value: &str, req: Result<Request, String>) {
+    match req {
+        Err(e) => {
+            st.borrow_mut().failed(&e);
+            refresh_settings(ui, &st.borrow(), false);
+        }
+        Ok(req) => {
+            let (api, tx, key, value) = (api.clone(), tx.clone(), key.to_string(), value.to_string());
+            std::thread::spawn(move || {
+                let result = api.post_json(&req.path, &req.body);
+                let _ = tx.send(SettingsMsg::Saved { key, value, result });
+            });
+        }
+    }
+}
+
 fn main() {
     let api = Arc::new(Api::new());
     let ui = MainWindow::new().expect("window");
@@ -154,6 +201,52 @@ fn main() {
                 let res = api.post_json("/api/log/clear", &json!({})).and_then(|_| api.get(&q)).map(|v| parse_events(&v));
                 let _ = jtx.send((account, false, res));
             });
+        });
+    }
+    let settings = Rc::new(RefCell::new(SettingsState::default()));
+    let (stx, srx) = channel::<SettingsMsg>();
+    {
+        let (api, ui_w, st, stx) = (api.clone(), ui.as_weak(), settings.clone(), stx.clone());
+        ui.on_settings_set_conflict(move |i| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let v = conflict_value(i);
+            let req = st.borrow().set_request("conflict", v);
+            save_setting(&ui, &api, &stx, &st, "conflict", v, req);
+        });
+    }
+    {
+        let (api, ui_w, st, stx) = (api.clone(), ui.as_weak(), settings.clone(), stx.clone());
+        ui.on_settings_set_poll(move |text| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let v = text.trim().to_string();
+            let req = st.borrow().set_request("poll-interval", &v);
+            save_setting(&ui, &api, &stx, &st, "poll-interval", &v, req);
+        });
+    }
+    {
+        let (api, ui_w, st, stx) = (api.clone(), ui.as_weak(), settings.clone(), stx.clone());
+        ui.on_settings_set_lang(move |i| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let v = lang_code(i);
+            let req = st.borrow().set_request("lang", v);
+            save_setting(&ui, &api, &stx, &st, "lang", v, req);
+        });
+    }
+    {
+        let (api, ui_w, st, stx) = (api.clone(), ui.as_weak(), settings.clone(), stx.clone());
+        ui.on_settings_set_tray(move |on| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let v = if on { "on" } else { "off" };
+            let req = st.borrow().set_request("tray", v);
+            save_setting(&ui, &api, &stx, &st, "tray", v, req);
+        });
+    }
+    {
+        let (api, ui_w, st, stx) = (api.clone(), ui.as_weak(), settings.clone(), stx.clone());
+        ui.on_settings_set_autostart(move |on| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let v = if on { "on" } else { "off" };
+            save_setting(&ui, &api, &stx, &st, "autostart", v, Ok(SettingsState::autostart_request(on)));
         });
     }
     let (atx, arx) = channel::<Applied>();
@@ -268,6 +361,8 @@ fn main() {
         let (changes_model, result) = (changes_model.clone(), result.clone());
         let (journal, journal_model, jtx) = (journal.clone(), journal_model.clone(), jtx.clone());
         let mut ticks = 0u32;
+        let (settings, stx) = (settings.clone(), stx.clone());
+        let (mut s_ticks, mut s_inflight) = (0u32, false);
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
             let mut newest = None;
             while let Ok(s) = rx.try_recv() {
@@ -324,6 +419,49 @@ fn main() {
                         Err(e) => journal.borrow_mut().notice = format!("Не удалось загрузить журнал: {e}"),
                     }
                     refresh_journal(&ui, &journal.borrow(), &journal_model);
+                }
+            }
+            // settings: load on first open, then every 10 s while open (the interval field is only reset by load/save)
+            if ui.get_page() == "settings" {
+                s_ticks += 1;
+                if !s_inflight && (!settings.borrow().loaded || s_ticks >= 40) {
+                    s_ticks = 0;
+                    s_inflight = true;
+                    spawn_settings_load(&api, &stx);
+                }
+            } else {
+                s_ticks = 0;
+            }
+            while let Ok(msg) = srx.try_recv() {
+                match msg {
+                    SettingsMsg::Loaded { settings: res, autostart } => {
+                        s_inflight = false;
+                        let first = !settings.borrow().loaded;
+                        match res {
+                            Ok(v) => settings.borrow_mut().apply_loaded(&v),
+                            Err(e) => settings.borrow_mut().failed(&format!("Не удалось загрузить настройки: {e}")),
+                        }
+                        if let Ok(v) = autostart {
+                            settings.borrow_mut().apply_autostart(&v);
+                        }
+                        refresh_settings(&ui, &settings.borrow(), first);
+                    }
+                    SettingsMsg::Saved { key, value, result } => {
+                        let with_poll = key == "poll-interval";
+                        match result {
+                            Ok(v) if key == "autostart" => {
+                                let mut st = settings.borrow_mut();
+                                st.apply_autostart(&v);
+                                if v.get("enabled").is_none() {
+                                    st.autostart = value == "on";
+                                }
+                                st.notice.clear();
+                            }
+                            Ok(_) => settings.borrow_mut().saved(&key, &value),
+                            Err(e) => settings.borrow_mut().failed(&e),
+                        }
+                        refresh_settings(&ui, &settings.borrow(), with_poll);
+                    }
                 }
             }
             // debug hooks (see above): run the same callbacks once, after the root has loaded

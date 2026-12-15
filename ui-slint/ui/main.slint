@@ -46,6 +46,20 @@ export component MainWindow inherits Window {
     in property <string> journal-notice;
     in property <bool> journal-problems;
     in property <bool> journal-has-more;
+    // Settings page
+    in property <int> s-conflict;
+    in property <string> s-poll;
+    in property <int> s-lang;
+    in property <bool> s-tray;
+    in property <bool> s-autostart;
+    in property <string> s-notice;
+    in property <string> s-root;
+    callback settings-set-conflict(int);
+    callback settings-set-poll(string);
+    callback settings-set-lang(int);
+    callback settings-set-tray(bool);
+    callback settings-set-autostart(bool);
+    callback open-login();
     callback journal-toggle-problems();
     callback journal-clear();
     callback journal-more();
@@ -101,7 +115,23 @@ export component MainWindow inherits Window {
                 clear-log() => { root.journal-clear(); }
                 load-more() => { root.journal-more(); }
             }
-            if root.page == "settings": SettingsPage { }
+            if root.page == "settings": SettingsPage {
+                conflict-index: root.s-conflict;
+                poll-text: root.s-poll;
+                lang-index: root.s-lang;
+                tray-on: root.s-tray;
+                autostart-on: root.s-autostart;
+                notice: root.s-notice;
+                version: root.version;
+                root-text: root.s-root;
+                set-conflict(i) => { root.settings-set-conflict(i); }
+                set-poll(t) => { root.settings-set-poll(t); }
+                set-lang(i) => { root.settings-set-lang(i); }
+                set-tray(b) => { root.settings-set-tray(b); }
+                set-autostart(b) => { root.settings-set-autostart(b); }
+                open-help() => { root.page = "help"; }
+                open-login() => { root.open-login(); }
+            }
             // reached only from the Settings page button (no rail item)
             if root.page == "help": HelpPage { }
             if root.page == "folders": FoldersPage {
