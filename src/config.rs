@@ -375,9 +375,18 @@ pub fn put_raw(conn: &Connection, key: &str, value: &str) -> Result<(), String> 
 /// Local root folder of an account. Google keeps the global `root`; every other cloud has its own
 /// (`root.<id>`), by default `~/OneDrive` and the like, so clouds never share a folder.
 pub fn root_for(conn: &Connection, acc: i64) -> Result<String, String> {
-    let provider = accounts(conn)?.into_iter().find(|a| a.id == acc).map(|a| a.provider).unwrap_or_else(|| "google".into());
+    let found = accounts(conn)?.into_iter().find(|a| a.id == acc);
+    let provider = found.as_ref().map(|a| a.provider.clone()).unwrap_or_else(|| "google".into());
     if provider == "google" {
-        return get(conn, "root");
+        // The first Google account keeps the global `root`; later ones get their own folder.
+        if is_first_of_provider(conn, acc, &provider)? {
+            return get(conn, "root");
+        }
+        if let Some(v) = get_raw(conn, &format!("root.{acc}"))?.filter(|v| !v.is_empty()) {
+            return Ok(v);
+        }
+        let (label, email) = found.map(|a| (a.label, a.email)).unwrap_or_default();
+        return Ok(home()?.join(format!("GoogleDrive-{}", default_root_name(&label, &email))).to_string_lossy().into_owned());
     }
     if let Some(v) = get_raw(conn, &format!("root.{acc}"))?.filter(|v| !v.is_empty()) {
         return Ok(v);
@@ -389,11 +398,25 @@ pub fn root_for(conn: &Connection, acc: i64) -> Result<String, String> {
     Ok(home()?.join(name).to_string_lossy().into_owned())
 }
 
+/// True when `acc` has the smallest id among accounts of `provider`, or when `acc` is not an account at all.
+fn is_first_of_provider(conn: &Connection, acc: i64, provider: &str) -> Result<bool, String> {
+    let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1)", [acc], |r| r.get(0)).map_err(e)?;
+    if !exists {
+        return Ok(true);
+    }
+    let first: i64 = conn.query_row("SELECT MIN(id) FROM accounts WHERE provider=?1", [provider], |r| r.get(0)).map_err(e)?;
+    Ok(first == acc)
+}
+
 pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, String> {
     let v = set_normalized_root(value)?;
     let provider = accounts(conn)?.into_iter().find(|a| a.id == acc).map(|a| a.provider).unwrap_or_else(|| "google".into());
     if provider == "google" {
-        return set(conn, "root", &v);
+        if is_first_of_provider(conn, acc, &provider)? {
+            return set(conn, "root", &v);
+        }
+        put_raw(conn, &format!("root.{acc}"), &v)?;
+        return Ok(v);
     }
     put_raw(conn, &format!("root.{acc}"), &v)?;
     Ok(v)
@@ -757,10 +780,12 @@ pub fn remove_link(conn: &Connection, acc: i64, drive_path: &str) -> Result<Opti
 }
 
 /// Default name of an account's local root folder: the label if it is set, else the part of the e-mail before '@'.
-/// Path separators become '_'; an empty result becomes "account".
+/// The part before '@' is kept (so a label that is an e-mail gives its name), path separators become '_',
+/// and an empty result becomes "account".
 pub fn default_root_name(label: &str, email: &str) -> String {
     let label = label.trim();
-    let base = if label.is_empty() { email.split('@').next().unwrap_or("") } else { label };
+    let base = if label.is_empty() { email } else { label };
+    let base = base.split('@').next().unwrap_or("");
     let cleaned: String = base.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {
@@ -1082,5 +1107,31 @@ mod tests {
     #[test]
     fn default_root_name_empty_is_account() {
         assert_eq!(default_root_name("  ", ""), "account");
+    }
+
+    #[test]
+    fn default_root_name_cuts_email_label() {
+        assert_eq!(default_root_name("vlad@gmail.com", "vlad@gmail.com"), "vlad");
+        assert_eq!(default_root_name("Work", "vlad@gmail.com"), "Work");
+        assert_eq!(default_root_name("@x", "vlad@gmail.com"), "account");
+    }
+
+    #[test]
+    fn second_google_account_has_its_own_root() {
+        let c = mem(); // account 1 is the first Google account
+        put_raw(&c, "root", "/tmp/culumbus-cr/Google").unwrap();
+        let second = ensure_account(&c, "vlad@gmail.com").unwrap();
+        // (a) the first account keeps the global `root`
+        assert_eq!(root_for(&c, 1).unwrap(), "/tmp/culumbus-cr/Google");
+        // (b) the second account without a setting gets GoogleDrive-<name before '@'>
+        let d = root_for(&c, second).unwrap();
+        assert!(d.ends_with("/GoogleDrive-vlad"), "{d}");
+        // (c) setting it writes root.<id> and leaves `root` alone
+        set_root_for(&c, second, "/tmp/culumbus-cr/Vlad/").unwrap();
+        assert_eq!(get_raw(&c, &format!("root.{second}")).unwrap().as_deref(), Some("/tmp/culumbus-cr/Vlad"));
+        assert_eq!(get(&c, "root").unwrap(), "/tmp/culumbus-cr/Google");
+        // (d) and root_for returns the written value
+        assert_eq!(root_for(&c, second).unwrap(), "/tmp/culumbus-cr/Vlad");
+        assert_eq!(root_for(&c, 1).unwrap(), "/tmp/culumbus-cr/Google");
     }
 }
