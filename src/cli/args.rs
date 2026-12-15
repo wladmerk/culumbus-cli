@@ -482,9 +482,18 @@ pub(crate) enum ServiceCmd {
 #[derive(Subcommand)]
 pub(crate) enum RootCmd {
     /// Set the root (created if missing)
-    Set { dir: PathBuf },
+    Set {
+        dir: PathBuf,
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Show the root
-    Show,
+    Show {
+        /// Account (number, label, e-mail or cloud name); not needed when there is only one
+        #[arg(long)]
+        account: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]

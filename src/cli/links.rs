@@ -42,13 +42,27 @@ pub(crate) fn root_files_cmd(json: bool, action: String, account: Option<String>
 pub(crate) fn root_cmd(json: bool, action: RootCmd) -> Result<u8, String> {
     let conn = db()?;
     match action {
-        RootCmd::Set { dir } => {
-            let v = config::set(&conn, "root", &abs(&dir)?.to_string_lossy())?;
+        RootCmd::Set { dir, account } => {
+            // Per-account root when the flag is given or several accounts exist; otherwise the shared key.
+            let per_account = account.is_some() || config::accounts(&conn)?.len() > 1;
+            let value = abs(&dir)?.to_string_lossy().into_owned();
+            let v = if per_account {
+                let acc = config::resolve_account(&conn, account.as_deref())?;
+                config::set_root_for(&conn, acc, &value)?
+            } else {
+                config::set(&conn, "root", &value)?
+            };
             std::fs::create_dir_all(&v).map_err(|e| format!("{v}: {e}"))?;
             out(json, || format!("root: {v}"), || json!({"root": v}));
         }
-        RootCmd::Show => {
-            let v = config::get(&conn, "root")?;
+        RootCmd::Show { account } => {
+            let per_account = account.is_some() || config::accounts(&conn)?.len() > 1;
+            let v = if per_account {
+                let acc = config::resolve_account(&conn, account.as_deref())?;
+                config::root_for(&conn, acc)?
+            } else {
+                config::get(&conn, "root")?
+            };
             out(json, || if v.is_empty() { "root is not set: `culumbus root set <dir>`".into() } else { format!("root: {v}") }, || json!({"root": v}));
         }
     }
@@ -182,7 +196,8 @@ pub(crate) fn accounts_cmd(json: bool) -> Result<u8, String> {
         println!("no accounts: run `culumbus login`");
     } else {
         for r in &rows {
-            println!("{}: {:<8} {}  {}{}", r["id"], r["provider"].as_str().unwrap_or(""), r["label"].as_str().unwrap_or(""), r["root"].as_str().unwrap_or(""), if r["signed_in"] == true { "" } else { "   (signed out)" });
+            let root = r["root"].as_str().filter(|s| !s.is_empty()).unwrap_or("(no root)");
+            println!("{}: {:<8} {}  {}{}", r["id"], r["provider"].as_str().unwrap_or(""), r["label"].as_str().unwrap_or(""), root, if r["signed_in"] == true { "" } else { "   (signed out)" });
         }
     }
     Ok(0)
