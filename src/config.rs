@@ -351,6 +351,11 @@ pub fn get(conn: &Connection, key: &str) -> Result<String, String> {
 
 pub fn set(conn: &Connection, key: &str, value: &str) -> Result<String, String> {
     let v = validate(key, value)?;
+    if key == "root" && !value.is_empty() {
+        // The global root belongs to the first Google account; it must not overlap any other account's root.
+        let first = accounts(conn)?.iter().filter(|a| a.provider == "google").map(|a| a.id).min();
+        check_root_overlap(conn, &v, first)?;
+    }
     if key == "docs-format" && !links(conn)?.is_empty() && get(conn, key)? != v {
         return Err("docs-format cannot be changed while links exist (the switch is not supported yet): remove them first".into());
     }
@@ -372,18 +377,19 @@ pub fn put_raw(conn: &Connection, key: &str, value: &str) -> Result<(), String> 
     Ok(())
 }
 
-/// Local root folder of an account. Google keeps the global `root`; every other cloud has its own
-/// (`root.<id>`), by default `~/OneDrive` and the like, so clouds never share a folder.
+/// Local root folder of an account. An explicit `root.<id>` wins for any account. Without it, the first
+/// Google account uses the global `root`, later Google accounts `~/GoogleDrive-<name>`, and other
+/// clouds `~/OneDrive` and the like, so accounts never share a folder.
 pub fn root_for(conn: &Connection, acc: i64) -> Result<String, String> {
     let found = accounts(conn)?.into_iter().find(|a| a.id == acc);
     let provider = found.as_ref().map(|a| a.provider.clone()).unwrap_or_else(|| "google".into());
     if provider == "google" {
+        if let Some(v) = get_raw(conn, &format!("root.{acc}"))?.filter(|v| !v.is_empty()) {
+            return Ok(v);
+        }
         // The first Google account keeps the global `root`; later ones get their own folder.
         if is_first_of_provider(conn, acc, &provider)? {
             return get(conn, "root");
-        }
-        if let Some(v) = get_raw(conn, &format!("root.{acc}"))?.filter(|v| !v.is_empty()) {
-            return Ok(v);
         }
         let (label, email) = found.map(|a| (a.label, a.email)).unwrap_or_default();
         let name = unique_root_name(conn, acc, &label, &email)?;
@@ -427,17 +433,12 @@ fn is_first_of_provider(conn: &Connection, acc: i64, provider: &str) -> Result<b
 
 pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, String> {
     let v = set_normalized_root(value)?;
-    // A root must not equal or nest with the root of any other account.
-    for other in accounts(conn)?.into_iter().filter(|a| a.id != acc) {
-        if let Ok(r) = root_for(conn, other.id) {
-            if !r.is_empty() && overlaps(&v, &r) {
-                return Err(format!("{} overlaps the root of account {} ({})", v, other.id, other.label));
-            }
-        }
-    }
+    check_root_overlap(conn, &v, Some(acc))?;
     let provider = accounts(conn)?.into_iter().find(|a| a.id == acc).map(|a| a.provider).unwrap_or_else(|| "google".into());
     if provider == "google" {
-        if is_first_of_provider(conn, acc, &provider)? {
+        let has_own = get_raw(conn, &format!("root.{acc}"))?.is_some_and(|x| !x.is_empty());
+        // The first account writes the global root, unless an explicit `root.<id>` would shadow it.
+        if !has_own && is_first_of_provider(conn, acc, &provider)? {
             return set(conn, "root", &v);
         }
         put_raw(conn, &format!("root.{acc}"), &v)?;
@@ -445,6 +446,18 @@ pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, 
     }
     put_raw(conn, &format!("root.{acc}"), &v)?;
     Ok(v)
+}
+
+/// A root must not equal or nest with the root of any account other than `skip`.
+fn check_root_overlap(conn: &Connection, v: &str, skip: Option<i64>) -> Result<(), String> {
+    for other in accounts(conn)?.into_iter().filter(|a| Some(a.id) != skip) {
+        if let Ok(r) = root_for(conn, other.id) {
+            if !r.is_empty() && overlaps(v, &r) {
+                return Err(format!("{} overlaps the root of account {} ({})", v, other.id, other.label));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn set_normalized_root(value: &str) -> Result<String, String> {
@@ -1193,5 +1206,31 @@ mod tests {
         assert!(set_root_for(&c, second, "/tmp/culumbus-cr/Google/sub").unwrap_err().contains("overlaps"));
         assert_eq!(set_root_for(&c, second, "/tmp/culumbus-cr/Googlex").unwrap(), "/tmp/culumbus-cr/Googlex");
         assert_eq!(set_root_for(&c, second, "/tmp/culumbus-cr/Other").unwrap(), "/tmp/culumbus-cr/Other");
+    }
+    #[test]
+    fn explicit_root_of_first_account_wins_and_global_root_checks_overlap() {
+        let c = mem();
+        put_raw(&c, "root", "/tmp/culumbus-xyz/global").unwrap();
+        // (a) account 1 (created by mem()) is the first one: explicit root.1 beats the global root
+        put_raw(&c, "root.1", "/tmp/culumbus-xyz/own").unwrap();
+        assert_eq!(root_for(&c, 1).unwrap(), "/tmp/culumbus-xyz/own");
+        let second = ensure_account(&c, "b@x.test").unwrap();
+        // (b) the global root may not overlap another account's root
+        set_root_for(&c, second, "/tmp/culumbus-xyz/second").unwrap();
+        let err = set(&c, "root", "/tmp/culumbus-xyz/second/sub").unwrap_err();
+        assert!(err.contains("overlaps"), "{err}");
+        // (c) non-overlapping and empty values still work
+        assert_eq!(set(&c, "root", "/tmp/culumbus-xyz/ok").unwrap(), "/tmp/culumbus-xyz/ok");
+        assert!(set(&c, "root", "").is_ok());
+    }
+
+    #[test]
+    fn set_root_for_first_account_updates_explicit_root() {
+        let c = mem();
+        put_raw(&c, "root", "/tmp/culumbus-xyz/global").unwrap();
+        put_raw(&c, "root.1", "/tmp/culumbus-xyz/own").unwrap();
+        set_root_for(&c, 1, "/tmp/culumbus-xyz/new").unwrap();
+        assert_eq!(get_raw(&c, "root.1").unwrap().as_deref(), Some("/tmp/culumbus-xyz/new"));
+        assert_eq!(root_for(&c, 1).unwrap(), "/tmp/culumbus-xyz/new");
     }
 }
