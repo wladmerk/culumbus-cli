@@ -990,6 +990,11 @@ pub fn cycle(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Re
 }
 
 fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Report>, String> {
+    cycle_in(conn, c, live, &config::dir()?)
+}
+
+/// Same as `cycle_inner` but with an explicit config dir (lets tests avoid the process-wide env var).
+fn cycle_in(conn: &mut Connection, c: &CycleOpts, live: &Live, dir: &std::path::Path) -> Result<Vec<Report>, String> {
     let mut all = config::links(conn)?;
     all.extend(config::pick_links(conn)?); // отмеченные файлы папок идут после обычных связей
     if let Some(only) = &c.only {
@@ -1001,13 +1006,12 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
     } else {
         all.extend(config::root_files_links(conn)?); // файлы корня идут последними
     }
-    let dir = config::dir()?;
     let mut out = vec![];
     let mut failed: Vec<(config::Account, String, Vec<config::Link>)> = vec![];
     let mut o: Option<Opts> = None;
     let mut succeeded = 0;
     for acc in config::accounts(conn)? {
-        if !config::has_token_in(&dir, acc.id) {
+        if !config::has_token_in(dir, acc.id) {
             continue; // нет входа в этот аккаунт
         }
         // The global pause and the per-account pause work independently; no network, account state untouched.
@@ -1134,21 +1138,23 @@ mod tests {
     #[test]
     fn paused_account_is_skipped_by_the_cycle_and_keeps_its_state() {
         let d = tmp("paused-cycle");
-        std::env::set_var("CULUMBUS_DIR", d.join("cfg"));
+        let cfg = d.join("cfg");
         let mut conn = state::open_db(&d.join("state.db").to_string_lossy()).unwrap();
         config::ensure_account(&conn, "t@example.com").unwrap();
-        config::save_token_in(&d.join("cfg"), 1, "x").unwrap();
+        config::save_token_in(&cfg, 1, "x").unwrap();
+        // The token exists, so a skip below can only be caused by the pause.
+        assert!(config::has_token_in(&cfg, 1));
         let loc = d.join("loc");
         std::fs::create_dir_all(&loc).unwrap();
         config::add_link(&conn, 1, "sub", &loc.to_string_lossy()).unwrap();
         conn.execute("UPDATE accounts SET state='needs_reauth' WHERE id=1", []).unwrap();
         config::set_account_paused(&conn, 1, true).unwrap();
-        let r = cycle(&mut conn, &CycleOpts::default(), &Live::default()).unwrap();
+        let r = cycle_in(&mut conn, &CycleOpts::default(), &Live::default(), &cfg).unwrap();
         assert!(r.is_empty());
         let st: String = conn.query_row("SELECT state FROM accounts WHERE id=1", [], |r| r.get(0)).unwrap();
         assert_eq!(st, "needs_reauth");
         let only = CycleOpts { only: Some("sub".into()), ..Default::default() };
-        assert!(cycle(&mut conn, &only, &Live::default()).unwrap_err().contains("paused"));
+        assert!(cycle_in(&mut conn, &only, &Live::default(), &cfg).unwrap_err().contains("paused"));
     }
 
     #[test]
