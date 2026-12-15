@@ -231,6 +231,33 @@ fn several_accounts_need_an_account_argument() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[test]
+fn settings_root_needs_account_with_several() {
+    let d = std::env::temp_dir().join(format!("culumbus-web13-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    fixture(&c);
+    // One account: no `account` needed, the value is stored for it.
+    let (status, _) = call(&c, "POST", "/api/settings", r#"{"key":"root","value":"/tmp/culumbus-web13-x/R"}"#);
+    assert_eq!(status, 200);
+    let (_, v) = call(&c, "GET", "/api/settings?account=1", "");
+    assert_eq!(v["settings"]["root"]["value"], "/tmp/culumbus-web13-x/R");
+    // Relative path is refused.
+    let (status, _) = call(&c, "POST", "/api/settings", r#"{"key":"root","value":"rel/path"}"#);
+    assert_eq!(status, 400);
+    // Two accounts: without `account` the write is refused, with it the write goes to that account.
+    let second = {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        config::ensure_account(&conn, "second@x.test").unwrap()
+    };
+    let (status, _) = call(&c, "POST", "/api/settings", r#"{"key":"root","value":"/tmp/culumbus-web13-y"}"#);
+    assert_eq!(status, 400);
+    let (status, _) = call(&c, "POST", "/api/settings", &format!(r#"{{"key":"root","value":"/tmp/culumbus-web13-y","account":{second}}}"#));
+    assert_eq!(status, 200);
+    let (_, v) = call(&c, "GET", &format!("/api/settings?account={second}"), "");
+    assert_eq!(v["settings"]["root"]["value"], "/tmp/culumbus-web13-y");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Тестовый Drive: R/{A/{a1, B/{b1}}, C/{c1}}; связь на A.
 fn fixture(c: &Ctx) {
     let conn = state::open_db(&c.db.to_string_lossy()).unwrap();

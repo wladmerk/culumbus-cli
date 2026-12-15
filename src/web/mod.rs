@@ -332,9 +332,18 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
             let b = body_json(req)?;
             let (k, v) = (b["key"].as_str().unwrap_or(""), b["value"].as_str().unwrap_or(""));
             let conn = db(ctx)?;
-            let v = if k == "root" && b.get("account").is_some() {
-                let acc = acc_arg(&conn, b.get("account"))?;
-                config::set_root_for(&conn, acc, v).map_err(|e| (400, e))?
+            let v = if k == "root" {
+                // Before the first sign-in there are no accounts: the root is the global one, as before.
+                if config::accounts(&conn).map_err(|e| (500, e))?.is_empty() {
+                    config::set(&conn, k, v).map_err(|e| (400, e))?
+                } else {
+                    // With accounts the root always belongs to one of them (never the shared value silently).
+                    if !v.is_empty() && !v.starts_with('/') {
+                        return Err((400, "root: absolute path required".to_string()));
+                    }
+                    let acc = acc_arg(&conn, b.get("account"))?;
+                    config::set_root_for(&conn, acc, v).map_err(|e| (400, e))?
+                }
             } else {
                 config::set(&conn, k, v).map_err(|e| (400, e))?
             };
