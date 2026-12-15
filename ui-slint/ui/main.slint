@@ -8,6 +8,7 @@ import { AccountStrip } from "account-strip.slint";
 import { StatusPage } from "pages/status.slint";
 import { JournalPage } from "pages/journal.slint";
 import { SettingsPage } from "pages/settings.slint";
+import { HelpPage } from "pages/help.slint";
 
 export { Acc, LinkRow }
 
@@ -71,6 +72,8 @@ export component MainWindow inherits Window {
             }
             if root.page == "journal": JournalPage { }
             if root.page == "settings": SettingsPage { }
+            // reached only from the Settings page button (no rail item)
+            if root.page == "help": HelpPage { }
             if root.page == "folders": VerticalLayout {
                 padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px;
                 Text { text: root.heading; color: T.text; font-size: 22px; font-weight: 800; }
