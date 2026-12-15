@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 mod api;
 mod model;
 
-use model::status::{snapshot, Snap};
+use model::status::{fmt_size, snapshot, Snap};
 
 slint::include_modules!();
 
@@ -30,6 +30,11 @@ fn apply(ui: &MainWindow, s: &Snap, selected: i64) {
     ui.set_version(SharedString::from(format!("culumbus {}", s.version)));
     ui.set_paused(s.paused);
     ui.set_connected(s.connected);
+    // Status tiles: totals over all links, not per account
+    ui.set_st_links(SharedString::from(s.totals.links.to_string()));
+    ui.set_st_items(SharedString::from(s.totals.items.to_string()));
+    ui.set_st_size(SharedString::from(fmt_size(s.totals.size)));
+    ui.set_st_free(SharedString::from(s.totals.disk_free.map(fmt_size).unwrap_or_else(|| "—".to_string())));
 }
 
 fn main() {

@@ -25,6 +25,11 @@ export component MainWindow inherits Window {
     in property <string> version;
     in property <bool> paused;
     in property <bool> connected: true;
+    // summary tiles of the Status page (totals over all links)
+    in property <string> st-links;
+    in property <string> st-items;
+    in property <string> st-size;
+    in property <string> st-free;
     callback select-account(int);
     callback toggle-pause();
     callback add-account();
@@ -49,7 +54,14 @@ export component MainWindow inherits Window {
             Rectangle { width: 1px; background: T.line; }
 
             // main area
-            if root.page == "status": StatusPage { }
+            if root.page == "status": StatusPage {
+                subtitle: root.subtitle;
+                links-text: root.st-links;
+                items-text: root.st-items;
+                size-text: root.st-size;
+                free-text: root.st-free;
+                paused: root.paused;
+            }
             if root.page == "journal": JournalPage { }
             if root.page == "settings": SettingsPage { }
             if root.page == "folders": VerticalLayout {
