@@ -1010,6 +1010,13 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
         if !config::has_token_in(&dir, acc.id) {
             continue; // нет входа в этот аккаунт
         }
+        // The global pause and the per-account pause work independently; no network, account state untouched.
+        if account_skipped(conn, acc.id, c.dry_run) {
+            if c.only.is_some() && all.iter().any(|l| l.account_id == acc.id) {
+                return Err(format!("account {} is paused", acc.id));
+            }
+            continue;
+        }
         let links: Vec<config::Link> = all.iter().filter(|l| l.account_id == acc.id).cloned().collect();
         if links.is_empty() && (c.only.is_some() || c.dry_run) {
             continue;
@@ -1049,6 +1056,11 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
         }
     }
     Ok(out)
+}
+
+/// An account on pause is skipped by a real pass; a dry run changes nothing, so it still shows the plan.
+fn account_skipped(conn: &Connection, acc_id: i64, dry_run: bool) -> bool {
+    !dry_run && config::is_account_paused(conn, acc_id)
 }
 
 /// Проход по связям одного аккаунта. `Err`: сбой аккаунта целиком (вход, листинг облака); сбой связи попадает в её отчёт.
@@ -1104,6 +1116,40 @@ pub fn record_pass(conn: &mut Connection, result: &Result<Vec<Report>, String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_pause_skips_only_real_passes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::db::SCHEMA).unwrap();
+        conn.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(2,'b','',0)", []).unwrap();
+        assert!(!account_skipped(&conn, 2, false));
+        config::set_paused(&conn, true).unwrap();
+        assert!(!account_skipped(&conn, 2, false), "global pause is separate");
+        config::set_paused(&conn, false).unwrap();
+        config::set_account_paused(&conn, 2, true).unwrap();
+        assert!(account_skipped(&conn, 2, false));
+        assert!(!account_skipped(&conn, 2, true), "dry run still plans");
+    }
+
+    #[test]
+    fn paused_account_is_skipped_by_the_cycle_and_keeps_its_state() {
+        let d = tmp("paused-cycle");
+        std::env::set_var("CULUMBUS_DIR", d.join("cfg"));
+        let mut conn = state::open_db(&d.join("state.db").to_string_lossy()).unwrap();
+        config::ensure_account(&conn, "t@example.com").unwrap();
+        config::save_token_in(&d.join("cfg"), 1, "x").unwrap();
+        let loc = d.join("loc");
+        std::fs::create_dir_all(&loc).unwrap();
+        config::add_link(&conn, 1, "sub", &loc.to_string_lossy()).unwrap();
+        conn.execute("UPDATE accounts SET state='needs_reauth' WHERE id=1", []).unwrap();
+        config::set_account_paused(&conn, 1, true).unwrap();
+        let r = cycle(&mut conn, &CycleOpts::default(), &Live::default()).unwrap();
+        assert!(r.is_empty());
+        let st: String = conn.query_row("SELECT state FROM accounts WHERE id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(st, "needs_reauth");
+        let only = CycleOpts { only: Some("sub".into()), ..Default::default() };
+        assert!(cycle(&mut conn, &only, &Live::default()).unwrap_err().contains("paused"));
+    }
 
     #[test]
     fn guard() {
