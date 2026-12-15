@@ -48,9 +48,10 @@ export component LoginPage inherits Rectangle {
                 spacing: 10px;
                 Text {
                     text: "Вход в Google"; color: T.text; font-size: 22px; font-weight: 800;
-                    vertical-alignment: center; horizontal-stretch: 1;
+                    vertical-alignment: center; horizontal-stretch: 0;
                 }
-                Btn { text: "Назад"; primary: false; clicked => { root.back(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Btn { text: "Назад"; primary: false; horizontal-stretch: 0; clicked => { root.back(); } }
             }
             if root.notice != "": Rectangle {
                 height: nl.preferred-height;
