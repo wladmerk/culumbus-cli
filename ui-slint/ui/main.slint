@@ -2,13 +2,14 @@
 // Palette follows the web UI (lavender/indigo) and switches with the system colour scheme.
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
-import { Dot, RailItem } from "components.slint";
+import { RailItem } from "components.slint";
+import { Acc, LinkRow } from "types.slint";
+import { AccountStrip } from "account-strip.slint";
 import { StatusPage } from "pages/status.slint";
 import { JournalPage } from "pages/journal.slint";
 import { SettingsPage } from "pages/settings.slint";
 
-export struct Acc { ini: string, color: color, mail: string, kind: int, selected: bool }
-export struct LinkRow { name: string, path: string, status: string, kind: int }
+export { Acc, LinkRow }
 
 export component MainWindow inherits Window {
     title: "Culumbus";
@@ -26,26 +27,11 @@ export component MainWindow inherits Window {
     in property <bool> connected: true;
     callback select-account(int);
     callback toggle-pause();
+    callback add-account();
 
     VerticalLayout {
         // account strip
-        Rectangle {
-            height: 60px; background: T.strip;
-            HorizontalLayout {
-                padding: 10px; padding-left: 16px; spacing: 10px; alignment: start;
-                for a[i] in accounts: Rectangle {
-                    width: 40px; height: 40px; border-radius: 20px; background: a.color;
-                    border-width: a.selected ? 3px : 0px; border-color: T.accent;
-                    Text { text: a.ini; color: white; font-weight: 800; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
-                    Dot { x: parent.width - 12px; y: parent.height - 12px; kind: root.paused ? 3 : a.kind; }
-                    TouchArea { clicked => { root.select-account(i); } }
-                }
-                Rectangle {
-                    width: 40px; height: 40px; border-radius: 20px; border-width: 2px; border-color: T.faint;
-                    Text { text: "+"; color: T.muted; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
-                }
-            }
-        }
+        AccountStrip { accounts: root.accounts; paused: root.paused; z: 10; select(i) => { root.select-account(i); } add() => { root.add-account(); } }
         Rectangle { height: 1px; background: T.line; }
 
         HorizontalLayout {

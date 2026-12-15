@@ -35,6 +35,10 @@ fn apply(ui: &MainWindow, s: &Snap, selected: i64) {
 fn main() {
     let api = Arc::new(Api::new());
     let ui = MainWindow::new().expect("window");
+    // CULUMBUS_PAGE=status|folders|journal|settings: open that page at start (only for checking the look with snapshots)
+    if let Ok(page) = std::env::var("CULUMBUS_PAGE") {
+        ui.set_page(SharedString::from(page));
+    }
     let selected = std::rc::Rc::new(std::cell::Cell::new(0i64));
     let last = std::rc::Rc::new(std::cell::RefCell::new(Snap::default()));
 
