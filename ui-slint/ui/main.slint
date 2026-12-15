@@ -3,7 +3,7 @@
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
 import { RailItem } from "components.slint";
-import { Acc, LinkRow, TreeRow } from "types.slint";
+import { Acc, LinkRow, TreeRow, ChangeRow } from "types.slint";
 import { AccountStrip } from "account-strip.slint";
 import { StatusPage } from "pages/status.slint";
 import { JournalPage } from "pages/journal.slint";
@@ -11,7 +11,7 @@ import { SettingsPage } from "pages/settings.slint";
 import { HelpPage } from "pages/help.slint";
 import { FoldersPage } from "pages/folders.slint";
 
-export { Acc, LinkRow }
+export { Acc, LinkRow, ChangeRow }
 
 export component MainWindow inherits Window {
     title: "Culumbus";
@@ -35,6 +35,15 @@ export component MainWindow inherits Window {
     in property <[TreeRow]> tree-rows;
     in property <string> folders-root;
     in property <string> folders-notice;
+    in property <[ChangeRow]> folders-changes;
+    in property <string> folders-download;
+    in property <string> folders-space-note;
+    in property <int> folders-space-kind;
+    in property <bool> folders-can-apply;
+    in property <bool> folders-busy;
+    in property <string> folders-result;
+    callback folders-apply();
+    callback folders-cancel();
     callback folders-toggle-open(string);
     callback folders-toggle-check(string);
     callback select-account(int);
@@ -86,6 +95,15 @@ export component MainWindow inherits Window {
                 root-text: root.folders-root;
                 notice: root.folders-notice;
                 toggle-open(p) => { root.folders-toggle-open(p); }
+                changes: root.folders-changes;
+                download-text: root.folders-download;
+                space-note: root.folders-space-note;
+                space-kind: root.folders-space-kind;
+                can-apply: root.folders-can-apply;
+                busy: root.folders-busy;
+                result-text: root.folders-result;
+                apply() => { root.folders-apply(); }
+                cancel() => { root.folders-cancel(); }
                 toggle-check(p) => { root.folders-toggle-check(p); }
             }
         }

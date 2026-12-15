@@ -2,8 +2,9 @@
 //! Env: CULUMBUS_UI_PORT (default 8484), CULUMBUS_DIR (default ~/.config/culumbus; the ui-token is read from there).
 use api::Api;
 use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
-use pages::folders::FoldersState;
-use std::{cell::{Cell, RefCell}, rc::Rc, sync::{mpsc::Sender, Arc}, time::Duration};
+use model::apply::{download_bytes, plan_requests, space_warning, summary, SpaceWarning};
+use pages::folders::{result_text, run_requests, FoldersState};
+use std::{cell::{Cell, RefCell}, rc::Rc, sync::{mpsc::{channel, Sender}, Arc}, time::Duration};
 
 mod api;
 mod model;
@@ -13,6 +14,8 @@ use model::status::{fmt_size, snapshot, Snap};
 use model::tree::Children;
 
 type Loaded = (i64, String, Result<Children, String>);
+/// Result of an apply run: (account, done labels, error labels).
+type Applied = (i64, Vec<String>, Vec<String>);
 
 slint::include_modules!();
 
@@ -46,13 +49,27 @@ fn apply(ui: &MainWindow, s: &Snap, selected: i64) -> i64 {
     sel
 }
 
-fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>) {
+fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>, changes: &VecModel<ChangeRow>, result: &str) {
     let rows: Vec<TreeRow> = st
         .rows()
         .into_iter()
         .map(|r| TreeRow { path: r.path.into(), name: r.name.into(), depth: r.depth, has_children: r.has_children, open: r.open, checked: r.checked, disabled: r.disabled, chip: r.chip.into(), chip_kind: r.chip_kind })
         .collect();
     model.set_vec(rows);
+    let ops = st.ops();
+    changes.set_vec(summary(&ops, &st.tree).into_iter().map(|l| ChangeRow { kind: l.kind, text: l.text.into() }).collect::<Vec<_>>());
+    let bytes = download_bytes(&ops, &st.tree);
+    ui.set_folders_download(if bytes > 0 { fmt_size(bytes) } else { String::new() }.into());
+    let (note, kind) = match space_warning(bytes, st.disk_free) {
+        SpaceWarning::NotEnough => ("Не хватит места: свободного места меньше, чем нужно для загрузки.", 2),
+        SpaceWarning::Big => ("Большая загрузка: первая загрузка займёт заметное время.", 1),
+        SpaceWarning::None => ("", 0),
+    };
+    ui.set_folders_space_note(note.into());
+    ui.set_folders_space_kind(kind);
+    ui.set_folders_can_apply(st.can_apply());
+    ui.set_folders_busy(st.busy);
+    ui.set_folders_result(result.into());
     ui.set_folders_notice(st.notice.clone().into());
     ui.set_folders_root(st.root.clone().into());
 }
@@ -80,14 +97,19 @@ fn main() {
     let folders = Rc::new(RefCell::new(FoldersState::default()));
     let tree_model = Rc::new(VecModel::<TreeRow>::default());
     ui.set_tree_rows(ModelRc::from(tree_model.clone()));
+    let changes_model = Rc::new(VecModel::<ChangeRow>::default());
+    ui.set_folders_changes(ModelRc::from(changes_model.clone()));
+    let result = Rc::new(RefCell::new(String::new()));
+    let (atx, arx) = channel::<Applied>();
     let (ltx, lrx) = std::sync::mpsc::channel::<Loaded>();
 
     {
         let (api, ui_w, folders, tree_model, ltx, eff_sel) = (api.clone(), ui.as_weak(), folders.clone(), tree_model.clone(), ltx.clone(), eff_sel.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
         ui.on_folders_toggle_open(move |path| {
             let Some(ui) = ui_w.upgrade() else { return };
             let load = folders.borrow_mut().on_toggle_open(path.as_str());
-            refresh_folders(&ui, &folders.borrow(), &tree_model);
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
             if let Some(p) = load {
                 spawn_load(&api, &ltx, eff_sel.get(), p);
             }
@@ -95,10 +117,45 @@ fn main() {
     }
     {
         let (ui_w, folders, tree_model) = (ui.as_weak(), folders.clone(), tree_model.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
         ui.on_folders_toggle_check(move |path| {
             let Some(ui) = ui_w.upgrade() else { return };
             folders.borrow_mut().on_toggle_check(path.as_str());
-            refresh_folders(&ui, &folders.borrow(), &tree_model);
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+        });
+    }
+    {
+        let (api, ui_w, folders, tree_model, atx) = (api.clone(), ui.as_weak(), folders.clone(), tree_model.clone(), atx.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
+        ui.on_folders_apply(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let planned = {
+                let st = folders.borrow();
+                plan_requests(&st.ops(), &st.pending, st.account).map(|r| (r, st.account))
+            };
+            match planned {
+                Err(e) => result.replace(e),
+                Ok((reqs, account)) => {
+                    folders.borrow_mut().busy = true;
+                    result.replace(String::new());
+                    let (api, atx) = (api.clone(), atx.clone());
+                    std::thread::spawn(move || {
+                        let (done, bad) = run_requests(&reqs, |p, b| api.post_json(p, b));
+                        let _ = atx.send((account, done, bad));
+                    });
+                    String::new()
+                }
+            };
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+        });
+    }
+    {
+        let (ui_w, folders, tree_model) = (ui.as_weak(), folders.clone(), tree_model.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
+        ui.on_folders_cancel(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            folders.borrow_mut().cancel();
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
         });
     }
 
@@ -147,6 +204,7 @@ fn main() {
     {
         let (ui_w, selected, last, eff_sel) = (ui.as_weak(), selected.clone(), last.clone(), eff_sel.clone());
         let (api, folders, tree_model) = (api.clone(), folders.clone(), tree_model.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
             let mut newest = None;
             while let Ok(s) = rx.try_recv() {
@@ -161,13 +219,24 @@ fn main() {
             let sel = eff_sel.get();
             if sel != 0 && folders.borrow().account != sel {
                 folders.borrow_mut().reset(sel);
-                refresh_folders(&ui, &folders.borrow(), &tree_model);
+                result.replace(String::new());
+                refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
                 spawn_load(&api, &ltx, sel, String::new());
             }
             while let Ok((acc, path, res)) = lrx.try_recv() {
                 if acc == folders.borrow().account {
                     folders.borrow_mut().apply_loaded(&path, res);
-                    refresh_folders(&ui, &folders.borrow(), &tree_model);
+                    refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+                }
+            }
+            while let Ok((acc, done, bad)) = arx.try_recv() {
+                if acc == folders.borrow().account {
+                    result.replace(result_text(&done, &bad));
+                    let paths = folders.borrow_mut().refresh_all();
+                    refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+                    for p in paths {
+                        spawn_load(&api, &ltx, acc, p);
+                    }
                 }
             }
         });

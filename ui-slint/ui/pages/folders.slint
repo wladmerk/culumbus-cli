@@ -1,8 +1,8 @@
 // Folders page: drive tree with checkboxes, expand arrows and a state chip per folder.
 import { T } from "../theme.slint";
 import { ListView } from "std-widgets.slint";
-import { Pill } from "../components.slint";
-import { TreeRow } from "../types.slint";
+import { Pill, Btn } from "../components.slint";
+import { TreeRow, ChangeRow } from "../types.slint";
 
 export component FoldersPage inherits Rectangle {
     in property <[TreeRow]> rows;
@@ -10,6 +10,15 @@ export component FoldersPage inherits Rectangle {
     in property <string> subtitle;
     in property <string> root-text;
     in property <string> notice; // non-empty: shown instead of the list (loading / error)
+    in property <[ChangeRow]> changes;
+    in property <string> download-text;
+    in property <string> space-note;
+    in property <int> space-kind; // 0 none, 1 warning, 2 not enough space
+    in property <bool> can-apply;
+    in property <bool> busy;
+    in property <string> result-text;
+    callback apply();
+    callback cancel();
     callback toggle-open(string);
     callback toggle-check(string);
 
@@ -59,6 +68,51 @@ export component FoldersPage inherits Rectangle {
                         }
                         VerticalLayout { alignment: center; Pill { text: r.chip; kind: r.chip-kind; visible: r.chip != ""; } }
                     }
+                }
+            }
+        }
+        if root.changes.length > 0 || root.result-text != "": Rectangle {
+            background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line;
+            VerticalLayout {
+                padding: 14px; spacing: 8px;
+                Text { text: "Изменения" + (root.changes.length > 0 ? " (" + root.changes.length + ")" : ""); color: T.text; font-size: 14px; font-weight: 700; }
+                if root.changes.length > 0: ListView {
+                    height: min(110px, root.changes.length * 22px);
+                    for c in root.changes: Rectangle {
+                        height: 22px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 8px; height: 8px; border-radius: 4px;
+                                    background: c.kind == 0 ? T.accent : c.kind == 1 ? T.err : c.kind == 2 ? T.warn : T.ok;
+                                }
+                            }
+                            Text { text: c.text; color: T.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                if root.download-text != "": Text { text: "Будет скачано: " + root.download-text; color: T.text; font-size: 13px; }
+                if root.space-note != "": Rectangle {
+                    background: root.space-kind == 2 ? T.err.with-alpha(0.14) : T.warn.with-alpha(0.14);
+                    border-radius: 8px;
+                    height: note.preferred-height + 16px;
+                    note := Text {
+                        x: 8px; width: parent.width - 16px; y: 8px;
+                        text: root.space-note; wrap: word-wrap; font-size: 13px;
+                        color: root.space-kind == 2 ? T.err : T.warn;
+                    }
+                }
+                if root.result-text != "": Text { text: root.result-text; color: T.muted; font-size: 13px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px; alignment: start;
+                    Btn {
+                        text: root.busy ? "Применяю…" : "Применить"; primary: true;
+                        opacity: root.can-apply ? 1.0 : 0.5;
+                        clicked => { if (root.can-apply) { root.apply(); } }
+                    }
+                    Btn { text: "Отменить"; primary: false; clicked => { if (!root.busy) { root.cancel(); } } }
                 }
             }
         }

@@ -86,7 +86,8 @@ mod tests {
     }
 }
 
-use crate::model::pending::Pending;
+use crate::model::apply::{adds_ready, Request};
+use crate::model::pending::{Ops, Pending};
 use crate::model::rows::{build_rows, UiRow};
 use crate::model::tree::TreeState;
 
@@ -99,6 +100,7 @@ pub struct FoldersState {
     pub busy: bool,
     pub notice: String,
     pub root: String,
+    pub disk_free: Option<i64>,
 }
 
 impl FoldersState {
@@ -112,7 +114,7 @@ impl FoldersState {
         match result {
             Ok(c) => {
                 self.tree.apply_children(parent, &c);
-                if parent.is_empty() { self.root = c.root.clone(); }
+                if parent.is_empty() { self.root = c.root.clone(); self.disk_free = c.disk_free; }
                 self.notice.clear();
             }
             Err(e) => self.notice = e,
@@ -139,6 +141,56 @@ impl FoldersState {
     pub fn pending_count(&self) -> usize {
         self.pending.changes.len()
     }
+
+    pub fn ops(&self) -> Ops {
+        self.pending.classify(&self.tree)
+    }
+
+    /// Apply is possible when idle, something changed, and every added folder can be linked.
+    pub fn can_apply(&self) -> bool {
+        !self.busy && self.pending_count() > 0 && adds_ready(&self.ops(), &self.pending, &self.root)
+    }
+
+    /// Prepares a reload after applying: drops loaded nodes and pending changes, keeps expansion.
+    /// Returns the paths to load: the root ("") first, then every open folder (sorted).
+    pub fn refresh_all(&mut self) -> Vec<String> {
+        self.tree.nodes.clear();
+        self.tree.kids.clear();
+        self.pending.changes.clear();
+        self.notice = "Загрузка…".into();
+        self.busy = false;
+        let mut open: Vec<String> = self.tree.open.iter().cloned().collect();
+        open.sort();
+        let mut paths = vec![String::new()];
+        paths.extend(open);
+        paths
+    }
+
+    pub fn cancel(&mut self) {
+        if !self.busy { self.pending.changes.clear(); }
+    }
+}
+
+/// Text for the notice after applying (port of the JS "Готово" / errors line).
+pub fn result_text(done: &[String], bad: &[String]) -> String {
+    if bad.is_empty() {
+        if done.is_empty() { "Нечего применять".into() } else { format!("Готово: {} действий", done.len()) }
+    } else {
+        format!("Выполнено: {}. Ошибки: {}", done.len(), bad.join("; "))
+    }
+}
+
+/// Runs requests in order; a failure is recorded and does not stop the rest.
+pub fn run_requests<P>(reqs: &[Request], mut post: P) -> (Vec<String>, Vec<String>)
+where P: FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, String> {
+    let (mut done, mut bad) = (Vec::new(), Vec::new());
+    for r in reqs {
+        match post(&r.path, &r.body) {
+            Ok(_) => done.push(r.label.clone()),
+            Err(e) => bad.push(format!("{}: {}", r.label, e)),
+        }
+    }
+    (done, bad)
 }
 
 #[cfg(test)]
@@ -209,5 +261,62 @@ mod state_tests {
         s.busy = true;
         s.on_toggle_check("B");
         assert_eq!(s.pending_count(), 0);
+    }
+
+    #[test]
+    fn root_load_keeps_disk_free() {
+        let mut s = FoldersState::default();
+        s.apply_loaded("", Ok(Children { disk_free: Some(1000), ..kids(&["A"], "/r") }));
+        assert_eq!(s.disk_free, Some(1000));
+    }
+
+    #[test]
+    fn can_apply_rules() {
+        let mut s = loaded();
+        assert!(!s.can_apply());
+        s.on_toggle_check("A");
+        assert!(s.can_apply());
+        s.busy = true;
+        assert!(!s.can_apply());
+        s.busy = false;
+        s.root.clear();
+        assert!(!s.can_apply());
+    }
+
+    #[test]
+    fn refresh_all_lists_open_paths() {
+        let mut s = loaded();
+        s.on_toggle_open("B");
+        s.on_toggle_open("A");
+        s.on_toggle_check("A");
+        assert_eq!(s.refresh_all(), vec!["".to_string(), "A".into(), "B".into()]);
+        assert_eq!(s.pending_count(), 0);
+        assert!(s.tree.open.contains("A") && s.tree.open.contains("B"));
+        assert!(s.tree.nodes.is_empty() && s.tree.kids.is_empty());
+        assert_eq!(s.notice, "Загрузка…");
+        s.on_toggle_check("A");
+        s.cancel();
+        assert_eq!(s.pending_count(), 0);
+    }
+
+    #[test]
+    fn run_requests_continues_after_error() {
+        let rq = |l: &str| Request { path: format!("/{l}"), body: serde_json::json!({}), label: l.into() };
+        let mut order = Vec::new();
+        let (done, bad) = run_requests(&[rq("a"), rq("b"), rq("c")], |p, _| {
+            order.push(p.to_string());
+            if p == "/b" { Err("boom".into()) } else { Ok(serde_json::json!({})) }
+        });
+        assert_eq!(done, vec!["a", "c"]);
+        assert_eq!(bad, vec!["b: boom"]);
+        assert_eq!(order, vec!["/a", "/b", "/c"]);
+    }
+
+    #[test]
+    fn result_text_cases() {
+        let a = vec!["x".to_string(), "y".to_string()];
+        assert_eq!(result_text(&a, &[]), "Готово: 2 действий");
+        assert_eq!(result_text(&[], &[]), "Нечего применять");
+        assert_eq!(result_text(&a, &["e1".into(), "e2".into()]), "Выполнено: 2. Ошибки: e1; e2");
     }
 }
