@@ -1,0 +1,95 @@
+//! Parsing of the daemon's `/api/status` answer into the view snapshot (pure, unit-tested).
+use crate::api::Api;
+use serde_json::Value;
+
+#[derive(Clone, Default)]
+pub struct Snap {
+    pub accounts: Vec<(i64, String, String, i32)>, // id, initial, email, kind
+    pub links: Vec<(i64, String, String, String, i32)>, // account, name, path, status, kind
+    pub paused: bool,
+    pub version: String,
+    pub connected: bool,
+}
+
+/// Builds the snapshot from an already-fetched `/api/status` JSON value.
+pub fn parse_status(st: &Value) -> Snap {
+    let mut s = Snap { connected: true, version: st["version"].as_str().unwrap_or("").to_string(), paused: st["paused"].as_bool().unwrap_or(false), ..Default::default() };
+    let reports = st["last_pass"]["result"]["reports"].as_array().cloned().unwrap_or_default();
+    for a in st["accounts"].as_array().cloned().unwrap_or_default() {
+        let mail = a["email"].as_str().unwrap_or("?").to_string();
+        let ini = mail.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+        let signed = a["signed_in"].as_bool().unwrap_or(false);
+        s.accounts.push((a["id"].as_i64().unwrap_or(0), ini, mail, if signed { 0 } else { 2 }));
+    }
+    for l in st["links_list"].as_array().cloned().unwrap_or_default() {
+        let path = l["drive_path"].as_str().unwrap_or("").to_string();
+        let rep = reports.iter().find(|r| r["link"] == path.as_str());
+        let (status, kind) = match rep {
+            Some(r) if r["error"].is_string() => (format!("Ошибка: {}", r["error"].as_str().unwrap_or("")), 2),
+            Some(r) if r["guard"].is_string() => ("Остановлено защитой".to_string(), 1),
+            Some(r) if r["errors"].as_array().map_or(false, |e| !e.is_empty()) => ("Есть ошибки".to_string(), 2),
+            Some(_) => ("Готово".to_string(), 0),
+            None => ("Ждёт прохода".to_string(), 3),
+        };
+        s.links.push((l["account"].as_i64().unwrap_or(0), path.clone(), l["local_dir"].as_str().unwrap_or("").to_string(), status, kind));
+    }
+    s
+}
+
+/// Fetches `/api/status`; an unreachable daemon gives `connected: false`.
+pub fn snapshot(api: &Api) -> Snap {
+    match api.get("/api/status") {
+        Ok(v) => parse_status(&v),
+        Err(_) => Snap { connected: false, ..Default::default() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_accounts_links_and_statuses() {
+        let st = json!({
+            "version": "0.3.5",
+            "paused": true,
+            "accounts": [
+                {"id": 1, "email": "a@x.test", "signed_in": true},
+                {"id": 2, "email": "b@x.test", "signed_in": false}
+            ],
+            "links_list": [
+                {"account": 1, "drive_path": "/A", "local_dir": "/home/u/A"},
+                {"account": 1, "drive_path": "/B", "local_dir": "/home/u/B"},
+                {"account": 2, "drive_path": "/C", "local_dir": "/home/u/C"}
+            ],
+            "last_pass": {"result": {"reports": [
+                {"link": "/A", "error": "boom"},
+                {"link": "/B", "guard": "too many deletions"}
+            ]}}
+        });
+        let s = parse_status(&st);
+        assert!(s.connected);
+        assert!(s.paused);
+        assert_eq!(s.version, "0.3.5");
+        assert_eq!(s.accounts.len(), 2);
+        assert_eq!(s.accounts[0].1, "A");
+        assert_eq!(s.accounts[1].3, 2, "account that is not signed in");
+        assert_eq!(s.links.len(), 3);
+        assert_eq!(s.links[0].3, "Ошибка: boom");
+        assert_eq!(s.links[0].4, 2);
+        assert_eq!(s.links[1].3, "Остановлено защитой");
+        assert_eq!(s.links[1].4, 1);
+        assert_eq!(s.links[2].3, "Ждёт прохода");
+        assert_eq!(s.links[2].4, 3);
+        assert_eq!(s.links[2].2, "/home/u/C");
+    }
+
+    #[test]
+    fn empty_answer_is_connected_with_no_rows() {
+        let s = parse_status(&json!({}));
+        assert!(s.connected);
+        assert!(s.accounts.is_empty() && s.links.is_empty());
+        assert!(!s.paused);
+    }
+}

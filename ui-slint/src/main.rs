@@ -5,47 +5,13 @@ use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{sync::Arc, time::Duration};
 
 mod api;
+mod model;
+
+use model::status::{snapshot, Snap};
 
 slint::include_modules!();
 
 const COLORS: [u32; 6] = [0x4B50D6, 0xC2571A, 0x17794F, 0x8A3FB5, 0x1B7FA8, 0xB5334F];
-
-#[derive(Clone, Default)]
-struct Snap {
-    accounts: Vec<(i64, String, String, i32)>, // id, initial, email, kind
-    links: Vec<(i64, String, String, String, i32)>, // account, name, path, status, kind
-    paused: bool,
-    version: String,
-    connected: bool,
-}
-
-fn snapshot(api: &Api) -> Snap {
-    let st = match api.get("/api/status") {
-        Ok(v) => v,
-        Err(_) => return Snap { connected: false, ..Default::default() },
-    };
-    let mut s = Snap { connected: true, version: st["version"].as_str().unwrap_or("").to_string(), paused: st["paused"].as_bool().unwrap_or(false), ..Default::default() };
-    let reports = st["last_pass"]["result"]["reports"].as_array().cloned().unwrap_or_default();
-    for a in st["accounts"].as_array().cloned().unwrap_or_default() {
-        let mail = a["email"].as_str().unwrap_or("?").to_string();
-        let ini = mail.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-        let signed = a["signed_in"].as_bool().unwrap_or(false);
-        s.accounts.push((a["id"].as_i64().unwrap_or(0), ini, mail, if signed { 0 } else { 2 }));
-    }
-    for l in st["links_list"].as_array().cloned().unwrap_or_default() {
-        let path = l["drive_path"].as_str().unwrap_or("").to_string();
-        let rep = reports.iter().find(|r| r["link"] == path.as_str());
-        let (status, kind) = match rep {
-            Some(r) if r["error"].is_string() => (format!("Ошибка: {}", r["error"].as_str().unwrap_or("")), 2),
-            Some(r) if r["guard"].is_string() => ("Остановлено защитой".to_string(), 1),
-            Some(r) if r["errors"].as_array().map_or(false, |e| !e.is_empty()) => ("Есть ошибки".to_string(), 2),
-            Some(_) => ("Готово".to_string(), 0),
-            None => ("Ждёт прохода".to_string(), 3),
-        };
-        s.links.push((l["account"].as_i64().unwrap_or(0), path.clone(), l["local_dir"].as_str().unwrap_or("").to_string(), status, kind));
-    }
-    s
-}
 
 fn apply(ui: &MainWindow, s: &Snap, selected: i64) {
     let sel = if s.accounts.iter().any(|a| a.0 == selected) { selected } else { s.accounts.first().map_or(0, |a| a.0) };
