@@ -16,6 +16,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc, sync::{mpsc::{channel, Sender}, Arc}, t
 mod api;
 mod model;
 mod pages;
+mod single;
 
 use model::status::{fmt_size, snapshot, Snap};
 use model::tree::Children;
@@ -184,8 +185,34 @@ fn save_setting(ui: &MainWindow, api: &Arc<Api>, tx: &Sender<SettingsMsg>, st: &
 }
 
 fn main() {
+    // Single instance (off for snapshots so checks do not disturb a running window).
+    let mut listener = None;
+    if std::env::var_os("CULUMBUS_SNAPSHOT").is_none() {
+        match single::claim(&single::default_socket_path()) {
+            Ok(single::Role::Second) => {
+                eprintln!("culumbus-ui: already running, raised the open window");
+                return;
+            }
+            Ok(single::Role::First(l)) => listener = Some(l),
+            Err(e) => eprintln!("culumbus-ui: single-instance guard unavailable: {e}"),
+        }
+    }
     let api = Arc::new(Api::new());
     let ui = MainWindow::new().expect("window");
+    if let Some(l) = listener {
+        let ui_w = ui.as_weak();
+        // Best effort: on Wayland a client cannot force its window to the front.
+        single::serve(l, move || {
+            let ui_w = ui_w.clone();
+            slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.window().set_minimized(false);
+                    let _ = ui.show();
+                }
+            })
+            .ok();
+        });
+    }
     // CULUMBUS_PAGE=status|folders|journal|settings: open that page at start (only for checking the look with snapshots)
     if let Ok(page) = std::env::var("CULUMBUS_PAGE") {
         ui.set_page(SharedString::from(page));
