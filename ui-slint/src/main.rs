@@ -1,47 +1,14 @@
 //! Trial Slint window for Culumbus: a thin client of the daemon's HTTP API (same one the web UI and Tauri window use).
 //! Env: CULUMBUS_UI_PORT (default 8484), CULUMBUS_DIR (default ~/.config/culumbus; the ui-token is read from there).
-use serde_json::Value;
+use api::Api;
 use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
+
+mod api;
 
 slint::include_modules!();
 
 const COLORS: [u32; 6] = [0x4B50D6, 0xC2571A, 0x17794F, 0x8A3FB5, 0x1B7FA8, 0xB5334F];
-
-fn config_dir() -> PathBuf {
-    match std::env::var_os("CULUMBUS_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/culumbus"),
-    }
-}
-
-struct Api {
-    base: String,
-    token: String,
-    agent: ureq::Agent,
-}
-
-impl Api {
-    fn new() -> Api {
-        let port = std::env::var("CULUMBUS_UI_PORT").unwrap_or_else(|_| "8484".into());
-        let token = std::fs::read_to_string(config_dir().join("ui-token")).unwrap_or_default().trim().to_string();
-        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
-        Api { base: format!("http://127.0.0.1:{port}"), token, agent }
-    }
-    fn get(&self, path: &str) -> Result<Value, String> {
-        let r = self.agent.get(&format!("{}{path}", self.base)).set("Authorization", &format!("Bearer {}", self.token)).call().map_err(|e| e.to_string())?;
-        r.into_json::<Value>().map_err(|e| e.to_string())
-    }
-    fn post(&self, path: &str) -> Result<(), String> {
-        self.agent
-            .post(&format!("{}{path}", self.base))
-            .set("Authorization", &format!("Bearer {}", self.token))
-            .set("X-Culumbus", "1")
-            .send_string("{}")
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-}
 
 #[derive(Clone, Default)]
 struct Snap {
