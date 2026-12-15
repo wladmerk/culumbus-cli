@@ -2,19 +2,24 @@
 //! Env: CULUMBUS_UI_PORT (default 8484), CULUMBUS_DIR (default ~/.config/culumbus; the ui-token is read from there).
 use api::Api;
 use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
-use std::{sync::Arc, time::Duration};
+use pages::folders::FoldersState;
+use std::{cell::{Cell, RefCell}, rc::Rc, sync::{mpsc::Sender, Arc}, time::Duration};
 
 mod api;
 mod model;
 mod pages;
 
 use model::status::{fmt_size, snapshot, Snap};
+use model::tree::Children;
+
+type Loaded = (i64, String, Result<Children, String>);
 
 slint::include_modules!();
 
 const COLORS: [u32; 6] = [0x4B50D6, 0xC2571A, 0x17794F, 0x8A3FB5, 0x1B7FA8, 0xB5334F];
 
-fn apply(ui: &MainWindow, s: &Snap, selected: i64) {
+/// Shows the snapshot and returns the account that is really selected.
+fn apply(ui: &MainWindow, s: &Snap, selected: i64) -> i64 {
     let sel = if s.accounts.iter().any(|a| a.0 == selected) { selected } else { s.accounts.first().map_or(0, |a| a.0) };
     let accs: Vec<Acc> = s
         .accounts
@@ -38,6 +43,27 @@ fn apply(ui: &MainWindow, s: &Snap, selected: i64) {
     ui.set_st_items(SharedString::from(s.totals.items.to_string()));
     ui.set_st_size(SharedString::from(fmt_size(s.totals.size)));
     ui.set_st_free(SharedString::from(s.totals.disk_free.map(fmt_size).unwrap_or_else(|| "—".to_string())));
+    sel
+}
+
+fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>) {
+    let rows: Vec<TreeRow> = st
+        .rows()
+        .into_iter()
+        .map(|r| TreeRow { path: r.path.into(), name: r.name.into(), depth: r.depth, has_children: r.has_children, open: r.open, checked: r.checked, disabled: r.disabled, chip: r.chip.into(), chip_kind: r.chip_kind })
+        .collect();
+    model.set_vec(rows);
+    ui.set_folders_notice(st.notice.clone().into());
+    ui.set_folders_root(st.root.clone().into());
+}
+
+/// Loads one level of the drive tree in a worker thread; the result comes back through `tx`.
+fn spawn_load(api: &Arc<Api>, tx: &Sender<Loaded>, account: i64, path: String) {
+    let (api, tx) = (api.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let res = pages::folders::load_kids(&api, account, &path);
+        let _ = tx.send((account, path, res));
+    });
 }
 
 fn main() {
@@ -47,17 +73,43 @@ fn main() {
     if let Ok(page) = std::env::var("CULUMBUS_PAGE") {
         ui.set_page(SharedString::from(page));
     }
-    let selected = std::rc::Rc::new(std::cell::Cell::new(0i64));
-    let last = std::rc::Rc::new(std::cell::RefCell::new(Snap::default()));
+    let selected = Rc::new(Cell::new(0i64));
+    let last = Rc::new(RefCell::new(Snap::default()));
+    // account actually shown after the last apply (selected may point to a vanished account)
+    let eff_sel = Rc::new(Cell::new(0i64));
+    let folders = Rc::new(RefCell::new(FoldersState::default()));
+    let tree_model = Rc::new(VecModel::<TreeRow>::default());
+    ui.set_tree_rows(ModelRc::from(tree_model.clone()));
+    let (ltx, lrx) = std::sync::mpsc::channel::<Loaded>();
 
     {
-        let (ui_w, selected, last) = (ui.as_weak(), selected.clone(), last.clone());
+        let (api, ui_w, folders, tree_model, ltx, eff_sel) = (api.clone(), ui.as_weak(), folders.clone(), tree_model.clone(), ltx.clone(), eff_sel.clone());
+        ui.on_folders_toggle_open(move |path| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let load = folders.borrow_mut().on_toggle_open(path.as_str());
+            refresh_folders(&ui, &folders.borrow(), &tree_model);
+            if let Some(p) = load {
+                spawn_load(&api, &ltx, eff_sel.get(), p);
+            }
+        });
+    }
+    {
+        let (ui_w, folders, tree_model) = (ui.as_weak(), folders.clone(), tree_model.clone());
+        ui.on_folders_toggle_check(move |path| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            folders.borrow_mut().on_toggle_check(path.as_str());
+            refresh_folders(&ui, &folders.borrow(), &tree_model);
+        });
+    }
+
+    {
+        let (ui_w, selected, last, eff_sel) = (ui.as_weak(), selected.clone(), last.clone(), eff_sel.clone());
         ui.on_select_account(move |i| {
             let ui = ui_w.unwrap();
             if let Some(a) = last.borrow().accounts.get(i as usize) {
                 selected.set(a.0);
             }
-            apply(&ui, &last.borrow(), selected.get());
+            eff_sel.set(apply(&ui, &last.borrow(), selected.get()));
         });
     }
     {
@@ -93,15 +145,30 @@ fn main() {
     }
     let timer = slint::Timer::default();
     {
-        let (ui_w, selected, last) = (ui.as_weak(), selected.clone(), last.clone());
+        let (ui_w, selected, last, eff_sel) = (ui.as_weak(), selected.clone(), last.clone(), eff_sel.clone());
+        let (api, folders, tree_model) = (api.clone(), folders.clone(), tree_model.clone());
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
             let mut newest = None;
             while let Ok(s) = rx.try_recv() {
                 newest = Some(s);
             }
-            if let (Some(s), Some(ui)) = (newest, ui_w.upgrade()) {
-                apply(&ui, &s, selected.get());
+            let Some(ui) = ui_w.upgrade() else { return };
+            if let Some(s) = newest {
+                eff_sel.set(apply(&ui, &s, selected.get()));
                 *last.borrow_mut() = s;
+            }
+            // account changed (or first snapshot): restart the tree and load its root
+            let sel = eff_sel.get();
+            if sel != 0 && folders.borrow().account != sel {
+                folders.borrow_mut().reset(sel);
+                refresh_folders(&ui, &folders.borrow(), &tree_model);
+                spawn_load(&api, &ltx, sel, String::new());
+            }
+            while let Ok((acc, path, res)) = lrx.try_recv() {
+                if acc == folders.borrow().account {
+                    folders.borrow_mut().apply_loaded(&path, res);
+                    refresh_folders(&ui, &folders.borrow(), &tree_model);
+                }
             }
         });
     }

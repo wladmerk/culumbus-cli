@@ -3,12 +3,13 @@
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
 import { RailItem } from "components.slint";
-import { Acc, LinkRow } from "types.slint";
+import { Acc, LinkRow, TreeRow } from "types.slint";
 import { AccountStrip } from "account-strip.slint";
 import { StatusPage } from "pages/status.slint";
 import { JournalPage } from "pages/journal.slint";
 import { SettingsPage } from "pages/settings.slint";
 import { HelpPage } from "pages/help.slint";
+import { FoldersPage } from "pages/folders.slint";
 
 export { Acc, LinkRow }
 
@@ -31,6 +32,11 @@ export component MainWindow inherits Window {
     in property <string> st-items;
     in property <string> st-size;
     in property <string> st-free;
+    in property <[TreeRow]> tree-rows;
+    in property <string> folders-root;
+    in property <string> folders-notice;
+    callback folders-toggle-open(string);
+    callback folders-toggle-check(string);
     callback select-account(int);
     callback toggle-pause();
     callback add-account();
@@ -74,37 +80,13 @@ export component MainWindow inherits Window {
             if root.page == "settings": SettingsPage { }
             // reached only from the Settings page button (no rail item)
             if root.page == "help": HelpPage { }
-            if root.page == "folders": VerticalLayout {
-                padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px;
-                Text { text: root.heading; color: T.text; font-size: 22px; font-weight: 800; }
-                Text { text: root.subtitle; color: T.muted; font-size: 13px; }
-                Rectangle { height: 10px; }
-                Rectangle {
-                    background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
-                    if root.links.length == 0: Text {
-                        text: root.connected ? "Папок пока нет" : "Нет связи с демоном (culumbus daemon)";
-                        color: T.muted; horizontal-alignment: center; vertical-alignment: center;
-                    }
-                    ListView {
-                        for r in root.links: Rectangle {
-                            height: 48px;
-                            Rectangle { y: 0; height: 1px; background: T.line; }
-                            HorizontalLayout {
-                                padding-left: 14px; padding-right: 14px; spacing: 12px;
-                                Rectangle {
-                                    width: 24px;
-                                    Rectangle { width: 22px; height: 18px; border-radius: 4px; background: r.kind == 2 ? T.err : T.accent; }
-                                }
-                                Text { text: r.name; color: T.text; font-weight: 700; vertical-alignment: center; overflow: elide; min-width: 150px; horizontal-stretch: 0; }
-                                Text { text: r.path; color: T.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                                Text {
-                                    text: r.status; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: right; min-width: 150px;
-                                    color: r.kind == 2 ? T.err : r.kind == 1 ? T.warn : T.muted;
-                                }
-                            }
-                        }
-                    }
-                }
+            if root.page == "folders": FoldersPage {
+                rows: root.tree-rows;
+                subtitle: root.subtitle;
+                root-text: root.folders-root;
+                notice: root.folders-notice;
+                toggle-open(p) => { root.folders-toggle-open(p); }
+                toggle-check(p) => { root.folders-toggle-check(p); }
             }
         }
 
