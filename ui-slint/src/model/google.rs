@@ -1,0 +1,122 @@
+// Google sign-in model: parses `GET /api/google` and builds requests for the
+// `/api/google/*` routes (bodies as in src/web/google.rs and web/js/07-connect.js).
+
+use super::apply::Request;
+use serde_json::{json, Value};
+
+/// State of the Google connection as shown in the window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GoogleInfo {
+    pub client: bool,
+    pub client_hint: String,
+    pub signed_in: bool,
+    pub email: String,
+    pub redirect: String,
+}
+
+fn text(v: &Value, key: &str) -> String {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
+}
+
+/// Parses the answer of `GET /api/google` (`client_hint` and `email` may be null).
+pub fn parse_google(v: &Value) -> GoogleInfo {
+    GoogleInfo {
+        client: v.get("client").and_then(|x| x.as_bool()).unwrap_or(false),
+        client_hint: text(v, "client_hint"),
+        signed_in: v.get("signed_in").and_then(|x| x.as_bool()).unwrap_or(false),
+        email: text(v, "email"),
+        redirect: text(v, "redirect"),
+    }
+}
+
+fn req(path: &str, body: Value, label: &str) -> Request {
+    Request { path: path.into(), body, label: label.into() }
+}
+
+/// `POST /api/google/client` with the client id and secret (daemon builds the JSON itself).
+pub fn client_request(client_id: &str, client_secret: &str) -> Result<Request, String> {
+    let (id, secret) = (client_id.trim(), client_secret.trim());
+    if id.is_empty() || secret.is_empty() {
+        return Err("Введите идентификатор клиента и секрет".into());
+    }
+    Ok(req("/api/google/client", json!({ "client_id": id, "client_secret": secret }), "google-client"))
+}
+
+/// `POST /api/google/login/start`: the answer holds the sign-in `url`.
+pub fn start_request() -> Request {
+    req("/api/google/login/start", json!({}), "google-start")
+}
+
+/// `POST /api/google/login/finish` with the address the browser was redirected to.
+pub fn finish_request(redirect_url: &str) -> Result<Request, String> {
+    let u = redirect_url.trim();
+    if u.is_empty() {
+        return Err("Вставьте адрес из строки браузера".into());
+    }
+    Ok(req("/api/google/login/finish", json!({ "redirect_url": u }), "google-finish"))
+}
+
+/// `POST /api/google/logout` for one account id.
+pub fn logout_request(account: i64) -> Request {
+    req("/api/google/logout", json!({ "account": account }), "google-logout")
+}
+
+/// `POST /api/open-url`: the daemon opens the address in the desktop browser.
+pub fn open_url_request(url: &str) -> Request {
+    req("/api/open-url", json!({ "url": url }), "open-url")
+}
+
+/// Extracts the sign-in address from the `login/start` answer.
+pub fn parse_start(v: &Value) -> Result<String, String> {
+    match v.get("url").and_then(|x| x.as_str()).filter(|u| !u.is_empty()) {
+        Some(u) => Ok(u.to_string()),
+        None => Err(v.get("error").and_then(|e| e.as_str()).unwrap_or("в ответе нет адреса входа").to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_info_with_and_without_keys() {
+        let a = parse_google(&json!({"ok": true, "client": true, "client_hint": "x.apps.googleusercontent.com",
+            "signed_in": true, "email": "a@b.c", "redirect": "http://127.0.0.1:8484"}));
+        assert!(a.client && a.signed_in);
+        assert_eq!((a.email.as_str(), a.redirect.as_str()), ("a@b.c", "http://127.0.0.1:8484"));
+        let b = parse_google(&json!({"ok": true, "client": false, "client_hint": null, "signed_in": false, "email": null, "redirect": "r"}));
+        assert_eq!(b, GoogleInfo { redirect: "r".into(), ..Default::default() });
+    }
+
+    #[test]
+    fn client_request_validates() {
+        assert!(client_request(" ", "s").is_err());
+        assert!(client_request("id", "  ").is_err());
+        let r = client_request(" id ", " sec ").unwrap();
+        assert_eq!(r.path, "/api/google/client");
+        assert_eq!(r.body, json!({"client_id": "id", "client_secret": "sec"}));
+    }
+
+    #[test]
+    fn finish_request_validates() {
+        assert!(finish_request("  ").is_err());
+        let r = finish_request(" http://127.0.0.1:1/?code=a&state=b ").unwrap();
+        assert_eq!(r.path, "/api/google/login/finish");
+        assert_eq!(r.body, json!({"redirect_url": "http://127.0.0.1:1/?code=a&state=b"}));
+    }
+
+    #[test]
+    fn parse_start_cases() {
+        assert_eq!(parse_start(&json!({"ok": true, "url": "https://x", "redirect": "r"})).unwrap(), "https://x");
+        assert!(parse_start(&json!({"ok": true})).is_err());
+        assert_eq!(parse_start(&json!({"error": "boom"})).unwrap_err(), "boom");
+    }
+
+    #[test]
+    fn simple_requests() {
+        assert_eq!(logout_request(2).body, json!({"account": 2}));
+        let o = open_url_request("https://x");
+        assert_eq!((o.path.as_str(), o.body), ("/api/open-url", json!({"url": "https://x"})));
+        assert_eq!(start_request().path, "/api/google/login/start");
+    }
+}

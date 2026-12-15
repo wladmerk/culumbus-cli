@@ -1,0 +1,130 @@
+// Login page: Google client keys, browser sign-in with manual fallback, account and redirect info.
+import { T } from "../theme.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { Btn } from "../components.slint";
+
+// Card: bold title, optional muted hint, then the card's own content (same look as Settings).
+component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> hint: "";
+    height: cl.preferred-height;
+    background: T.card;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: T.line;
+    cl := VerticalLayout {
+        width: parent.width;
+        padding: 14px;
+        spacing: 10px;
+        alignment: start;
+        Text { text: root.title; color: T.text; font-size: 14px; font-weight: 700; }
+        if root.hint != "": Text { text: root.hint; color: T.muted; font-size: 13px; wrap: word-wrap; }
+        @children
+    }
+}
+
+export component LoginPage inherits Rectangle {
+    in property <bool> has-client: false;
+    in property <string> client-hint;      // last characters of the saved client id
+    in property <bool> signed-in: false;
+    in property <string> email;
+    in property <string> redirect;         // redirect address shown at the bottom
+    in property <string> notice;           // non-empty: warning banner under the title
+    in property <string> step-text: "Откройте страницу входа и разрешите доступ";
+    in property <bool> busy: false;
+    callback save-client(string, string);  // client id, client secret
+    callback start-login();
+    callback finish-login(string);         // redirect address pasted by the user
+    callback back();
+
+    ScrollView {
+        width: root.width;
+        height: root.height;
+        VerticalLayout {
+            padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 10px; alignment: start;
+
+            // Header: title on the left, back button on the right
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Вход в Google"; color: T.text; font-size: 22px; font-weight: 800;
+                    vertical-alignment: center; horizontal-stretch: 1;
+                }
+                Btn { text: "Назад"; primary: false; clicked => { root.back(); } }
+            }
+            if root.notice != "": Rectangle {
+                height: nl.preferred-height;
+                border-radius: 12px;
+                background: T.warn.with-alpha(0.14);
+                nl := HorizontalLayout {
+                    width: parent.width;
+                    padding: 12px;
+                    Text { text: root.notice; color: T.warn; font-size: 13px; wrap: word-wrap; }
+                }
+            }
+
+            // 1. Application keys
+            Card {
+                title: "1. Ключи приложения Google";
+                hint: "Ключи берутся из консоли Google Cloud (OAuth, тип «Приложение для ПК»)";
+                if root.has-client: HorizontalLayout {
+                    spacing: 8px; alignment: start;
+                    Rectangle {
+                        width: 10px; height: 10px; border-radius: 5px;
+                        background: T.ok;
+                    }
+                    Text {
+                        text: "Ключи сохранены (…" + root.client-hint + ")";
+                        color: T.text; font-size: 13px; vertical-alignment: center;
+                    }
+                }
+                if !root.has-client: VerticalLayout {
+                    spacing: 8px;
+                    id-in := LineEdit { placeholder-text: "ID клиента"; }
+                    secret-in := LineEdit { placeholder-text: "Секрет клиента"; input-type: password; }
+                    HorizontalLayout {
+                        alignment: start;
+                        Btn { text: "Сохранить ключи"; clicked => { root.save-client(id-in.text, secret-in.text); } }
+                    }
+                }
+            }
+
+            // 2. Sign-in: needs keys and no pending operation
+            Card {
+                title: "2. Вход";
+                HorizontalLayout {
+                    alignment: start;
+                    opacity: (root.has-client && !root.busy) ? 1.0 : 0.4;
+                    Btn {
+                        text: root.signed-in ? "Войти ещё раз" : "Войти через браузер";
+                        clicked => {
+                            if (root.has-client && !root.busy) { root.start-login(); }
+                        }
+                    }
+                }
+                Text { text: root.step-text; color: T.muted; font-size: 13px; wrap: word-wrap; }
+                Text {
+                    text: "Адрес, на который перешёл браузер после входа";
+                    color: T.text; font-size: 13px;
+                }
+                manual-in := LineEdit { placeholder-text: "http://127.0.0.1:8484/?code=…&state=…"; }
+                HorizontalLayout {
+                    alignment: start;
+                    Btn { text: "Завершить вход"; clicked => { root.finish-login(manual-in.text); } }
+                }
+            }
+
+            // 3. Account, only when signed in
+            if root.signed-in: Card {
+                title: "Аккаунт";
+                Text { text: "Вы вошли как " + root.email; color: T.text; font-size: 14px; wrap: word-wrap; }
+            }
+
+            // 4. Redirect address for reference
+            if root.redirect != "": Text {
+                text: "Адрес перенаправления: " + root.redirect;
+                color: T.faint; font-size: 12px; wrap: word-wrap;
+            }
+        }
+    }
+}
