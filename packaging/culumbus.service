@@ -1,0 +1,12 @@
+[Unit]
+Description=culumbus Google Drive sync daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/culumbus daemon
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

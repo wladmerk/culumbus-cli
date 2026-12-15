@@ -2,6 +2,7 @@ name: release
 # Выпуск: git tag vX.Y.Z && git push origin vX.Y.Z  ->  бинарники x86_64 и aarch64 (Raspberry Pi 64-bit), пакеты deb и rpm (packaging/) и AppImage в Releases.
 # Собирается на Ubuntu 22.04 (glibc 2.35), чтобы запускаться на Arch, Fedora, Debian 12+ и Raspberry Pi OS bookworm.
 # aarch64 собирается кросс-компилятором на том же сервере; тесты идут на x86_64.
+# Пакеты x86_64 (deb, rpm) включают окно на Slint (ui-slint/, culumbus-ui), если оно собралось; aarch64 без окна.
 on:
   push:
     tags: ["v*"]
@@ -31,6 +32,18 @@ jobs:
           export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
           cargo build --release --locked --target aarch64-unknown-linux-gnu
           file target/aarch64-unknown-linux-gnu/release/culumbus
+      - name: Окно (Slint)
+        id: ui
+        # Только x86_64 (aarch64 без окна). Ошибка окна не ломает выпуск демона.
+        continue-on-error: true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxkbcommon-dev pkg-config cmake
+          cd ui-slint
+          cargo test --locked
+          cargo build --release --locked
+          cd ..
+          file ui-slint/target/release/culumbus-ui
       - name: Пакеты
         run: |
           pack() {
@@ -47,7 +60,12 @@ jobs:
         continue-on-error: true
         run: |
           sudo apt-get install -y rpm
-          packaging/build-packages.sh "$GITHUB_REF_NAME" x86_64 target/release/culumbus .
+          if [ "${{ steps.ui.outcome }}" = success ]; then
+            packaging/build-packages.sh "$GITHUB_REF_NAME" x86_64 target/release/culumbus . ui-slint/target/release/culumbus-ui
+          else
+            echo "::warning::окно Slint не собралось, пакеты без окна"
+            packaging/build-packages.sh "$GITHUB_REF_NAME" x86_64 target/release/culumbus .
+          fi
           if [ "${{ steps.arm.outcome }}" = success ]; then packaging/build-packages.sh "$GITHUB_REF_NAME" aarch64 target/aarch64-unknown-linux-gnu/release/culumbus .; fi
           for f in *.deb *.rpm; do sha256sum "$f" > "$f.sha256"; done
           ls -la *.deb *.rpm

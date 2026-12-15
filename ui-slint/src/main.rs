@@ -185,6 +185,8 @@ fn save_setting(ui: &MainWindow, api: &Arc<Api>, tx: &Sender<SettingsMsg>, st: &
 }
 
 fn main() {
+    // Window id for Wayland/X11, matches StartupWMClass=culumbus-ui in the desktop entry.
+    let _ = slint::set_xdg_app_id("culumbus-ui");
     // Single instance (off for snapshots so checks do not disturb a running window).
     let mut listener = None;
     if std::env::var_os("CULUMBUS_SNAPSHOT").is_none() {

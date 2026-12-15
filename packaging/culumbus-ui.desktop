@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Culumbus
+Comment=Google Drive sync
+Exec=culumbus-ui
+Icon=culumbus-ui
+Categories=Network;FileTransfer;
+Terminal=false
+StartupWMClass=culumbus-ui
