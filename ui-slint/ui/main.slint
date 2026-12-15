@@ -1,0 +1,160 @@
+// Trial window "Status": account strip on top, icon rail, link list, bottom bar with pause.
+// Palette follows the web UI (lavender/indigo) and switches with the system colour scheme.
+import { ListView, Palette } from "std-widgets.slint";
+
+export struct Acc { ini: string, color: color, mail: string, kind: int, selected: bool }
+export struct LinkRow { name: string, path: string, status: string, kind: int }
+
+global T {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> bg: dark ? #171A1E : #F4F5FC;
+    out property <color> strip: dark ? #1B1F24 : #E4E6F8;
+    out property <color> nav: dark ? #131519 : #FAFAFF;
+    out property <color> card: dark ? #1F2328 : #FFFFFF;
+    out property <color> soft: dark ? #262B31 : #F3F4FF;
+    out property <color> line: dark ? #2F353C : #E1E4F4;
+    out property <color> text: dark ? #E6E8EB : #1E2355;
+    out property <color> muted: dark ? #A4ABB4 : #5A6088;
+    out property <color> faint: dark ? #7A828C : #8A90B5;
+    out property <color> accent: dark ? #6E9EE0 : #4B50D6;
+    out property <color> ok: dark ? #6FD8A8 : #17794F;
+    out property <color> warn: dark ? #F2C879 : #7A5200;
+    out property <color> err: dark ? #FF9F98 : #B3262B;
+}
+
+component Dot inherits Rectangle {
+    in property <int> kind; // 0 ok, 1 busy, 2 error, 3 idle
+    width: 14px; height: 14px; border-radius: 7px;
+    border-width: 2px; border-color: T.strip;
+    background: kind == 0 ? T.ok : kind == 1 ? T.accent : kind == 2 ? T.err : T.faint;
+}
+
+component RailItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <int> kind; // 0 folder, 1 feed
+    callback clicked();
+    height: 60px;
+    Rectangle {
+        width: 60px; height: 56px; x: (parent.width - self.width) / 2; y: 2px; border-radius: 12px;
+        background: root.selected ? T.accent.with-alpha(0.16) : transparent;
+        VerticalLayout {
+            alignment: center; spacing: 3px;
+            Rectangle {
+                height: 24px;
+                Path {
+                    width: 24px; height: 24px; x: (parent.width - self.width) / 2;
+                    viewbox-width: 24; viewbox-height: 24;
+                    stroke: root.selected ? T.accent : T.muted; stroke-width: 1.8px; fill: transparent;
+                    commands: root.kind == 0
+                        ? "M3 6.5 A1.5 1.5 0 0 1 4.5 5 H9 L11 7.5 H19.5 A1.5 1.5 0 0 1 21 9 V17.5 A1.5 1.5 0 0 1 19.5 19 H4.5 A1.5 1.5 0 0 1 3 17.5 Z"
+                        : "M4 5 H20 V16 H9 L4 20 Z";
+                }
+            }
+            Text { text: root.label; font-size: 11px; font-weight: 700; horizontal-alignment: center; color: root.selected ? T.accent : T.muted; }
+        }
+        TouchArea { clicked => { root.clicked(); } }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Culumbus";
+    preferred-width: 1000px; preferred-height: 640px;
+    min-width: 560px; min-height: 380px;
+    background: T.bg;
+
+    in property <[Acc]> accounts;
+    in property <[LinkRow]> links;
+    in property <string> heading;
+    in property <string> subtitle;
+    in property <string> version;
+    in property <bool> paused;
+    in property <bool> connected: true;
+    callback select-account(int);
+    callback toggle-pause();
+
+    VerticalLayout {
+        // account strip
+        Rectangle {
+            height: 60px; background: T.strip;
+            HorizontalLayout {
+                padding: 10px; padding-left: 16px; spacing: 10px; alignment: start;
+                for a[i] in accounts: Rectangle {
+                    width: 40px; height: 40px; border-radius: 20px; background: a.color;
+                    border-width: a.selected ? 3px : 0px; border-color: T.accent;
+                    Text { text: a.ini; color: white; font-weight: 800; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
+                    Dot { x: parent.width - 12px; y: parent.height - 12px; kind: root.paused ? 3 : a.kind; }
+                    TouchArea { clicked => { root.select-account(i); } }
+                }
+                Rectangle {
+                    width: 40px; height: 40px; border-radius: 20px; border-width: 2px; border-color: T.faint;
+                    Text { text: "+"; color: T.muted; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: T.line; }
+
+        HorizontalLayout {
+            // icon rail: drawn icon + caption, centred
+            Rectangle {
+                width: 72px; background: T.nav;
+                VerticalLayout {
+                    padding-top: 12px; alignment: start; spacing: 4px;
+                    RailItem { label: "Папки"; selected: true; kind: 0; }
+                    RailItem { label: "Лента"; selected: false; kind: 1; }
+                }
+            }
+            Rectangle { width: 1px; background: T.line; }
+
+            // main area
+            VerticalLayout {
+                padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px;
+                Text { text: root.heading; color: T.text; font-size: 22px; font-weight: 800; }
+                Text { text: root.subtitle; color: T.muted; font-size: 13px; }
+                Rectangle { height: 10px; }
+                Rectangle {
+                    background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
+                    if root.links.length == 0: Text {
+                        text: root.connected ? "Папок пока нет" : "Нет связи с демоном (culumbus daemon)";
+                        color: T.muted; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    ListView {
+                        for r in root.links: Rectangle {
+                            height: 48px;
+                            Rectangle { y: 0; height: 1px; background: T.line; }
+                            HorizontalLayout {
+                                padding-left: 14px; padding-right: 14px; spacing: 12px;
+                                Rectangle {
+                                    width: 24px;
+                                    Rectangle { width: 22px; height: 18px; border-radius: 4px; background: r.kind == 2 ? T.err : T.accent; }
+                                }
+                                Text { text: r.name; color: T.text; font-weight: 700; vertical-alignment: center; overflow: elide; min-width: 150px; horizontal-stretch: 0; }
+                                Text { text: r.path; color: T.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                Text {
+                                    text: r.status; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: right; min-width: 150px;
+                                    color: r.kind == 2 ? T.err : r.kind == 1 ? T.warn : T.muted;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: T.line; }
+        Rectangle {
+            height: 48px; background: T.nav;
+            HorizontalLayout {
+                padding-left: 18px; padding-right: 18px; spacing: 10px;
+                Rectangle {
+                    width: 200px;
+                    Rectangle { x: 0; width: 26px; height: 26px; border-radius: 13px; background: T.soft; y: (parent.height - self.height) / 2;
+                        Text { text: root.paused ? "▶" : "II"; color: T.muted; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; } }
+                    Text { x: 36px; text: root.paused ? "Возобновить" : "Пауза для всех"; color: T.muted; font-weight: 700; vertical-alignment: center; }
+                    TouchArea { clicked => { root.toggle-pause(); } }
+                }
+                Text { text: root.version; color: T.muted; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; horizontal-stretch: 1; }
+            }
+        }
+    }
+}
