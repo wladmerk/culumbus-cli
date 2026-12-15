@@ -85,3 +85,129 @@ mod tests {
         assert_eq!(tree_query(2, "A B/ф"), "/api/tree?files=1&account=2&path=A%20B/%D1%84");
     }
 }
+
+use crate::model::pending::Pending;
+use crate::model::rows::{build_rows, UiRow};
+use crate::model::tree::TreeState;
+
+/// Pure page state of the folders screen (no Slint, threads or network).
+#[derive(Default)]
+pub struct FoldersState {
+    pub tree: TreeState,
+    pub pending: Pending,
+    pub account: i64,
+    pub busy: bool,
+    pub notice: String,
+    pub root: String,
+}
+
+impl FoldersState {
+    /// Clears everything and switches to `account`; the caller then loads the root.
+    pub fn reset(&mut self, account: i64) {
+        *self = FoldersState { account, notice: "Загрузка…".into(), ..Default::default() };
+    }
+
+    /// Applies the result of loading the children of `parent`.
+    pub fn apply_loaded(&mut self, parent: &str, result: Result<Children, String>) {
+        match result {
+            Ok(c) => {
+                self.tree.apply_children(parent, &c);
+                if parent.is_empty() { self.root = c.root.clone(); }
+                self.notice.clear();
+            }
+            Err(e) => self.notice = e,
+        }
+    }
+
+    pub fn rows(&self) -> Vec<UiRow> {
+        build_rows(&self.tree, &self.pending, self.busy)
+    }
+
+    /// Flips expansion; returns the path to load when it is now open and has no children yet.
+    pub fn on_toggle_open(&mut self, path: &str) -> Option<String> {
+        let open = self.tree.toggle_open(path);
+        (open && self.tree.needs_load(path)).then(|| path.to_string())
+    }
+
+    pub fn on_toggle_check(&mut self, path: &str) {
+        let Some(node) = self.tree.nodes.get(path).cloned() else { return };
+        if !self.pending.is_disabled(&self.tree, &node, self.busy) {
+            self.pending.toggle(&self.tree, &node);
+        }
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending.changes.len()
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+    use crate::model::tree::Node;
+
+    fn dir(path: &str) -> Node {
+        Node { name: path.rsplit('/').next().unwrap().into(), path: path.into(), folder: true, state: "none".into(), has_children: true, ..Node::default() }
+    }
+    fn kids(paths: &[&str], root: &str) -> Children {
+        Children { nodes: paths.iter().map(|p| dir(p)).collect(), root: root.into(), ..Default::default() }
+    }
+    fn loaded() -> FoldersState {
+        let mut s = FoldersState::default();
+        s.apply_loaded("", Ok(kids(&["A", "B"], "/home/u/GD")));
+        s
+    }
+
+    #[test]
+    fn reset_sets_account_and_notice() {
+        let mut s = loaded();
+        s.reset(2);
+        assert_eq!(s.account, 2);
+        assert_eq!(s.notice, "Загрузка…");
+        assert!(s.rows().is_empty() && s.root.is_empty());
+    }
+
+    #[test]
+    fn loaded_root_fills_rows() {
+        let mut s = FoldersState { notice: "x".into(), ..Default::default() };
+        s.apply_loaded("", Ok(kids(&["A", "B"], "/home/u/GD")));
+        assert_eq!(s.rows().len(), 2);
+        assert_eq!(s.root, "/home/u/GD");
+        assert!(s.notice.is_empty());
+    }
+
+    #[test]
+    fn load_error_keeps_tree() {
+        let mut s = loaded();
+        s.apply_loaded("A", Err("boom".into()));
+        assert_eq!(s.notice, "boom");
+        assert_eq!(s.rows().len(), 2);
+    }
+
+    #[test]
+    fn toggle_open_loads_once() {
+        let mut s = loaded();
+        assert_eq!(s.on_toggle_open("A"), Some("A".to_string()));
+        s.apply_loaded("A", Ok(kids(&["A/x"], "")));
+        assert_eq!(s.rows().len(), 3);
+        assert_eq!(s.on_toggle_open("A"), None);
+        assert_eq!(s.rows().len(), 2);
+        assert_eq!(s.on_toggle_open("A"), None);
+        assert_eq!(s.rows().len(), 3);
+    }
+
+    #[test]
+    fn toggle_check_rules() {
+        let mut s = loaded();
+        s.on_toggle_check("nope");
+        assert_eq!(s.pending_count(), 0);
+        s.on_toggle_check("A");
+        assert_eq!(s.pending_count(), 1);
+        assert!(s.rows().iter().find(|r| r.path == "A").unwrap().checked);
+        s.on_toggle_check("A");
+        assert_eq!(s.pending_count(), 0);
+        s.busy = true;
+        s.on_toggle_check("B");
+        assert_eq!(s.pending_count(), 0);
+    }
+}
