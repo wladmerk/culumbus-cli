@@ -50,6 +50,7 @@ function classify() {
   const ops = { remove: [], exclude: [], add: [], include: [] };
   for (const [path, p] of F.pending) {
     const n = F.nodes.get(path); if (!n) continue;
+    if (inherited(path) !== null) continue; // decided by an ancestor: the parent's action covers it
     if (p.want) { if (n.state === 'none') ops.add.push({ n, p }); else if (n.state === 'excluded' && n.exclusion_root) ops.include.push({ n, p }); }
     else if (n.link_root) ops.remove.push({ n, p });
     else if (n.state === 'synced' || n.state === 'partial') ops.exclude.push({ n, p });
