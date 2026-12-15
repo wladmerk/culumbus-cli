@@ -611,6 +611,15 @@ pub fn set_paused(conn: &Connection, paused: bool) -> Result<(), String> {
     put_raw(conn, "paused", if paused { "1" } else { "0" })
 }
 
+/// Пауза одного аккаунта (настройка `paused.<id>`). Общую паузу не учитывает.
+pub fn is_account_paused(conn: &Connection, acc: i64) -> bool {
+    get_raw(conn, &format!("paused.{acc}")).ok().flatten().as_deref() == Some("1")
+}
+
+pub fn set_account_paused(conn: &Connection, acc: i64, paused: bool) -> Result<(), String> {
+    put_raw(conn, &format!("paused.{acc}"), if paused { "1" } else { "0" })
+}
+
 // ---- игнор-правила ----
 
 /// Правила пользователя в порядке добавления (порядок важен: позднее правило сильнее, как в gitignore).
@@ -842,6 +851,23 @@ mod tests {
         c.execute_batch(crate::db::SCHEMA).unwrap();
         c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,'a','',0)", []).unwrap();
         c
+    }
+
+    #[test]
+    fn account_pause() {
+        let c = mem();
+        c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(2,'b','',0)", []).unwrap();
+        c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(3,'c','',0)", []).unwrap();
+        assert!(!is_account_paused(&c, 2));
+        set_account_paused(&c, 2, true).unwrap();
+        assert!(is_account_paused(&c, 2));
+        assert!(!is_account_paused(&c, 3));
+        assert!(!is_paused(&c));
+        set_account_paused(&c, 2, false).unwrap();
+        assert!(!is_account_paused(&c, 2));
+        set_paused(&c, true).unwrap();
+        assert!(!is_account_paused(&c, 3));
+        assert!(is_paused(&c));
     }
 
     #[test]
