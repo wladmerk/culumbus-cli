@@ -338,13 +338,20 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
             }
         }
         "root" => {
+            if value.trim().is_empty() {
+                return Ok(String::new());
+            }
             let p = Path::new(value);
             let abs = if p.is_absolute() {
                 p.to_path_buf()
             } else {
                 std::env::current_dir().map_err(|e| e.to_string())?.join(p)
             };
-            Ok(abs.to_string_lossy().trim_end_matches('/').to_string())
+            let v = normalize_lexical(&abs);
+            if v.is_empty() {
+                return Err("root: `/` cannot be a root".into());
+            }
+            Ok(v)
         }
         _ => Err(format!("unknown key `{key}`; known: {}", KEYS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
     }
@@ -483,7 +490,11 @@ fn check_root_overlap(conn: &Connection, v: &str, skip: Option<i64>) -> Result<(
 fn set_normalized_root(value: &str) -> Result<String, String> {
     let p = Path::new(value);
     let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map_err(|x| x.to_string())?.join(p) };
-    Ok(normalize_lexical(&abs))
+    let v = normalize_lexical(&abs);
+    if v.is_empty() {
+        return Err("root: `/` cannot be a root".into());
+    }
+    Ok(v)
 }
 
 /// Lexical normalization of an absolute path (no filesystem access): drops `.`, resolves `..`
@@ -1329,5 +1340,21 @@ mod tests {
         assert_eq!(get_raw(&c, &format!("root.{second}")).unwrap(), None);
         assert_eq!(r, root_for(&c, second).unwrap());
         assert!(r.contains("GoogleDrive-"), "{r}");
+    }
+
+    #[test]
+    fn root_reset_and_edge_cases() {
+        let c = mem();
+        set(&c, "root", "/tmp/culumbus-xyz/x").unwrap();
+        set_root_for(&c, 1, "").unwrap();
+        assert_eq!(get(&c, "root").unwrap(), "");
+        assert_eq!(set(&c, "root", "/tmp/culumbus-xyz/a/../b").unwrap(), "/tmp/culumbus-xyz/b");
+        for bad in ["/", "//", "/.."] {
+            assert!(set_root_for(&c, 1, bad).is_err(), "{bad}");
+        }
+        let second = ensure_account(&c, "b@x.test").unwrap();
+        put_raw(&c, &format!("root.{second}"), "/tmp/culumbus-xyz/explicit").unwrap();
+        ensure_account(&c, "b@x.test").unwrap();
+        assert_eq!(get_raw(&c, &format!("root.{second}")).unwrap().as_deref(), Some("/tmp/culumbus-xyz/explicit"));
     }
 }
