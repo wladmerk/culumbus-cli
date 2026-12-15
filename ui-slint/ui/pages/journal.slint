@@ -12,6 +12,8 @@ export component JournalPage inherits Rectangle {
     callback toggle-problems();
     callback clear-log();
     callback load-more();
+    // private: true while the "Очистить журнал?" confirmation is shown
+    property <bool> confirm-clear: false;
 
     VerticalLayout {
         padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 10px;
@@ -33,7 +35,13 @@ export component JournalPage inherits Rectangle {
                 }
                 TouchArea { clicked => { root.toggle-problems(); } }
             }
-            Btn { text: "Очистить"; primary: false; width: 120px; clicked => { root.clear-log(); } }
+            if !root.confirm-clear: Btn { text: "Очистить"; primary: false; width: 120px; clicked => { root.confirm-clear = true; } }
+            if root.confirm-clear: Text {
+                text: "Очистить журнал?"; color: T.text; font-size: 14px;
+                horizontal-alignment: right; vertical-alignment: center;
+            }
+            if root.confirm-clear: Btn { text: "Да"; primary: true; width: 80px; clicked => { root.confirm-clear = false; root.clear-log(); } }
+            if root.confirm-clear: Btn { text: "Отмена"; primary: false; width: 100px; clicked => { root.confirm-clear = false; } }
         }
         // list card
         Rectangle {
@@ -62,7 +70,7 @@ export component JournalPage inherits Rectangle {
                             alignment: center; spacing: 2px; horizontal-stretch: 1;
                             Text { text: r.text; color: T.text; font-size: 14px; overflow: elide; }
                             Text {
-                                text: r.who != "" ? r.who + " · " + r.detail : r.detail;
+                                text: r.who + (r.who != "" && r.detail != "" ? " · " : "") + r.detail;
                                 color: T.muted; font-size: 12px; overflow: elide;
                             }
                         }
