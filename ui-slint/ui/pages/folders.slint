@@ -29,7 +29,7 @@ export component FoldersPage inherits Rectangle {
         if root.root-text != "": Text { text: "Корень на компьютере: " + root.root-text; color: T.muted; font-size: 13px; overflow: elide; }
         Rectangle { height: 8px; }
         Rectangle {
-            vertical-stretch: 1;
+            vertical-stretch: 1; min-height: 140px;
             background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
             if root.notice != "": Text {
                 text: root.notice; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
@@ -72,12 +72,15 @@ export component FoldersPage inherits Rectangle {
             }
         }
         if root.changes.length > 0 || root.result-text != "": Rectangle {
+            vertical-stretch: 0;
             background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line;
             VerticalLayout {
                 padding: 14px; spacing: 8px;
                 Text { text: "Изменения" + (root.changes.length > 0 ? " (" + root.changes.length + ")" : ""); color: T.text; font-size: 14px; font-weight: 700; }
-                if root.changes.length > 0: ListView {
-                    height: min(110px, root.changes.length * 22px);
+                if root.result-text != "": Text { text: root.result-text; color: T.muted; font-size: 13px; wrap: word-wrap; }
+                if root.changes.length > 0: Rectangle {
+                    height: min(root.changes.length * 22px, 120px); clip: true;
+                    VerticalLayout {
                     for c in root.changes: Rectangle {
                         height: 22px;
                         HorizontalLayout {
@@ -92,6 +95,7 @@ export component FoldersPage inherits Rectangle {
                             Text { text: c.text; color: T.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                         }
                     }
+                    }
                 }
                 if root.download-text != "": Text { text: "Будет скачано: " + root.download-text; color: T.text; font-size: 13px; }
                 if root.space-note != "": Rectangle {
@@ -104,9 +108,8 @@ export component FoldersPage inherits Rectangle {
                         color: root.space-kind == 2 ? T.err : T.warn;
                     }
                 }
-                if root.result-text != "": Text { text: root.result-text; color: T.muted; font-size: 13px; wrap: word-wrap; }
                 HorizontalLayout {
-                    spacing: 8px; alignment: start;
+                    spacing: 8px; alignment: start; padding-top: 4px;
                     Btn {
                         text: root.busy ? "Применяю…" : "Применить"; primary: true;
                         opacity: root.can-apply ? 1.0 : 0.5;

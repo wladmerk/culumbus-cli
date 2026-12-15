@@ -200,6 +200,11 @@ fn main() {
             std::thread::sleep(Duration::from_secs(1));
         });
     }
+    // debug hooks for checking the window without a mouse; not documented for users
+    // CULUMBUS_CHECK=path1,path2: tick these tree paths once the root is loaded; CULUMBUS_APPLY=1: then press Apply
+    let debug_checks: Vec<String> = std::env::var("CULUMBUS_CHECK").map(|v| v.split(',').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default();
+    let debug_apply = std::env::var("CULUMBUS_APPLY").is_ok();
+    let debug_done = Cell::new(false);
     let timer = slint::Timer::default();
     {
         let (ui_w, selected, last, eff_sel) = (ui.as_weak(), selected.clone(), last.clone(), eff_sel.clone());
@@ -239,13 +244,24 @@ fn main() {
                     }
                 }
             }
+            // debug hooks (see above): run the same callbacks once, after the root has loaded
+            if !debug_done.get() && !debug_checks.is_empty() && !folders.borrow().rows().is_empty() {
+                debug_done.set(true);
+                for p in &debug_checks {
+                    ui.invoke_folders_toggle_check(p.as_str().into());
+                }
+                if debug_apply {
+                    ui.invoke_folders_apply();
+                }
+            }
         });
     }
-    // CULUMBUS_SNAPSHOT=/path/x.ppm: save a picture of the window after 2 s and quit (for checking the layout without a screen grab)
+    // CULUMBUS_SNAPSHOT=/path/x.ppm: save a picture of the window after CULUMBUS_SNAPSHOT_DELAY seconds (default 2) and quit (for checking the layout without a screen grab)
     let snap_timer = slint::Timer::default();
     if let Some(path) = std::env::var_os("CULUMBUS_SNAPSHOT") {
         let ui_w = ui.as_weak();
-        snap_timer.start(slint::TimerMode::SingleShot, Duration::from_secs(2), move || {
+        let delay = std::env::var("CULUMBUS_SNAPSHOT_DELAY").ok().and_then(|v| v.parse::<f64>().ok()).filter(|s| *s >= 0.0).unwrap_or(2.0);
+        snap_timer.start(slint::TimerMode::SingleShot, Duration::from_secs_f64(delay), move || {
             if let Some(ui) = ui_w.upgrade() {
                 if let Ok(buf) = ui.window().take_snapshot() {
                     let mut out = format!("P6\n{} {}\n255\n", buf.width(), buf.height()).into_bytes();

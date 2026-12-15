@@ -1,5 +1,6 @@
 //! Folders page: loads one level of the Drive tree, retrying while the daemon's Drive list is still loading.
 use crate::api::Api;
+use crate::model::plural::plural_ru;
 use crate::model::tree::{parse_children, Children};
 use std::time::Duration;
 
@@ -174,7 +175,7 @@ impl FoldersState {
 /// Text for the notice after applying (port of the JS "Готово" / errors line).
 pub fn result_text(done: &[String], bad: &[String]) -> String {
     if bad.is_empty() {
-        if done.is_empty() { "Нечего применять".into() } else { format!("Готово: {} действий", done.len()) }
+        if done.is_empty() { "Нечего применять".into() } else { let n = done.len() as i64; format!("Готово: {n} {}", plural_ru(n, "действие", "действия", "действий")) }
     } else {
         format!("Выполнено: {}. Ошибки: {}", done.len(), bad.join("; "))
     }
@@ -315,7 +316,13 @@ mod state_tests {
     #[test]
     fn result_text_cases() {
         let a = vec!["x".to_string(), "y".to_string()];
-        assert_eq!(result_text(&a, &[]), "Готово: 2 действий");
+        assert_eq!(result_text(&a, &[]), "Готово: 2 действия");
+        let three = vec!["x".to_string(); 3];
+        assert_eq!(result_text(&three, &[]), "Готово: 3 действия");
+        let one = vec!["x".to_string()];
+        assert_eq!(result_text(&one, &[]), "Готово: 1 действие");
+        let five = vec!["x".to_string(); 5];
+        assert_eq!(result_text(&five, &[]), "Готово: 5 действий");
         assert_eq!(result_text(&[], &[]), "Нечего применять");
         assert_eq!(result_text(&a, &["e1".into(), "e2".into()]), "Выполнено: 2. Ошибки: e1; e2");
     }

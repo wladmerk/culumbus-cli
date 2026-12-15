@@ -72,9 +72,13 @@ export component Btn inherits Rectangle {
     border-width: root.primary ? 0px : 1px;
     border-color: T.accent;
     opacity: touch.has-hover ? 0.9 : 1.0;
-    Text {
-        x: 16px;
-        width: parent.width - 32px;
+    // Natural width follows the label, so the button is visible inside layouts too.
+    preferred-width: lbl.preferred-width + 32px;
+    min-width: lbl.preferred-width + 32px;
+    lbl := Text {
+        // Centred inside the button; width comes from the text, not from the parent.
+        width: self.preferred-width;
+        x: (parent.width - self.width) / 2;
         height: parent.height;
         text: root.text;
         font-size: 14px;

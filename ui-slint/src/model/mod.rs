@@ -4,6 +4,7 @@ pub mod log;
 pub mod settings;
 pub mod fs;
 pub mod conflicts;
+pub mod plural;
 
 pub mod pending;
 pub mod rows;
