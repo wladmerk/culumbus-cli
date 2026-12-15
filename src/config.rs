@@ -756,6 +756,20 @@ pub fn remove_link(conn: &Connection, acc: i64, drive_path: &str) -> Result<Opti
     Ok(Some(l))
 }
 
+/// Default name of an account's local root folder: the label if it is set, else the part of the e-mail before '@'.
+/// Path separators become '_'; an empty result becomes "account".
+pub fn default_root_name(label: &str, email: &str) -> String {
+    let label = label.trim();
+    let base = if label.is_empty() { email.split('@').next().unwrap_or("") } else { label };
+    let cleaned: String = base.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "account".into()
+    } else {
+        cleaned.into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1048,5 +1062,25 @@ mod tests {
         assert!(set_root_files(&c, d, true).is_err(), "та же локальная корневая папка занята");
         assert!(root_files_link(&c, d).unwrap().is_none());
         assert_eq!(root_files_links(&c).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn default_root_name_uses_label() {
+        assert_eq!(default_root_name("  Work ", "vlad@gmail.com"), "Work");
+    }
+
+    #[test]
+    fn default_root_name_falls_back_to_email_part() {
+        assert_eq!(default_root_name("", "vlad@gmail.com"), "vlad");
+    }
+
+    #[test]
+    fn default_root_name_replaces_separators() {
+        assert_eq!(default_root_name("Work/Home\\X", "a@b.c"), "Work_Home_X");
+    }
+
+    #[test]
+    fn default_root_name_empty_is_account() {
+        assert_eq!(default_root_name("  ", ""), "account");
     }
 }
