@@ -1,10 +1,47 @@
-// Placeholder page: Состояние.
+// Status page: title, account e-mail, and a row of summary tiles.
 import { T } from "../theme.slint";
+import { Pill } from "../components.slint";
+
+// One summary tile: small caption above a bold value.
+component StatTile inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: 84px;
+    border-radius: 14px;
+    background: T.card;
+    border-width: 1px;
+    border-color: T.line;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 4px;
+        Text { text: root.label; color: T.muted; font-size: 12px; }
+        Text { text: root.value; color: T.text; font-size: 22px; font-weight: 800; }
+    }
+}
 
 export component StatusPage inherits Rectangle {
+    in property <string> subtitle;   // e-mail of the selected account
+    in property <string> links-text;
+    in property <string> items-text;
+    in property <string> size-text;
+    in property <string> free-text;
+    in property <bool> paused;
+
     VerticalLayout {
         padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px; alignment: start;
-        Text { text: "Состояние"; color: T.text; font-size: 22px; font-weight: 800; }
-        Text { text: "Скоро здесь"; color: T.muted; font-size: 13px; }
+        HorizontalLayout {
+            spacing: 10px; alignment: start;
+            Text { text: "Состояние"; color: T.text; font-size: 22px; font-weight: 800; vertical-alignment: center; }
+            if root.paused: Pill { text: "Пауза"; kind: 3; }
+        }
+        Text { text: root.subtitle; color: T.muted; font-size: 13px; }
+        Rectangle { height: 12px; }
+        HorizontalLayout {
+            spacing: 12px; alignment: start;
+            StatTile { label: "Связей"; value: root.links-text; }
+            StatTile { label: "Файлов"; value: root.items-text; }
+            StatTile { label: "Размер"; value: root.size-text; }
+            StatTile { label: "Свободно на диске"; value: root.free-text; }
+        }
     }
 }
