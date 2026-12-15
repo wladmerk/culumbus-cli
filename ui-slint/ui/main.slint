@@ -33,6 +33,9 @@ export component MainWindow inherits Window {
     callback select-account(int);
     callback toggle-pause();
     callback add-account();
+    callback sync-now();
+    callback relogin();
+    in property <string> account-problem; // empty = account is fine
 
     VerticalLayout {
         // account strip
@@ -61,6 +64,10 @@ export component MainWindow inherits Window {
                 size-text: root.st-size;
                 free-text: root.st-free;
                 paused: root.paused;
+                links: root.links;
+                problem: root.account-problem;
+                sync-now() => { root.sync-now(); }
+                relogin() => { root.relogin(); }
             }
             if root.page == "journal": JournalPage { }
             if root.page == "settings": SettingsPage { }

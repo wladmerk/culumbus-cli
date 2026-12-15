@@ -29,6 +29,8 @@ fn apply(ui: &MainWindow, s: &Snap, selected: i64) {
     ui.set_subtitle(SharedString::from(mail));
     ui.set_version(SharedString::from(format!("culumbus {}", s.version)));
     ui.set_paused(s.paused);
+    let bad = s.accounts.iter().find(|a| a.0 == sel).map_or(false, |a| a.3 == 2);
+    ui.set_account_problem(SharedString::from(if bad { "Нужно войти в этот аккаунт заново" } else { "" }));
     ui.set_connected(s.connected);
     // Status tiles: totals over all links, not per account
     ui.set_st_links(SharedString::from(s.totals.links.to_string()));
@@ -64,6 +66,15 @@ fn main() {
             let api = api.clone();
             std::thread::spawn(move || {
                 let _ = api.post(if paused { "/api/resume" } else { "/api/pause" });
+            });
+        });
+    }
+    {
+        let api = api.clone();
+        ui.on_sync_now(move || {
+            let api = api.clone();
+            std::thread::spawn(move || {
+                let _ = api.post("/api/sync");
             });
         });
     }
