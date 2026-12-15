@@ -3,6 +3,9 @@
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
 import { Dot, RailItem } from "components.slint";
+import { StatusPage } from "pages/status.slint";
+import { JournalPage } from "pages/journal.slint";
+import { SettingsPage } from "pages/settings.slint";
 
 export struct Acc { ini: string, color: color, mail: string, kind: int, selected: bool }
 export struct LinkRow { name: string, path: string, status: string, kind: int }
@@ -13,6 +16,7 @@ export component MainWindow inherits Window {
     min-width: 560px; min-height: 380px;
     background: T.bg;
 
+    in-out property <string> page: "folders";
     in property <[Acc]> accounts;
     in property <[LinkRow]> links;
     in property <string> heading;
@@ -50,14 +54,19 @@ export component MainWindow inherits Window {
                 width: 72px; background: T.nav;
                 VerticalLayout {
                     padding-top: 12px; alignment: start; spacing: 4px;
-                    RailItem { label: "Папки"; selected: true; kind: 0; }
-                    RailItem { label: "Лента"; selected: false; kind: 1; }
+                    RailItem { label: "Состояние"; kind: 2; selected: root.page == "status"; clicked => { root.page = "status"; } }
+                    RailItem { label: "Папки"; kind: 0; selected: root.page == "folders"; clicked => { root.page = "folders"; } }
+                    RailItem { label: "Журнал"; kind: 1; selected: root.page == "journal"; clicked => { root.page = "journal"; } }
+                    RailItem { label: "Настройки"; kind: 3; selected: root.page == "settings"; clicked => { root.page = "settings"; } }
                 }
             }
             Rectangle { width: 1px; background: T.line; }
 
             // main area
-            VerticalLayout {
+            if root.page == "status": StatusPage { }
+            if root.page == "journal": JournalPage { }
+            if root.page == "settings": SettingsPage { }
+            if root.page == "folders": VerticalLayout {
                 padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px;
                 Text { text: root.heading; color: T.text; font-size: 22px; font-weight: 800; }
                 Text { text: root.subtitle; color: T.muted; font-size: 13px; }

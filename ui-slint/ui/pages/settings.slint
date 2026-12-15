@@ -1,0 +1,10 @@
+// Placeholder page: Настройки.
+import { T } from "../theme.slint";
+
+export component SettingsPage inherits Rectangle {
+    VerticalLayout {
+        padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px; alignment: start;
+        Text { text: "Настройки"; color: T.text; font-size: 22px; font-weight: 800; }
+        Text { text: "Скоро здесь"; color: T.muted; font-size: 13px; }
+    }
+}
