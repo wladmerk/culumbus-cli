@@ -118,11 +118,17 @@ pub(super) fn api_crash_dismiss() -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true}))
 }
 
-pub(super) fn api_settings(ctx: &Ctx) -> Result<Value, (u16, String)> {
+pub(super) fn api_settings(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let conn = db(ctx)?;
+    // With `?account=`, `root` is that account's own root folder (see config::root_for).
+    let acc = if req.query.contains_key("account") { Some(acc_query(&conn, req)?) } else { None };
     let mut m = serde_json::Map::new();
     for (k, _, help) in config::KEYS {
-        m.insert(k.to_string(), json!({"value": config::get(&conn, k).unwrap_or_default(), "help": help}));
+        let value = match (*k, acc) {
+            ("root", Some(a)) => config::root_for(&conn, a).map_err(|e| (500, e))?,
+            _ => config::get(&conn, k).unwrap_or_default(),
+        };
+        m.insert(k.to_string(), json!({"value": value, "help": help}));
     }
     Ok(json!({"ok": true, "settings": m}))
 }

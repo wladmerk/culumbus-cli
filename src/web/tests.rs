@@ -120,6 +120,45 @@ fn status_accounts_have_root_links_and_paused() {
     assert!(a["root"].is_string());
     assert_eq!(a["links"], 1);
     assert_eq!(a["paused"].as_bool(), Some(false));
+    // A second account without links must show 0 links (the count filters by account_id).
+    {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        config::ensure_account(&conn, "second@x.test").unwrap();
+    }
+    let (r, _) = handle(&c, &req("GET", "/api/status", &hdr));
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v["accounts"][0]["links"], 1);
+    assert_eq!(v["accounts"][1]["email"], "second@x.test");
+    assert_eq!(v["accounts"][1]["links"], 0);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn settings_root_per_account() {
+    let d = std::env::temp_dir().join(format!("culumbus-web10-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    fixture(&c);
+    let second = {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        let id = config::ensure_account(&conn, "second@x.test").unwrap();
+        config::set_root_for(&conn, id, "/tmp/culumbus-web10-second").unwrap();
+        id
+    };
+    let ck = format!("culumbus={}", c.token);
+    let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
+    // Without the parameter the global root is returned, as before.
+    let (r, _) = handle(&c, &req("GET", "/api/settings", &hdr));
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    assert_eq!(v["settings"]["root"]["value"], config::get(&conn, "root").unwrap());
+    // With ?account=N the root of that account is returned.
+    let (r, _) = handle(&c, &req("GET", "/api/settings?account=1", &hdr));
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    assert_eq!(v["settings"]["root"]["value"], config::root_for(&conn, 1).unwrap());
+    let (r, _) = handle(&c, &req("GET", &format!("/api/settings?account={second}"), &hdr));
+    let v: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v["settings"]["root"]["value"], "/tmp/culumbus-web10-second");
     let _ = std::fs::remove_dir_all(&d);
 }
 

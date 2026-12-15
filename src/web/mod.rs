@@ -270,7 +270,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
     let r: Result<Value, (u16, String)> = match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/status") => api_status(ctx),
         ("GET", "/api/log") => api_log(ctx, req),
-        ("GET", "/api/settings") => api_settings(ctx),
+        ("GET", "/api/settings") => api_settings(ctx, req),
         ("GET", "/api/tree") => api_tree(ctx, req),
         ("GET", "/api/google") => api_google(ctx),
         ("POST", "/api/google/client") => api_google_client(ctx, req),
