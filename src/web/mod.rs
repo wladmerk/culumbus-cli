@@ -245,7 +245,8 @@ fn acc_arg(conn: &rusqlite::Connection, v: Option<&Value>) -> Result<i64, (u16, 
     let arg = match v {
         Some(Value::Number(n)) => Some(n.to_string()),
         Some(Value::String(s)) => Some(s.clone()),
-        _ => None,
+        None | Some(Value::Null) => None,
+        Some(_) => return Err((400, "account: number or string".to_string())),
     };
     config::resolve_account(conn, arg.as_deref()).map_err(|e| (400, e))
 }
@@ -342,10 +343,23 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
             }
             Ok(json!({"ok": true, "key": k, "value": v}))
         })(),
-        ("POST", "/api/pause") | ("POST", "/api/resume") => {
+        ("POST", "/api/pause") | ("POST", "/api/resume") => (|| {
             let cmd = if req.path.ends_with("pause") { "pause" } else { "resume" };
+            // A body with `account` pauses only that account; otherwise the global pause as before.
+            let b = body_json(req)?;
+            if b.get("account").map_or(false, |v| !v.is_null()) {
+                let conn = db(ctx)?;
+                let acc = acc_arg(&conn, b.get("account"))?;
+                let paused = cmd == "pause";
+                config::set_account_paused(&conn, acc, paused).map_err(|e| (400, e))?;
+                if !paused {
+                    // Wake the daemon now, as the global resume does.
+                    let _ = ctx.tx.send(Msg::DiskEvent);
+                }
+                return Ok(json!({"ok": true, "paused": paused, "account": acc}));
+            }
             Ok(daemon::direct(cmd, &ctx.shared, &ctx.live, &ctx.tx).unwrap_or(json!({"ok": false})))
-        }
+        })(),
         ("POST", "/api/sync") => (|| {
             if ctx.live.is_paused() {
                 return Err((409, "synchronization is paused".to_string()));

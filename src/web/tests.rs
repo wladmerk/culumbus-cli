@@ -134,6 +134,50 @@ fn status_accounts_have_root_links_and_paused() {
 }
 
 #[test]
+fn pause_per_account() {
+    let d = std::env::temp_dir().join(format!("culumbus-web12-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    fixture(&c);
+    {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        config::ensure_account(&conn, "second@x.test").unwrap();
+    }
+    let (status, v) = call(&c, "POST", "/api/pause", r#"{"account": 2}"#);
+    assert_eq!(status, 200);
+    assert_eq!(v["paused"], true);
+    assert_eq!(v["account"], 2);
+    let (_, st) = call(&c, "GET", "/api/status", "");
+    assert_eq!(st["accounts"][1]["paused"], true);
+    assert_eq!(st["accounts"][0]["paused"], false);
+    let (status, v) = call(&c, "POST", "/api/resume", r#"{"account": 2}"#);
+    assert_eq!(status, 200);
+    assert_eq!(v["paused"], false);
+    let (_, st) = call(&c, "GET", "/api/status", "");
+    assert_eq!(st["accounts"][1]["paused"], false);
+    // Unknown account is refused.
+    let (status, _) = call(&c, "POST", "/api/pause", r#"{"account": 99}"#);
+    assert_eq!(status, 400);
+    // Wrong type of `account` is refused, not read as "no account".
+    let (status, _) = call(&c, "POST", "/api/pause", r#"{"account": true}"#);
+    assert_eq!(status, 400);
+    assert!(!c.live.is_paused());
+    // Broken JSON is refused and must not turn into a global pause.
+    let (status, _) = call(&c, "POST", "/api/pause", r#"{"account": 2"#);
+    assert_eq!(status, 400);
+    assert!(!c.live.is_paused());
+    let (_, st) = call(&c, "GET", "/api/status", "");
+    assert_eq!(st["accounts"][0]["paused"], false);
+    assert_eq!(st["accounts"][1]["paused"], false);
+    // A pause of account 2 does not set the global pause.
+    let (_, _) = call(&c, "POST", "/api/pause", r#"{"account": 2}"#);
+    assert!(!c.live.is_paused());
+    let (_, st) = call(&c, "GET", "/api/status", "");
+    assert_eq!(st["accounts"][1]["paused"], true);
+    let (_, _) = call(&c, "POST", "/api/resume", r#"{"account": 2}"#);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn settings_root_per_account() {
     let d = std::env::temp_dir().join(format!("culumbus-web10-{}", std::process::id()));
     let (c, _rx) = ctx(&d);

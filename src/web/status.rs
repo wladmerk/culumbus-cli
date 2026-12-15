@@ -46,8 +46,7 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
                    "signed_in": config::has_token_in(&ctx.dir, a.id),
                    "root": config::root_for(&conn, a.id).unwrap_or_default(),
                    "links": links.iter().filter(|l| l.account_id == a.id).count(),
-                   // per-account pause comes later (card C-11)
-                   "paused": false})
+                   "paused": config::is_account_paused(&conn, a.id)})
         })
         .collect();
     let free = links.first().and_then(|l| disk_free(&l.local_dir));
