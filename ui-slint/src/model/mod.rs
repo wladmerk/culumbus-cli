@@ -6,3 +6,4 @@ pub mod fs;
 pub mod conflicts;
 
 pub mod pending;
+pub mod rows;
