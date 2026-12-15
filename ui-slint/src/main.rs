@@ -4,6 +4,9 @@ use api::Api;
 use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 use model::apply::{download_bytes, plan_requests, space_warning, summary, SpaceWarning};
 use pages::folders::{result_text, run_requests, FoldersState};
+use pages::journal::JournalState;
+use model::log::{parse_events, Page};
+use serde_json::json;
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::{mpsc::{channel, Sender}, Arc}, time::Duration};
 
 mod api;
@@ -14,6 +17,8 @@ use model::status::{fmt_size, snapshot, Snap};
 use model::tree::Children;
 
 type Loaded = (i64, String, Result<Children, String>);
+/// Result of a journal load: (account, append to the list, page or error text).
+type LogLoaded = (i64, bool, Result<Page, String>);
 /// Result of an apply run: (account, done labels, error labels).
 type Applied = (i64, Vec<String>, Vec<String>);
 
@@ -83,6 +88,23 @@ fn spawn_load(api: &Arc<Api>, tx: &Sender<Loaded>, account: i64, path: String) {
     });
 }
 
+fn refresh_journal(ui: &MainWindow, st: &JournalState, model: &VecModel<EventRow>) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    model.set_vec(st.rows(now).into_iter().map(|r| EventRow { text: r.text.into(), detail: r.detail.into(), who: r.who.into(), ago: r.ago.into(), level: r.level }).collect::<Vec<_>>());
+    ui.set_journal_notice(st.notice.clone().into());
+    ui.set_journal_problems(st.problems_only);
+    ui.set_journal_has_more(st.has_more());
+}
+
+/// Loads one journal page in a worker thread; `append` adds to the list instead of replacing it.
+fn spawn_log(api: &Arc<Api>, tx: &Sender<LogLoaded>, account: i64, query: String, append: bool) {
+    let (api, tx) = (api.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let res = api.get(&query).map(|v| parse_events(&v));
+        let _ = tx.send((account, append, res));
+    });
+}
+
 fn main() {
     let api = Arc::new(Api::new());
     let ui = MainWindow::new().expect("window");
@@ -100,6 +122,40 @@ fn main() {
     let changes_model = Rc::new(VecModel::<ChangeRow>::default());
     ui.set_folders_changes(ModelRc::from(changes_model.clone()));
     let result = Rc::new(RefCell::new(String::new()));
+    let journal = Rc::new(RefCell::new(JournalState::default()));
+    let journal_model = Rc::new(VecModel::<EventRow>::default());
+    ui.set_journal_rows(ModelRc::from(journal_model.clone()));
+    let (jtx, jrx) = channel::<LogLoaded>();
+    {
+        let (api, ui_w, journal, jm, jtx) = (api.clone(), ui.as_weak(), journal.clone(), journal_model.clone(), jtx.clone());
+        ui.on_journal_toggle_problems(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let q = journal.borrow_mut().toggle_problems();
+            refresh_journal(&ui, &journal.borrow(), &jm);
+            spawn_log(&api, &jtx, journal.borrow().account, q, false);
+        });
+    }
+    {
+        let (api, journal, jtx) = (api.clone(), journal.clone(), jtx.clone());
+        ui.on_journal_more(move || {
+            let st = journal.borrow();
+            if st.next.is_some() {
+                spawn_log(&api, &jtx, st.account, st.log_query(st.next), true);
+            }
+        });
+    }
+    {
+        let (api, journal, jtx) = (api.clone(), journal.clone(), jtx.clone());
+        ui.on_journal_clear(move || {
+            let (account, q) = { let st = journal.borrow(); (st.account, st.log_query(None)) };
+            let (api, jtx) = (api.clone(), jtx.clone());
+            std::thread::spawn(move || {
+                // clear everything, then reload the first page in the same thread
+                let res = api.post_json("/api/log/clear", &json!({})).and_then(|_| api.get(&q)).map(|v| parse_events(&v));
+                let _ = jtx.send((account, false, res));
+            });
+        });
+    }
     let (atx, arx) = channel::<Applied>();
     let (ltx, lrx) = std::sync::mpsc::channel::<Loaded>();
 
@@ -210,6 +266,8 @@ fn main() {
         let (ui_w, selected, last, eff_sel) = (ui.as_weak(), selected.clone(), last.clone(), eff_sel.clone());
         let (api, folders, tree_model) = (api.clone(), folders.clone(), tree_model.clone());
         let (changes_model, result) = (changes_model.clone(), result.clone());
+        let (journal, journal_model, jtx) = (journal.clone(), journal_model.clone(), jtx.clone());
+        let mut ticks = 0u32;
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
             let mut newest = None;
             while let Ok(s) = rx.try_recv() {
@@ -242,6 +300,30 @@ fn main() {
                     for p in paths {
                         spawn_load(&api, &ltx, acc, p);
                     }
+                }
+            }
+            // journal: load on first open / account change, then reload the first page every 10 s while open
+            if ui.get_page() == "journal" && sel != 0 {
+                ticks += 1;
+                if journal.borrow().account != sel {
+                    journal.borrow_mut().reset(sel);
+                    refresh_journal(&ui, &journal.borrow(), &journal_model);
+                    spawn_log(&api, &jtx, sel, journal.borrow().log_query(None), false);
+                    ticks = 0;
+                } else if ticks >= 40 {
+                    ticks = 0;
+                    spawn_log(&api, &jtx, sel, journal.borrow().log_query(None), false);
+                }
+            } else {
+                ticks = 0;
+            }
+            while let Ok((acc, append, res)) = jrx.try_recv() {
+                if acc == journal.borrow().account {
+                    match res {
+                        Ok(page) => journal.borrow_mut().apply_page(page, append),
+                        Err(e) => journal.borrow_mut().notice = format!("Не удалось загрузить журнал: {e}"),
+                    }
+                    refresh_journal(&ui, &journal.borrow(), &journal_model);
                 }
             }
             // debug hooks (see above): run the same callbacks once, after the root has loaded

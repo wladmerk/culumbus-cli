@@ -3,7 +3,7 @@
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
 import { RailItem } from "components.slint";
-import { Acc, LinkRow, TreeRow, ChangeRow } from "types.slint";
+import { Acc, LinkRow, TreeRow, ChangeRow, EventRow } from "types.slint";
 import { AccountStrip } from "account-strip.slint";
 import { StatusPage } from "pages/status.slint";
 import { JournalPage } from "pages/journal.slint";
@@ -11,7 +11,7 @@ import { SettingsPage } from "pages/settings.slint";
 import { HelpPage } from "pages/help.slint";
 import { FoldersPage } from "pages/folders.slint";
 
-export { Acc, LinkRow, ChangeRow }
+export { Acc, LinkRow, ChangeRow, EventRow }
 
 export component MainWindow inherits Window {
     title: "Culumbus";
@@ -42,6 +42,13 @@ export component MainWindow inherits Window {
     in property <bool> folders-can-apply;
     in property <bool> folders-busy;
     in property <string> folders-result;
+    in property <[EventRow]> journal-rows;
+    in property <string> journal-notice;
+    in property <bool> journal-problems;
+    in property <bool> journal-has-more;
+    callback journal-toggle-problems();
+    callback journal-clear();
+    callback journal-more();
     callback folders-apply();
     callback folders-cancel();
     callback folders-toggle-open(string);
@@ -85,7 +92,15 @@ export component MainWindow inherits Window {
                 sync-now() => { root.sync-now(); }
                 relogin() => { root.relogin(); }
             }
-            if root.page == "journal": JournalPage { }
+            if root.page == "journal": JournalPage {
+                rows: root.journal-rows;
+                notice: root.journal-notice;
+                problems-only: root.journal-problems;
+                has-more: root.journal-has-more;
+                toggle-problems() => { root.journal-toggle-problems(); }
+                clear-log() => { root.journal-clear(); }
+                load-more() => { root.journal-more(); }
+            }
             if root.page == "settings": SettingsPage { }
             // reached only from the Settings page button (no rail item)
             if root.page == "help": HelpPage { }
