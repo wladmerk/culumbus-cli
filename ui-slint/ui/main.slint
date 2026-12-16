@@ -65,6 +65,18 @@ export component MainWindow inherits Window {
     callback settings-set-lang(int);
     callback settings-set-tray(bool);
     callback settings-set-autostart(bool);
+    in property <[string]> ign-rules;
+    in property <bool> ign-defaults-on;
+    in property <int> ign-defaults-n;
+    in property <bool> ign-busy;
+    in property <string> ign-error;
+    in property <string> ign-check;
+    in-out property <string> ign-new;
+    in-out property <string> ign-path;
+    callback ignore-add(string);
+    callback ignore-remove(string);
+    callback ignore-defaults(bool);
+    callback ignore-check(string);
     // Account page (selected account)
     in property <string> account-mail;
     in property <string> account-root;
@@ -185,6 +197,18 @@ export component MainWindow inherits Window {
                 set-lang(i) => { root.settings-set-lang(i); }
                 set-tray(b) => { root.settings-set-tray(b); }
                 set-autostart(b) => { root.settings-set-autostart(b); }
+                ign-rules: root.ign-rules;
+                ign-defaults-on: root.ign-defaults-on;
+                ign-defaults-n: root.ign-defaults-n;
+                ign-busy: root.ign-busy;
+                ign-error: root.ign-error;
+                ign-check: root.ign-check;
+                ign-new <=> root.ign-new;
+                ign-path <=> root.ign-path;
+                ign-add(t) => { root.ignore-add(t); }
+                ign-remove(t) => { root.ignore-remove(t); }
+                ign-defaults(b) => { root.ignore-defaults(b); }
+                ign-check-path(t) => { root.ignore-check(t); }
                 open-help() => { root.page = "help"; }
                 open-login() => { root.page = "login"; }
             }

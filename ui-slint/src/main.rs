@@ -1,12 +1,13 @@
 //! Trial Slint window for Culumbus: a thin client of the daemon's HTTP API (same one the web UI and Tauri window use).
 //! Env: CULUMBUS_UI_PORT (default 8484), CULUMBUS_DIR (default ~/.config/culumbus; the ui-token is read from there).
 use api::Api;
-use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use model::ignore;
 use model::apply::{download_bytes, plan_requests, space_warning, summary, SpaceWarning};
 use pages::folders::{result_text, run_requests, FoldersState};
 use pages::fs::{can_up, dir_rows, PickerState};
 use pages::journal::JournalState;
-use pages::settings::{lang_code, SettingsState};
+use pages::settings::{ignore_error_text, lang_code, SettingsState};
 use model::settings::conflict_value;
 use model::apply::Request;
 use model::google::{logout_request, pause_request, client_request, finish_request, open_url_request, parse_google, parse_start, start_request, GoogleInfo};
@@ -35,7 +36,10 @@ type Applied = (i64, Vec<String>, Vec<String>);
 
 /// Messages from settings worker threads to the UI thread.
 enum SettingsMsg {
-    Loaded { settings: Result<Value, String>, autostart: Result<Value, String> },
+    Loaded { settings: Result<Value, String>, autostart: Result<Value, String>, ignore: Result<Value, String> },
+    /// Answer of an ignore-rule change plus the fresh list; `clear` empties the new-rule field on success.
+    IgnoreDone { result: Result<Value, String>, list: Result<Value, String>, clear: Option<String> },
+    Checked { path: String, result: Result<Value, String> },
     Saved { key: String, value: String, result: Result<Value, String> },
 }
 
@@ -226,13 +230,50 @@ fn refresh_settings(ui: &MainWindow, st: &SettingsState, with_poll: bool) {
     ui.set_s_autostart(st.autostart);
     ui.set_s_notice(st.notice.clone().into());
     ui.set_s_root(st.settings.root.clone().into());
+    ui.set_ign_defaults_on(st.ignore.defaults_on);
+    ui.set_ign_defaults_n(st.ignore.defaults.len() as i32);
+    ui.set_ign_busy(st.ign_busy);
+    ui.set_ign_error(st.ign_error.clone().into());
+    ui.set_ign_check(st.ign_check.clone().into());
+    let same = {
+        let m = ui.get_ign_rules();
+        m.row_count() == st.ignore.rules.len() && st.ignore.rules.iter().enumerate().all(|(i, r)| m.row_data(i).is_some_and(|x| x.as_str() == r))
+    };
+    if !same {
+        let rows: Vec<SharedString> = st.ignore.rules.iter().map(|r| r.as_str().into()).collect();
+        ui.set_ign_rules(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
+/// Sends one ignore-rule change, then reloads the list, all in one worker thread.
+fn spawn_ignore(ui: &MainWindow, api: &Arc<Api>, tx: &Sender<SettingsMsg>, st: &Rc<RefCell<SettingsState>>, req: Result<Request, String>, clear: Option<String>) {
+    if st.borrow().ign_busy {
+        return;
+    }
+    match req {
+        Err(e) => st.borrow_mut().ign_error = e,
+        Ok(req) => {
+            {
+                let mut s = st.borrow_mut();
+                s.ign_busy = true;
+                s.ign_error.clear();
+            }
+            let (api, tx) = (api.clone(), tx.clone());
+            std::thread::spawn(move || {
+                let result = api.post_json(&req.path, &req.body);
+                let list = api.get("/api/ignore");
+                let _ = tx.send(SettingsMsg::IgnoreDone { result, list, clear });
+            });
+        }
+    }
+    refresh_settings(ui, &st.borrow(), false);
 }
 
 /// Loads settings and autostart in one worker thread.
 fn spawn_settings_load(api: &Arc<Api>, tx: &Sender<SettingsMsg>) {
     let (api, tx) = (api.clone(), tx.clone());
     std::thread::spawn(move || {
-        let _ = tx.send(SettingsMsg::Loaded { settings: api.get("/api/settings"), autostart: api.get("/api/autostart") });
+        let _ = tx.send(SettingsMsg::Loaded { settings: api.get("/api/settings"), autostart: api.get("/api/autostart"), ignore: api.get("/api/ignore") });
     });
 }
 
@@ -432,6 +473,42 @@ fn main() {
             let Some(ui) = ui_w.upgrade() else { return };
             let v = if on { "on" } else { "off" };
             save_setting(&ui, &api, &stx, &st, "autostart", v, Ok(SettingsState::autostart_request(on)));
+        });
+    }
+    {
+        let (api, ui_w, st, stx) = (api.clone(), ui.as_weak(), settings.clone(), stx.clone());
+        ui.on_ignore_add(move |t| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            spawn_ignore(&ui, &api, &stx, &st, ignore::add_request(&t), Some(t.trim().to_string()));
+        });
+    }
+    {
+        let (api, ui_w, st, stx) = (api.clone(), ui.as_weak(), settings.clone(), stx.clone());
+        ui.on_ignore_remove(move |t| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            spawn_ignore(&ui, &api, &stx, &st, Ok(ignore::remove_request(&t)), None);
+        });
+    }
+    {
+        let (api, ui_w, st, stx) = (api.clone(), ui.as_weak(), settings.clone(), stx.clone());
+        ui.on_ignore_defaults(move |on| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            spawn_ignore(&ui, &api, &stx, &st, Ok(ignore::defaults_request(on)), None);
+        });
+    }
+    {
+        let (api, ui_w, st, stx) = (api.clone(), ui.as_weak(), settings.clone(), stx.clone());
+        ui.on_ignore_check(move |t| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let Some(q) = ignore::check_query(&t) else {
+                st.borrow_mut().ign_check = "Введите путь".into();
+                refresh_settings(&ui, &st.borrow(), false);
+                return;
+            };
+            let (api, tx, path) = (api.clone(), stx.clone(), t.trim().to_string());
+            std::thread::spawn(move || {
+                let _ = tx.send(SettingsMsg::Checked { path, result: api.get(&q) });
+            });
         });
     }
     let login = Rc::new(RefCell::new(LoginUi::default()));
@@ -865,7 +942,26 @@ fn main() {
             }
             while let Ok(msg) = srx.try_recv() {
                 match msg {
-                    SettingsMsg::Loaded { settings: res, autostart } => {
+                    SettingsMsg::IgnoreDone { result, list, clear } => {
+                        let mut st = settings.borrow_mut();
+                        st.ign_busy = false;
+                        st.ign_check.clear();
+                        st.apply_ignore(list);
+                        match result {
+                            Ok(_) => {
+                                if clear.as_deref().is_some_and(|r| ui.get_ign_new().trim() == r) {
+                                    ui.set_ign_new("".into());
+                                }
+                            }
+                            Err(e) => st.ign_error = ignore_error_text(&e),
+                        }
+                        refresh_settings(&ui, &st, false);
+                    }
+                    SettingsMsg::Checked { path, result } => {
+                        settings.borrow_mut().apply_check(&path, result);
+                        refresh_settings(&ui, &settings.borrow(), false);
+                    }
+                    SettingsMsg::Loaded { settings: res, autostart, ignore } => {
                         s_inflight = false;
                         let first = !settings.borrow().loaded;
                         match res {
@@ -874,6 +970,9 @@ fn main() {
                         }
                         if let Ok(v) = autostart {
                             settings.borrow_mut().apply_autostart(&v);
+                        }
+                        if !settings.borrow().ign_busy {
+                            settings.borrow_mut().apply_ignore(ignore);
                         }
                         refresh_settings(&ui, &settings.borrow(), first);
                     }

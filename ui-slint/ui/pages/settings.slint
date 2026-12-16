@@ -1,6 +1,6 @@
 // Settings page: conflicts, cloud polling, language, startup, root folder, help and login.
 import { T } from "../theme.slint";
-import { ScrollView, LineEdit, Switch } from "std-widgets.slint";
+import { ScrollView, LineEdit, Switch, ListView } from "std-widgets.slint";
 import { Btn } from "../components.slint";
 
 // Card: bold title, optional muted hint, then the card's own content.
@@ -63,6 +63,19 @@ export component SettingsPage inherits Rectangle {
     callback set-autostart(bool);
     callback open-help();
     callback open-login();
+    // Ignore rules card
+    in property <[string]> ign-rules;
+    in property <bool> ign-defaults-on;
+    in property <int> ign-defaults-n;
+    in property <bool> ign-busy;
+    in property <string> ign-error;
+    in property <string> ign-check;
+    in-out property <string> ign-new;
+    in-out property <string> ign-path;
+    callback ign-add(string);
+    callback ign-remove(string);
+    callback ign-defaults(bool);
+    callback ign-check-path(string);
 
     ScrollView {
         width: root.width;
@@ -148,6 +161,79 @@ export component SettingsPage inherits Rectangle {
                     color: T.text; font-size: 13px;
                     overflow: elide;
                 }
+            }
+
+            // 5b. Ignored files
+            Card {
+                title: "Игнорируемые файлы";
+                hint: "Игнорируемые файлы не загружаются, не скачиваются и никогда не удаляются. Синтаксис как в gitignore: *.log, /build, cache/, **/node_modules, !keep.log.";
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Встроенный список"; color: T.text; font-size: 14px; vertical-alignment: center; }
+                    // Data-bound switch: shows the daemon's value only, flips after the daemon answered.
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 44px; height: 24px; border-radius: 12px;
+                            background: root.ign-defaults-on ? T.accent : T.line;
+                            opacity: root.ign-busy ? 0.45 : 1.0;
+                            Rectangle {
+                                width: 18px; height: 18px; border-radius: 9px; background: white;
+                                y: 3px; x: root.ign-defaults-on ? parent.width - self.width - 3px : 3px;
+                            }
+                            Rectangle { border-radius: 12px; border-width: igfs.has-focus ? 2px : 0px; border-color: T.text; }
+                            igfs := FocusScope {
+                                key-pressed(e) => {
+                                    if (e.text == " " || e.text == "\n") { if !root.ign-busy { root.ign-defaults(!root.ign-defaults-on); } return accept; }
+                                    reject
+                                }
+                                TouchArea { clicked => { igfs.focus(); if !root.ign-busy { root.ign-defaults(!root.ign-defaults-on); } } }
+                            }
+                        }
+                    }
+                }
+                Text { text: "Встроенных правил: " + root.ign-defaults-n; color: T.muted; font-size: 13px; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "Новое правило";
+                        text <=> root.ign-new;
+                        accepted => { if !root.ign-busy { root.ign-add(self.text); } }
+                    }
+                    Btn {
+                        text: "Добавить"; primary: false;
+                        opacity: root.ign-busy ? 0.45 : 1;
+                        clicked => { if !root.ign-busy { root.ign-add(root.ign-new); } }
+                    }
+                }
+                if root.ign-rules.length == 0: Text { text: "Своих правил нет"; color: T.muted; font-size: 13px; }
+                if root.ign-rules.length > 0: ListView {
+                    height: min(160px, root.ign-rules.length * 32px);
+                    for rule in root.ign-rules: HorizontalLayout {
+                        height: 32px;
+                        spacing: 10px;
+                        padding-right: 14px;
+                        Text { text: rule; color: T.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Btn {
+                            text: "Удалить"; primary: false;
+                            opacity: root.ign-busy ? 0.45 : 1;
+                            clicked => { if !root.ign-busy { root.ign-remove(rule); } }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "Проверить путь, например /Папка/файл.log";
+                        text <=> root.ign-path;
+                        accepted => { root.ign-check-path(self.text); }
+                    }
+                    Btn { text: "Проверить"; primary: false; clicked => { root.ign-check-path(root.ign-path); } }
+                }
+                if root.ign-check != "": Text { text: root.ign-check; color: T.text; font-size: 13px; wrap: word-wrap; }
+                if root.ign-error != "": Text { text: root.ign-error; color: T.warn; font-size: 13px; wrap: word-wrap; }
             }
 
             // 6. Help, login and version

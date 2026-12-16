@@ -1,10 +1,25 @@
 //! Settings page: pure state (no Slint, network or threads), mirrors the settings tab of the web UI.
 use crate::model::apply::Request;
+use crate::model::ignore::{parse_check, parse_ignore, IgnoreInfo};
 use crate::model::settings::{conflict_index, poll_ok, parse_settings, Settings};
 use serde_json::{json, Value};
 
 /// Language choices: (daemon value, label).
 pub const LANGS: [(&str, &str); 4] = [("auto", "Авто"), ("ru", "Русский"), ("en", "English"), ("de", "Deutsch")];
+
+/// Russian text for the known ignore-rule daemon errors; others pass through unchanged.
+pub fn ignore_error_text(e: &str) -> String {
+    let rule = |e: &str| e.split('`').nth(1).unwrap_or("").to_string();
+    if e.contains("already exists") {
+        format!("Правило «{}» уже есть", rule(e))
+    } else if e.contains("bad pattern") {
+        format!("Неверное правило «{}»", rule(e))
+    } else if e.contains("no rule") {
+        format!("Правила «{}» нет", rule(e))
+    } else {
+        e.to_string()
+    }
+}
 
 /// Index of a language code in `LANGS`; unknown gives 0 (auto).
 pub fn lang_index(code: &str) -> i32 {
@@ -22,6 +37,10 @@ pub struct SettingsState {
     pub autostart: bool,
     pub notice: String,
     pub loaded: bool,
+    pub ignore: IgnoreInfo,
+    pub ign_busy: bool,
+    pub ign_error: String,
+    pub ign_check: String,
 }
 
 impl SettingsState {
@@ -29,6 +48,29 @@ impl SettingsState {
         self.settings = parse_settings(v);
         self.loaded = true;
         self.notice.clear();
+    }
+
+    /// Takes the answer of `GET /api/ignore`; an error is shown under the card.
+    pub fn apply_ignore(&mut self, r: Result<Value, String>) {
+        match r {
+            Ok(v) => {
+                self.ignore = parse_ignore(&v);
+                self.ign_error.clear();
+            }
+            Err(e) => self.ign_error = format!("Не удалось загрузить правила: {e}"),
+        }
+    }
+
+    /// Takes the answer of `/api/ignore/check` for `path` as one line.
+    pub fn apply_check(&mut self, path: &str, r: Result<Value, String>) {
+        self.ign_check = match r {
+            Ok(v) => match parse_check(&v) {
+                c if c.ignored && !c.rule.is_empty() => format!("Игнорируется правилом «{}»", c.rule),
+                c if c.ignored => format!("Игнорируется: {path}"),
+                _ => "Не игнорируется".to_string(),
+            },
+            Err(e) => e,
+        };
     }
 
     pub fn apply_autostart(&mut self, v: &Value) {
@@ -128,6 +170,29 @@ mod tests {
         assert!(!s.tray_on());
         s.apply_autostart(&json!({"ok": true, "enabled": true}));
         assert!(s.autostart);
+    }
+
+    #[test]
+    fn ignore_answers() {
+        let mut s = SettingsState::default();
+        s.apply_ignore(Ok(json!({"defaults": ["a", "b"], "defaults_on": true, "rules": ["*.bak"]})));
+        assert_eq!((s.ignore.defaults.len(), s.ignore.defaults_on, s.ignore.rules.len()), (2, true, 1));
+        s.apply_check("/x", Ok(json!({"ignored": true, "rule": "*.bak"})));
+        assert_eq!(s.ign_check, "Игнорируется правилом «*.bak»");
+        s.apply_check("/x", Ok(json!({"ignored": false, "rule": null})));
+        assert_eq!(s.ign_check, "Не игнорируется");
+        s.apply_check("/x", Err("boom".into()));
+        assert_eq!(s.ign_check, "boom");
+        s.apply_ignore(Err("down".into()));
+        assert!(s.ign_error.contains("down"));
+    }
+
+    #[test]
+    fn ignore_errors_are_translated() {
+        assert_eq!(ignore_error_text("the rule `*.bak` already exists"), "Правило «*.bak» уже есть");
+        assert_eq!(ignore_error_text("bad pattern `[`: oops"), "Неверное правило «[»");
+        assert_eq!(ignore_error_text("no rule `x`"), "Правила «x» нет");
+        assert_eq!(ignore_error_text("boom"), "boom");
     }
 
     #[test]
