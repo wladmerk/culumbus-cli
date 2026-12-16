@@ -1,0 +1,110 @@
+// Account page: state, local folder, pause and sign-out for the selected Google account.
+import { T } from "../theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Btn, Pill } from "../components.slint";
+
+// Card: bold title, optional muted hint, then the card's own content.
+component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> hint: "";
+    height: cl.preferred-height;
+    background: T.card;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: T.line;
+    cl := VerticalLayout {
+        width: parent.width;
+        padding: 14px;
+        spacing: 10px;
+        alignment: start;
+        Text { text: root.title; color: T.text; font-size: 14px; font-weight: 700; }
+        if root.hint != "": Text { text: root.hint; color: T.muted; font-size: 13px; wrap: word-wrap; }
+        @children
+    }
+}
+
+// Button that dims and ignores clicks while busy.
+component ActBtn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> busy: false;
+    callback clicked();
+    preferred-width: b.preferred-width;
+    min-width: b.min-width;
+    height: 34px;
+    horizontal-stretch: 0;
+    opacity: root.busy ? 0.45 : 1.0;
+    b := Btn {
+        width: parent.width;
+        text: root.text;
+        primary: root.primary;
+        clicked => { if (!root.busy) { root.clicked(); } }
+    }
+}
+
+export component AccountPage inherits Rectangle {
+    in property <string> mail;
+    in property <string> root-text;       // empty: shown as "не задана"
+    in property <int> links-count: 0;
+    in property <bool> signed-in: true;
+    in property <bool> paused: false;
+    in property <string> notice;          // non-empty: warning banner under the title
+    in property <bool> busy: false;       // buttons are inactive
+    callback toggle-pause();
+    callback logout();
+    callback relogin();
+
+    ScrollView {
+        width: root.width;
+        height: root.height;
+        VerticalLayout {
+            padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 10px; alignment: start;
+            Text { text: "Аккаунт"; color: T.text; font-size: 22px; font-weight: 800; }
+            Text { text: root.mail; color: T.muted; font-size: 14px; overflow: elide; }
+            if root.notice != "": Rectangle {
+                height: nl.preferred-height;
+                border-radius: 12px;
+                background: T.warn.with-alpha(0.14);
+                nl := HorizontalLayout {
+                    width: parent.width;
+                    padding: 12px;
+                    Text { text: root.notice; color: T.warn; font-size: 13px; wrap: word-wrap; }
+                }
+            }
+
+            Card {
+                title: "Состояние";
+                HorizontalLayout {
+                    spacing: 10px; alignment: start;
+                    Pill { text: root.signed-in ? "Вошли" : "Нужен вход"; kind: root.signed-in ? 0 : 1; }
+                    Text { text: "Связей: " + root.links-count; color: T.text; font-size: 13px; vertical-alignment: center; }
+                    if !root.signed-in: ActBtn { text: "Войти снова"; primary: true; busy: root.busy; clicked => { root.relogin(); } }
+                }
+            }
+            Card {
+                title: "Папка на компьютере";
+                Text {
+                    text: root.root-text == "" ? "не задана" : root.root-text;
+                    color: T.text; font-size: 13px;
+                    overflow: elide;
+                }
+            }
+            Card {
+                title: "Пауза";
+                hint: "Пауза останавливает синхронизацию только этого аккаунта";
+                HorizontalLayout {
+                    alignment: start;
+                    ActBtn { text: root.paused ? "Продолжить" : "Поставить на паузу"; busy: root.busy; clicked => { root.toggle-pause(); } }
+                }
+            }
+            Card {
+                title: "Выход";
+                hint: "Файлы на компьютере и в Drive не удаляются";
+                HorizontalLayout {
+                    alignment: start;
+                    ActBtn { text: "Выйти из аккаунта"; busy: root.busy; clicked => { root.logout(); } }
+                }
+            }
+        }
+    }
+}

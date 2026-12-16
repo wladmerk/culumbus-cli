@@ -8,6 +8,7 @@ import { AccountStrip } from "account-strip.slint";
 import { StatusPage } from "pages/status.slint";
 import { JournalPage } from "pages/journal.slint";
 import { SettingsPage } from "pages/settings.slint";
+import { AccountPage } from "pages/account.slint";
 import { HelpPage } from "pages/help.slint";
 import { FoldersPage } from "pages/folders.slint";
 import { LoginPage } from "pages/login.slint";
@@ -63,6 +64,16 @@ export component MainWindow inherits Window {
     callback settings-set-lang(int);
     callback settings-set-tray(bool);
     callback settings-set-autostart(bool);
+    // Account page (selected account)
+    in property <string> account-mail;
+    in property <string> account-root;
+    in property <int> account-links;
+    in property <bool> account-signed-in: true;
+    in property <bool> account-paused;
+    in property <string> account-notice;
+    in property <bool> account-busy;
+    callback account-toggle-pause();
+    callback account-logout();
     // Login page (Google sign-in)
     in property <bool> lg-has-client;
     in property <string> lg-hint;
@@ -104,6 +115,7 @@ export component MainWindow inherits Window {
                     RailItem { label: "Папки"; kind: 0; selected: root.page == "folders"; clicked => { root.page = "folders"; } }
                     RailItem { label: "Журнал"; kind: 1; selected: root.page == "journal"; clicked => { root.page = "journal"; } }
                     RailItem { label: "Настройки"; kind: 3; selected: root.page == "settings"; clicked => { root.page = "settings"; } }
+                    RailItem { label: "Аккаунт"; kind: 4; selected: root.page == "account"; clicked => { root.page = "account"; } }
                 }
             }
             Rectangle { width: 1px; background: T.line; }
@@ -151,6 +163,18 @@ export component MainWindow inherits Window {
                 set-autostart(b) => { root.settings-set-autostart(b); }
                 open-help() => { root.page = "help"; }
                 open-login() => { root.page = "login"; }
+            }
+            if root.page == "account": AccountPage {
+                mail: root.account-mail;
+                root-text: root.account-root;
+                links-count: root.account-links;
+                signed-in: root.account-signed-in;
+                paused: root.account-paused;
+                notice: root.account-notice;
+                busy: root.account-busy;
+                toggle-pause() => { root.account-toggle-pause(); }
+                logout() => { root.account-logout(); }
+                relogin() => { root.page = "login"; }
             }
             if root.page == "login": LoginPage {
                 has-client: root.lg-has-client;
