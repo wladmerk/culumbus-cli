@@ -140,7 +140,7 @@ pub fn adds_ready(ops: &Ops, pending: &Pending, root: &str) -> bool {
 pub fn download_bytes(ops: &Ops, tree: &TreeState) -> i64 {
     ops.add.iter().chain(ops.include.iter())
         .map(|p| tree.nodes.get(p).map_or(0, |n| n.size))
-        .sum()
+        .fold(0i64, |a, b| a.saturating_add(b))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,6 +189,15 @@ mod gate_tests {
         tree.nodes.insert(s("B"), node("B", 5));
         let ops = Ops { add: vec![s("A"), s("B"), s("Z")], ..Ops::default() };
         assert_eq!(download_bytes(&ops, &tree), 15);
+    }
+
+    #[test]
+    fn download_bytes_saturates() {
+        let mut tree = TreeState::default();
+        tree.nodes.insert(s("A"), node("A", i64::MAX));
+        tree.nodes.insert(s("B"), node("B", i64::MAX));
+        let ops = Ops { add: vec![s("A"), s("B")], ..Ops::default() };
+        assert_eq!(download_bytes(&ops, &tree), i64::MAX);
     }
 
     #[test]

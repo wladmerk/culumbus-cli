@@ -6,8 +6,7 @@ use crate::model::tree::{parse_children, Children, RootFiles};
 use std::time::Duration;
 
 /// The daemon answers 503 with a "...is loading..." text while it reads the Drive list.
-/// Note: `Api::get` turns HTTP errors into "http status: 503" and drops the body, so in practice
-/// this check only matches when the text reaches the error string; the retry then does not run.
+/// `Api::get` keeps the response body in the error string (`map_err`), so the retry works.
 pub fn is_loading_error(e: &str) -> bool {
     e.to_lowercase().contains("loading")
 }
@@ -184,7 +183,13 @@ pub fn root_files_label(r: &RootFiles) -> String {
 /// Window-side check of the account folder: must be an absolute path.
 pub fn valid_root(v: &str) -> Result<String, &'static str> {
     let v = v.trim();
-    if v.starts_with('/') { Ok(v.to_string()) } else { Err("Нужен абсолютный путь") }
+    if !v.starts_with('/') {
+        Err("Нужен абсолютный путь")
+    } else if v.split('/').any(|c| c == "..") {
+        Err("Путь не должен содержать «..»")
+    } else {
+        Ok(v.to_string())
+    }
 }
 
 /// Request that sets the local folder of `account`.
@@ -353,6 +358,8 @@ mod state_tests {
     fn root_helpers() {
         assert_eq!(valid_root(" /h/x "), Ok("/h/x".to_string()));
         assert!(valid_root("").is_err() && valid_root("rel/x").is_err());
+        assert_eq!(valid_root("/a/../b"), Err("Путь не должен содержать «..»"));
+        assert!(valid_root("/a/..b/c").is_ok());
         assert_eq!(root_files_label(&RootFiles { count: 3, size: 2048, ..Default::default() }), "3 файла, 2.0 KB");
         assert_eq!(root_request(2, "/a").body, serde_json::json!({"key": "root", "value": "/a", "account": 2}));
     }

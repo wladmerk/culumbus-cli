@@ -580,6 +580,7 @@ fn main() {
         let (api, ui_w, st, gtx) = (api.clone(), ui.as_weak(), login.clone(), gtx.clone());
         ui.on_login_finish(move |addr| {
             let Some(ui) = ui_w.upgrade() else { return };
+            if st.borrow().busy { return; }
             match finish_request(addr.as_str()) {
                 Err(e) => st.borrow_mut().notice = e,
                 Ok(req) => {
@@ -624,7 +625,10 @@ fn main() {
         let (changes_model, result) = (changes_model.clone(), result.clone());
         ui.on_folders_apply(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            if folders.borrow().root_busy { return; }
+            {
+                let st = folders.borrow();
+                if st.busy || st.root_busy || st.pending_count() == 0 { return; }
+            }
             let planned = {
                 let st = folders.borrow();
                 plan_requests(&st.ops(), &st.pending, st.account).map(|r| (r, st.account))
@@ -856,11 +860,13 @@ fn main() {
         });
     }
     // CULUMBUS_CHECK=path1,path2: tick these tree paths once the root is loaded; CULUMBUS_APPLY=1: then press Apply
-    let debug_checks: Vec<String> = std::env::var("CULUMBUS_CHECK").map(|v| v.split(',').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default();
-    let debug_apply = std::env::var("CULUMBUS_APPLY").is_ok();
+    // These hooks press buttons and change ticks by themselves, so they work only with CULUMBUS_DEBUG=1.
+    let debug_on = std::env::var("CULUMBUS_DEBUG").is_ok_and(|v| v == "1");
+    let debug_checks: Vec<String> = std::env::var("CULUMBUS_CHECK").ok().filter(|_| debug_on).map(|v| v.split(',').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default();
+    let debug_apply = debug_on && std::env::var("CULUMBUS_APPLY").is_ok();
     // CULUMBUS_PICK=<drive path>: after the ticks open the folder dialog for it; CULUMBUS_PICK_CHOOSE=<abs path>: after its first listing choose that folder (then APPLY runs)
-    let debug_pick = std::env::var("CULUMBUS_PICK").ok().filter(|p| !p.is_empty());
-    let debug_choose = std::env::var("CULUMBUS_PICK_CHOOSE").ok().filter(|p| !p.is_empty());
+    let debug_pick = std::env::var("CULUMBUS_PICK").ok().filter(|p| debug_on && !p.is_empty());
+    let debug_choose = std::env::var("CULUMBUS_PICK_CHOOSE").ok().filter(|p| debug_on && !p.is_empty());
     let (dbg_picker, dbg_dirs) = (picker.clone(), dirs_model.clone());
     let debug_done = Cell::new(0u8);
     let timer = slint::Timer::default();
@@ -875,6 +881,7 @@ fn main() {
         let (login, gtx) = (login.clone(), gtx.clone());
         let (mut g_ticks, mut g_inflight) = (0u32, false);
         let (mut s_ticks, mut s_inflight) = (0u32, false);
+        let mut s_last: Option<std::time::Instant> = None; // last settings load start; failed loads retry no more than every 5 s
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
             let mut newest = None;
             while let Ok(s) = rx.try_recv() {
@@ -953,8 +960,10 @@ fn main() {
             // settings: load on first open, then every 10 s while open (the interval field is only reset by load/save)
             if ui.get_page() == "settings" {
                 s_ticks += 1;
-                if !s_inflight && (!settings.borrow().loaded || s_ticks >= 40) {
+                let retry_ok = s_last.map_or(true, |t| t.elapsed() >= Duration::from_secs(5));
+                if !s_inflight && ((!settings.borrow().loaded && retry_ok) || s_ticks >= 40) {
                     s_ticks = 0;
+                    s_last = Some(std::time::Instant::now());
                     s_inflight = true;
                     spawn_settings_load(&api, &stx);
                 }

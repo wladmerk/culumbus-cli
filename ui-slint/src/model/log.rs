@@ -42,7 +42,7 @@ pub fn parse_events(v: &Value) -> Page {
 /// `ts` in seconds (`as_secs` in src/events.rs), not milliseconds.
 /// A timestamp in the future counts as "только что".
 pub fn fmt_ago(ts: i64, now: i64) -> String {
-    let d = now - ts;
+    let d = now.saturating_sub(ts);
     match d {
         _ if d < 60 => "только что".into(),
         _ if d < 3600 => format!("{} мин", d / 60),
@@ -88,6 +88,12 @@ mod tests {
     fn empty_response() {
         let p = parse_events(&json!({"ok": true, "events": [], "next": null}));
         assert!(p.events.is_empty() && p.next.is_none());
+    }
+
+    #[test]
+    fn fmt_ago_extremes() {
+        assert_eq!(fmt_ago(i64::MIN, i64::MAX), format!("{} дн", i64::MAX / 86_400));
+        assert_eq!(fmt_ago(i64::MAX, i64::MIN), "только что");
     }
 
     #[test]
