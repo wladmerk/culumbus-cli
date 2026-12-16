@@ -1,5 +1,7 @@
 //! Journal page: pure state (no Slint, network or threads), mirrors web/js/05-journal.js.
-use crate::model::conflicts::Conflicts;
+use crate::model::apply::Request;
+use crate::model::conflicts::{resolve_body, restore_body, Conflicts};
+use crate::model::status::fmt_size;
 use crate::model::log::{fmt_ago, kind_text, Event, Page};
 
 /// Page size used by the web UI (`JPAGE`).
@@ -14,6 +16,7 @@ pub struct JournalState {
     pub notice: String,
     pub conflicts: Conflicts,
     pub result: String,
+    pub conflict_note: String,
 }
 
 /// One display row. `level`: 0 ok, 1 warning, 2 error.
@@ -25,6 +28,14 @@ pub struct UiEvent {
     pub ago: String,
     pub level: i32,
 }
+
+/// One conflict waiting for a choice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiConflict { pub path: String, pub info: String }
+
+/// One saved copy of a losing side.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiCopy { pub when: String, pub path: String, pub side: String, pub size: String, pub restorable: bool }
 
 /// Maps the daemon's level string ("ok" | "warn" | "error") to a number; unknown is 0.
 fn level_num(l: &str) -> i32 {
@@ -73,6 +84,38 @@ impl JournalState {
     }
 
     pub fn apply_conflicts(&mut self, c: Conflicts) { self.conflicts = c; }
+
+    pub fn conflicts_query() -> &'static str { "/api/conflicts" }
+
+    pub fn set_note(&mut self, s: &str) { self.conflict_note = s.to_string(); }
+
+    pub fn conflict_rows(&self) -> Vec<UiConflict> {
+        self.conflicts.pending.iter().map(|p| {
+            let info = if p.local_size > 0 && p.cloud_size > 0 {
+                format!("компьютер {} · облако {}", fmt_size(p.local_size), fmt_size(p.cloud_size))
+            } else { p.kind.clone() };
+            UiConflict { path: p.drive_path.clone(), info }
+        }).collect()
+    }
+
+    pub fn copy_rows(&self, now: i64) -> Vec<UiCopy> {
+        self.conflicts.copies.iter().map(|c| {
+            // `ts` is Unix seconds, or a text label of the pass.
+            let when = match c.ts.parse::<i64>() { Ok(n) => fmt_ago(n, now), Err(_) => c.ts.clone() };
+            let side = if c.side == "local" { "компьютер" } else { "облако" };
+            UiCopy { when, path: c.path.clone(), side: side.into(), size: fmt_size(c.size), restorable: c.restorable }
+        }).collect()
+    }
+
+    pub fn resolve_request(&self, path: &str, choice: &str) -> Result<Request, String> {
+        if !matches!(choice, "local" | "cloud" | "both") { return Err(format!("Неизвестный выбор: {choice}")); }
+        Ok(Request { path: "/api/conflicts/resolve".into(), body: resolve_body(path, choice), label: path.into() })
+    }
+
+    pub fn restore_request(&self, index: usize) -> Result<Request, String> {
+        let c = self.conflicts.copies.get(index).filter(|c| c.restorable).ok_or("Эту копию нельзя восстановить")?;
+        Ok(Request { path: "/api/conflicts/restore".into(), body: restore_body(c), label: c.path.clone() })
+    }
 }
 
 #[cfg(test)]
@@ -135,5 +178,49 @@ mod tests {
         s.reset(4);
         assert!(s.problems_only && s.events.is_empty() && s.next.is_none());
         assert_eq!((s.account, s.notice.as_str()), (4, "Загрузка…"));
+    }
+
+    fn sample() -> JournalState {
+        use crate::model::conflicts::{Copy, Pending};
+        let mut s = JournalState::default();
+        s.apply_conflicts(Conflicts {
+            pending: vec![
+                Pending { drive_path: "a.txt".into(), kind: "both".into(), local_size: 2048, cloud_size: 1024 },
+                Pending { drive_path: "b.txt".into(), kind: "deleted".into(), local_size: 0, cloud_size: 5 },
+            ],
+            copies: vec![
+                Copy { ts: "999000".into(), side: "local".into(), path: "z".into(), size: 0, restorable: false },
+                Copy { ts: "pass-1".into(), side: "cloud".into(), path: "y".into(), size: 1536, restorable: true },
+            ],
+        });
+        s
+    }
+
+    #[test]
+    fn conflict_and_copy_rows() {
+        let s = sample();
+        let r = s.conflict_rows();
+        assert_eq!(r[0].info, format!("компьютер {} · облако {}", fmt_size(2048), fmt_size(1024)));
+        assert_eq!(r[1].info, "deleted");
+        let c = s.copy_rows(1_000_000);
+        assert_eq!((c[0].when.as_str(), c[0].side.as_str(), c[0].restorable), ("16 мин", "компьютер", false));
+        assert_eq!((c[1].when.as_str(), c[1].side.as_str(), c[1].size.as_str(), c[1].restorable), ("pass-1", "облако", fmt_size(1536).as_str(), true));
+    }
+
+    #[test]
+    fn resolve_and_restore_requests() {
+        let s = sample();
+        let r = s.resolve_request("a.txt", "local").unwrap();
+        assert_eq!((r.path.as_str(), r.body), ("/api/conflicts/resolve", resolve_body("a.txt", "local")));
+        assert_eq!(s.resolve_request("a.txt", "both").unwrap().body, resolve_body("a.txt", "both"));
+        assert!(s.resolve_request("a.txt", "none").is_err());
+        let r = s.restore_request(1).unwrap();
+        assert_eq!((r.path.as_str(), r.body), ("/api/conflicts/restore", restore_body(&s.conflicts.copies[1])));
+        assert_eq!(s.restore_request(0).unwrap_err(), "Эту копию нельзя восстановить");
+        assert!(s.restore_request(9).is_err());
+        assert_eq!(JournalState::conflicts_query(), "/api/conflicts");
+        let mut s = s;
+        s.set_note("x");
+        assert_eq!(s.conflict_note, "x");
     }
 }

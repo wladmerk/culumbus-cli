@@ -1,17 +1,22 @@
 // Journal page: header with filter and clear buttons, then the list of events.
 import { T } from "../theme.slint";
 import { ListView } from "std-widgets.slint";
-import { Btn } from "../components.slint";
-import { EventRow } from "../types.slint";
+import { Btn, Pill } from "../components.slint";
+import { EventRow, ConflictRow, CopyRow } from "../types.slint";
 
 export component JournalPage inherits Rectangle {
     in property <[EventRow]> rows: [];
     in property <string> notice: "";       // non-empty: shown instead of the list (loading / error)
     in property <bool> problems-only: false;
     in property <bool> has-more: false;
+    in property <[ConflictRow]> conflicts: [];
+    in property <[CopyRow]> copies: [];
+    in property <string> conflict-note: ""; // non-empty: a short note shown under the header
     callback toggle-problems();
     callback clear-log();
     callback load-more();
+    callback resolve(string, string);      // (path, "local" or "cloud")
+    callback restore(int);                 // index into copies
     // private: true while the "Очистить журнал?" confirmation is shown
     property <bool> confirm-clear: false;
 
@@ -43,9 +48,42 @@ export component JournalPage inherits Rectangle {
             if root.confirm-clear: Btn { text: "Да"; primary: true; width: 80px; clicked => { root.confirm-clear = false; root.clear-log(); } }
             if root.confirm-clear: Btn { text: "Отмена"; primary: false; width: 100px; clicked => { root.confirm-clear = false; } }
         }
-        // list card
+        // note under the header (plain text on a soft plate)
+        if root.conflict-note != "": Rectangle {
+            background: T.soft; border-radius: 12px;
+            height: note-text.preferred-height + 16px;
+            note-text := Text {
+                x: 12px; y: 8px; width: parent.width - 24px;
+                text: root.conflict-note; color: T.muted; font-size: 13px; wrap: word-wrap;
+            }
+        }
+        // pending conflicts: own natural height, one row per file with two choice buttons
+        if root.conflicts.length > 0: Rectangle {
+            background: T.warn.with-alpha(0.10); border-radius: 14px;
+            height: conflicts-box.preferred-height;
+            conflicts-box := VerticalLayout {
+                padding: 14px; spacing: 6px;
+                Text {
+                    text: "Ждут вашего решения (\{root.conflicts.length})";
+                    color: T.text; font-size: 16px; font-weight: 800; vertical-stretch: 0;
+                }
+                // same three choices and order as the web interface; buttons sit on their own line under the path
+                for c in root.conflicts: VerticalLayout {
+                    vertical-stretch: 0; spacing: 4px;
+                    Text { text: c.path; color: T.text; font-size: 14px; font-weight: 800; overflow: elide; }
+                    Text { text: c.info; color: T.muted; font-size: 12px; overflow: elide; }
+                    HorizontalLayout {
+                        vertical-stretch: 0; spacing: 8px; alignment: start;
+                        Btn { text: "Оставить облако"; primary: false; clicked => { root.resolve(c.path, "cloud"); } }
+                        Btn { text: "Оставить этот компьютер"; primary: false; clicked => { root.resolve(c.path, "local"); } }
+                        Btn { text: "Оставить обе"; primary: false; clicked => { root.resolve(c.path, "both"); } }
+                    }
+                }
+            }
+        }
+        // list card: takes the free height, never smaller than 100px
         Rectangle {
-            vertical-stretch: 1;
+            vertical-stretch: 1; min-height: 100px;
             background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
             if root.notice != "": Text {
                 text: root.notice; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
@@ -78,6 +116,30 @@ export component JournalPage inherits Rectangle {
                             alignment: center;
                             Text { text: r.ago; color: T.faint; font-size: 12px; vertical-alignment: center; }
                         }
+                    }
+                }
+            }
+        }
+        // saved losing versions: fixed height, scrolls past 220px
+        if root.copies.length > 0: VerticalLayout {
+            spacing: 6px; vertical-stretch: 0;
+            Text {
+                text: "Сохранённые копии (\{root.copies.length})";
+                color: T.text; font-size: 16px; font-weight: 800; vertical-stretch: 0;
+            }
+            Rectangle {
+                height: min(40px * root.copies.length, 220px);
+                background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
+                ListView {
+                    width: parent.width; height: parent.height;
+                    for c[i] in root.copies: HorizontalLayout {
+                        height: 40px; padding-left: 14px; padding-right: 14px; spacing: 10px;
+                        Text { text: c.when; color: T.faint; font-size: 12px; width: 90px; vertical-alignment: center; }
+                        Text { text: c.path; color: T.text; font-size: 13px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                        Pill { text: c.side; kind: 3; }
+                        Text { text: c.size; color: T.muted; font-size: 12px; vertical-alignment: center; }
+                        if c.restorable: Btn { text: "Восстановить"; primary: false; clicked => { root.restore(i); } }
+                        if !c.restorable: Text { text: "нельзя восстановить"; color: T.faint; font-size: 12px; vertical-alignment: center; }
                     }
                 }
             }
