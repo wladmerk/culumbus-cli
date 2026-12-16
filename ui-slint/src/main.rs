@@ -865,9 +865,17 @@ fn main() {
         };
         let s1 = send.clone();
         let f1 = folders.clone();
-        ui.on_folders_toggle_root_files(move |on| s1(model::tree::root_files_request(f1.borrow().account, on)));
+        ui.on_folders_toggle_root_files(move |on| {
+            // end the shared borrow before `send` takes borrow_mut (a temporary in the argument would live through the call)
+            let account = f1.borrow().account;
+            s1(model::tree::root_files_request(account, on))
+        });
         ui.on_folders_save_root(move |v| match pages::folders::valid_root(v.as_str()) {
-            Ok(p) => send(pages::folders::root_request(folders.borrow().account, &p)),
+            Ok(p) => {
+                // the borrow must end before `send`, which takes borrow_mut
+                let account = folders.borrow().account;
+                send(pages::folders::root_request(account, &p))
+            }
             Err(e) => {
                 let Some(ui) = ui_w.upgrade() else { return };
                 result.replace(e.to_string());
@@ -963,7 +971,11 @@ fn main() {
         let (api, ui_w, picker, dm, ptx, folders) = (api.clone(), ui.as_weak(), picker.clone(), dirs_model.clone(), ptx.clone(), folders.clone());
         ui.on_folders_pick_local(move |target| {
             let Some(ui) = ui_w.upgrade() else { return };
-            let cur = folders.borrow().pending.changes.get(target.as_str()).filter(|c| c.mode == model::pending::Mode::Custom).map(|c| c.local.clone()).unwrap_or_default();
+            let cur = if target.as_str() == pages::fs::ROOT_TARGET {
+                pages::fs::root_pick_start(ui.get_folders_root_edit().as_str(), |p| std::path::Path::new(p).is_dir())
+            } else {
+                folders.borrow().pending.changes.get(target.as_str()).filter(|c| c.mode == model::pending::Mode::Custom).map(|c| c.local.clone()).unwrap_or_default()
+            };
             let seq = {
                 let mut st = picker.borrow_mut();
                 st.target = target.to_string();
@@ -974,6 +986,12 @@ fn main() {
             };
             refresh_picker(&ui, &picker.borrow(), &dm);
             spawn_pick(&api, &ptx, seq, cur, None);
+        });
+    }
+    {
+        let ui_w = ui.as_weak();
+        ui.on_folders_pick_root(move || {
+            if let Some(ui) = ui_w.upgrade() { ui.invoke_folders_pick_local(pages::fs::ROOT_TARGET.into()); }
         });
     }
     // open a folder / go up / go home: all are "list this path"
@@ -1020,9 +1038,15 @@ fn main() {
             let Some(ui) = ui_w.upgrade() else { return };
             let (open, busy, writable, path, target) = { let st = picker.borrow(); (st.open, st.busy, st.can_write, st.listing.path.clone(), st.target.clone()) };
             if !open || busy || !writable || path.is_empty() { return; }
-            folders.borrow_mut().pending.set_local(&target, &path);
             picker.borrow_mut().close();
             refresh_picker(&ui, &picker.borrow(), &dm);
+            if target == pages::fs::ROOT_TARGET {
+                // same path as typing the folder and pressing "Сохранить": all validation is reused
+                ui.set_folders_root_edit(path.clone().into());
+                ui.invoke_folders_save_root(path.into());
+                return;
+            }
+            folders.borrow_mut().pending.set_local(&target, &path);
             refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
         });
     }
@@ -1061,7 +1085,8 @@ fn main() {
     // CULUMBUS_OPEN=path1,path2: expand these folders (and their parents) once the root is loaded
     let debug_open: Vec<String> = std::env::var("CULUMBUS_OPEN").ok().filter(|_| debug_on).map(|v| v.split(',').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default();
     let debug_open_todo = Cell::new(!debug_open.is_empty());
-    let debug_pick = std::env::var("CULUMBUS_PICK").ok().filter(|p| debug_on && !p.is_empty());
+    // CULUMBUS_PICK=@root opens the dialog for the account root folder
+    let debug_pick = std::env::var("CULUMBUS_PICK").ok().filter(|p| debug_on && !p.is_empty()).map(|p| if p == "@root" { pages::fs::ROOT_TARGET.to_string() } else { p });
     let debug_choose = std::env::var("CULUMBUS_PICK_CHOOSE").ok().filter(|p| debug_on && !p.is_empty());
     let (dbg_picker, dbg_dirs) = (picker.clone(), dirs_model.clone());
     let debug_done = Cell::new(0u8);
@@ -1389,11 +1414,16 @@ fn main() {
                     debug_done.set(2);
                     if let Some(c) = &debug_choose {
                         let target = dbg_picker.borrow().target.clone();
-                        folders.borrow_mut().pending.set_local(&target, c);
                         dbg_picker.borrow_mut().close();
                         refresh_picker(&ui, &dbg_picker.borrow(), &dbg_dirs);
-                        refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
-                        if debug_apply { ui.invoke_folders_apply(); }
+                        if target == pages::fs::ROOT_TARGET {
+                            ui.set_folders_root_edit(c.as_str().into());
+                            ui.invoke_folders_save_root(c.as_str().into());
+                        } else {
+                            folders.borrow_mut().pending.set_local(&target, c);
+                            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+                            if debug_apply { ui.invoke_folders_apply(); }
+                        }
                     }
                 }
             }

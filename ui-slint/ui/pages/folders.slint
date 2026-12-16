@@ -37,6 +37,7 @@ export component FoldersPage inherits Rectangle {
     callback apply();
     callback cancel();
     callback pick-local(string);
+    callback pick-root(); // open the local-folder dialog for the account folder
     callback reset-local(string);
     callback toggle-open(string);
     callback toggle-check(string);
@@ -98,6 +99,7 @@ export component FoldersPage inherits Rectangle {
                             LineEdit { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; enabled: !(root.busy || root.root-busy); text <=> root.root-edit; placeholder-text: "/home/…"; accepted => { root.save-root(self.text); } }
                         }
                     }
+                    VerticalLayout { alignment: end; Btn { text: "Выбрать…"; primary: false; opacity: (root.busy || root.root-busy) ? 0.45 : 1.0; clicked => { if (!(root.busy || root.root-busy)) { root.pick-root(); } } } }
                     VerticalLayout { alignment: end; Btn { text: "Сохранить"; primary: false; opacity: (root.busy || root.root-busy) ? 0.45 : 1.0; clicked => { if (!(root.busy || root.root-busy)) { root.save-root(root.root-edit); } } } }
                 }
             }

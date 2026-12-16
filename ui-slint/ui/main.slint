@@ -161,6 +161,7 @@ export component MainWindow inherits Window {
     callback picker-choose();
     callback picker-cancel();
     callback folders-pick-local(string);
+    callback folders-pick-root();
     callback folders-reset-local(string);
 
     VerticalLayout {
@@ -326,6 +327,7 @@ export component MainWindow inherits Window {
                 apply() => { root.folders-apply(); }
                 cancel() => { root.folders-cancel(); }
                 pick-local(p) => { root.folders-pick-local(p); }
+                pick-root() => { root.folders-pick-root(); }
                 reset-local(p) => { root.folders-reset-local(p); }
                 toggle-check(p) => { root.folders-toggle-check(p); }
                 toggle-file(p, on) => { root.folders-toggle-file(p, on); }
