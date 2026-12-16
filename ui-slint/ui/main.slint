@@ -121,6 +121,9 @@ export component MainWindow inherits Window {
     callback folders-cancel();
     callback folders-toggle-open(string);
     callback folders-toggle-check(string);
+    callback folders-toggle-file(string, bool);
+    callback folders-select-all(string, bool);
+    callback folders-more-files(string);
     callback select-account(int);
     callback toggle-pause();
     callback sync-now();
@@ -287,6 +290,9 @@ export component MainWindow inherits Window {
                 pick-local(p) => { root.folders-pick-local(p); }
                 reset-local(p) => { root.folders-reset-local(p); }
                 toggle-check(p) => { root.folders-toggle-check(p); }
+                toggle-file(p, on) => { root.folders-toggle-file(p, on); }
+                select-all(f, on) => { root.folders-select-all(f, on); }
+                more-files(f) => { root.folders-more-files(f); }
             }
         }
 

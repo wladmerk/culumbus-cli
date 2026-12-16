@@ -25,6 +25,10 @@ use model::status::{fmt_size, snapshot, Snap};
 use model::tree::Children;
 
 type Loaded = (i64, String, Result<Children, String>);
+/// Files of a folder: (account, generation, folder, files).
+type FilesLoaded = (i64, u64, String, Result<Vec<model::files::FileRow>, String>);
+/// Answer of a file pick request: (account, folder, select-all?, on, result).
+type FileDone = (i64, u64, String, bool, bool, Result<Value, String>);
 /// Result of a journal load: (account, generation, mode, page or error text).
 type LogLoaded = (i64, u64, LogMode, Result<Page, String>);
 /// Messages from conflict workers to the UI thread.
@@ -148,7 +152,8 @@ fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>
     let rows: Vec<TreeRow> = st
         .rows()
         .into_iter()
-        .map(|r| TreeRow { path: r.path.into(), name: r.name.into(), depth: r.depth, has_children: r.has_children, open: r.open, checked: r.checked, disabled: r.disabled, chip: r.chip.into(), chip_kind: r.chip_kind })
+        .map(|r| TreeRow { path: r.path.into(), name: r.name.into(), depth: r.depth, has_children: r.has_children, open: r.open, checked: r.checked, disabled: r.disabled, chip: r.chip.into(), chip_kind: r.chip_kind,
+            kind: r.kind, size: if r.kind == 1 { fmt_size(r.size) } else { String::new() }.into(), files_total: r.files_total as i32, files_picked: r.files_picked as i32, show_actions: r.show_actions, more: r.more as i32 })
         .collect();
     model.set_vec(rows);
     let ops = st.ops();
@@ -177,6 +182,24 @@ fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>
         ui.set_folders_rf_text(pages::folders::root_files_label(r).into());
         ui.set_folders_rf_enabled(r.enabled);
     }
+}
+
+/// Loads the files of one folder in a worker thread.
+fn spawn_files(api: &Arc<Api>, tx: &Sender<FilesLoaded>, account: i64, gen: u64, path: String) {
+    let (api, tx) = (api.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let res = pages::folders::load_files(&api, account, &path);
+        let _ = tx.send((account, gen, path, res));
+    });
+}
+
+/// Posts a file pick request (one file or select-all of `folder`) in a worker thread.
+fn spawn_file_post(api: &Arc<Api>, tx: &Sender<FileDone>, account: i64, gen: u64, folder: String, all: bool, on: bool, req: Request) {
+    let (api, tx) = (api.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let res = api.post_json(&req.path, &req.body);
+        let _ = tx.send((account, gen, folder, all, on, res));
+    });
 }
 
 /// Loads one level of the drive tree in a worker thread; the result comes back through `tx`.
@@ -599,9 +622,11 @@ fn main() {
     let (atx, arx) = channel::<Applied>();
     let (rtx, rrx) = channel::<RootDone>();
     let (ltx, lrx) = std::sync::mpsc::channel::<Loaded>();
+    let (ftx, frx) = channel::<FilesLoaded>();
+    let (dtx, drx) = channel::<FileDone>();
 
     {
-        let (api, ui_w, folders, tree_model, ltx, eff_sel) = (api.clone(), ui.as_weak(), folders.clone(), tree_model.clone(), ltx.clone(), eff_sel.clone());
+        let (api, ui_w, folders, tree_model, ltx, eff_sel, ftx) = (api.clone(), ui.as_weak(), folders.clone(), tree_model.clone(), ltx.clone(), eff_sel.clone(), ftx.clone());
         let (changes_model, result) = (changes_model.clone(), result.clone());
         ui.on_folders_toggle_open(move |path| {
             let Some(ui) = ui_w.upgrade() else { return };
@@ -609,7 +634,50 @@ fn main() {
             refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
             if let Some(p) = load {
                 spawn_load(&api, &ltx, eff_sel.get(), p);
+            } else if folders.borrow_mut().want_files(path.as_str()) {
+                spawn_files(&api, &ftx, eff_sel.get(), folders.borrow().gen, path.to_string());
             }
+        });
+    }
+    {
+        let (api, ui_w, folders, tree_model, dtx) = (api.clone(), ui.as_weak(), folders.clone(), tree_model.clone(), dtx.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
+        ui.on_folders_toggle_file(move |path, on| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let (account, gen, req) = {
+                let mut st = folders.borrow_mut();
+                if st.busy || st.root_busy { return; }
+                st.busy = true;
+                (st.account, st.gen, model::files::select_request(st.account, path.as_str(), on))
+            };
+            result.replace(String::new());
+            spawn_file_post(&api, &dtx, account, gen, model::pending::parent_of(path.as_str()).to_string(), false, on, req);
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+        });
+    }
+    {
+        let (api, ui_w, folders, tree_model, dtx) = (api.clone(), ui.as_weak(), folders.clone(), tree_model.clone(), dtx.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
+        ui.on_folders_select_all(move |folder, on| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let (account, gen, req) = {
+                let mut st = folders.borrow_mut();
+                if st.busy || st.root_busy { return; }
+                st.busy = true;
+                (st.account, st.gen, model::files::select_all_request(st.account, folder.as_str(), on))
+            };
+            result.replace(String::new());
+            spawn_file_post(&api, &dtx, account, gen, folder.to_string(), true, on, req);
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+        });
+    }
+    {
+        let (ui_w, folders, tree_model) = (ui.as_weak(), folders.clone(), tree_model.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
+        ui.on_folders_more_files(move |folder| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            folders.borrow_mut().tree.show_more_files(folder.as_str());
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
         });
     }
     {
@@ -903,7 +971,44 @@ fn main() {
             }
             while let Ok((acc, path, res)) = lrx.try_recv() {
                 if acc == folders.borrow().account {
-                    folders.borrow_mut().apply_loaded(&path, res);
+                    if let Some(e) = folders.borrow_mut().apply_loaded(&path, res) {
+                        result.replace(e);
+                    }
+                    refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+                    let gen = folders.borrow().gen;
+                    if folders.borrow_mut().want_files(&path) {
+                        spawn_files(&api, &ftx, acc, gen, path);
+                    }
+                }
+            }
+            while let Ok((acc, gen, path, res)) = frx.try_recv() {
+                let step = folders.borrow_mut().finish_files(gen, &path);
+                if acc != folders.borrow().account { continue; }
+                match step {
+                    pages::folders::FilesStep::Stale => {}
+                    pages::folders::FilesStep::Reload => spawn_files(&api, &ftx, acc, gen, path),
+                    pages::folders::FilesStep::Apply => {
+                        {
+                            let mut st = folders.borrow_mut();
+                            match res { Ok(f) => st.tree.apply_files(&path, f), Err(e) => { result.replace(e); } }
+                            st.release_pick(&path);
+                        }
+                        refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+                    }
+                }
+            }
+            while let Ok((acc, gen, folder, all, on, res)) = drx.try_recv() {
+                if acc == folders.borrow().account && gen == folders.borrow().gen {
+                    result.replace(pages::folders::files_result_text(all, on, &res));
+                    // busy stays on until the folder's files are reloaded (no clicks on a stale tick)
+                    let start = {
+                        let mut st = folders.borrow_mut();
+                        st.awaiting = Some(folder.clone());
+                        st.reload_files(&folder)
+                    };
+                    if start { spawn_files(&api, &ftx, acc, gen, folder.clone()); }
+                    // parent listing refreshes the folder's state / chip
+                    spawn_load(&api, &ltx, acc, model::pending::parent_of(&folder).to_string());
                     refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
                 }
             }

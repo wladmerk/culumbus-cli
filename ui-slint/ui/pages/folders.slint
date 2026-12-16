@@ -4,6 +4,14 @@ import { ListView, LineEdit, Switch } from "std-widgets.slint";
 import { Pill, Btn } from "../components.slint";
 import { TreeRow, ChangeRow } from "../types.slint";
 
+component LinkBtn inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    width: t.preferred-width; height: 22px;
+    t := Text { text: root.text; color: T.accent; font-size: 12px; vertical-alignment: center; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
 export component FoldersPage inherits Rectangle {
     in property <[TreeRow]> rows;
     in property <string> title: "Папки";
@@ -31,6 +39,9 @@ export component FoldersPage inherits Rectangle {
     callback reset-local(string);
     callback toggle-open(string);
     callback toggle-check(string);
+    callback toggle-file(string, bool);
+    callback select-all(string, bool);
+    callback more-files(string);
 
     VerticalLayout {
         padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px;
@@ -101,9 +112,22 @@ export component FoldersPage inherits Rectangle {
             }
             if root.notice == "": ListView {
                 for r in root.rows: Rectangle {
-                    height: 40px;
-                    Rectangle { y: 0; height: 1px; background: T.line; }
-                    HorizontalLayout {
+                    height: r.kind <= 1 ? 40px : 32px;
+                    Rectangle { y: 0; height: 1px; background: T.line; visible: r.kind <= 1; }
+                    if r.kind == 2: HorizontalLayout {
+                        padding-left: 14px + r.depth * 22px; padding-right: 14px; spacing: 14px;
+                        Text {
+                            text: "Файлов: " + r.files-total + ", отмечено " + r.files-picked;
+                            color: T.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                        }
+                        if r.show-actions: VerticalLayout { alignment: center; LinkBtn { text: "Отметить все"; clicked => { root.select-all(r.path, true); } } }
+                        if r.show-actions && r.files-picked > 0: VerticalLayout { alignment: center; LinkBtn { text: "Снять все"; clicked => { root.select-all(r.path, false); } } }
+                    }
+                    if r.kind == 3: HorizontalLayout {
+                        padding-left: 14px + r.depth * 22px + 26px; padding-right: 14px;
+                        VerticalLayout { alignment: center; LinkBtn { text: "Показать ещё файлы (" + r.more + ")"; clicked => { root.more-files(r.path); } } }
+                    }
+                    if r.kind <= 1: HorizontalLayout {
                         padding-left: 14px + r.depth * 22px; padding-right: 14px; spacing: 8px;
                         Rectangle {
                             width: 18px;
@@ -121,13 +145,14 @@ export component FoldersPage inherits Rectangle {
                                 background: r.checked ? T.accent : transparent;
                                 opacity: r.disabled ? 0.45 : 1.0;
                                 Text { visible: r.checked; text: "✓"; color: white; font-size: 13px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
-                                if !r.disabled: TouchArea { clicked => { root.toggle-check(r.path); } }
+                                if !r.disabled: TouchArea { clicked => { if (r.kind == 1) { root.toggle-file(r.path, !r.checked); } else { root.toggle-check(r.path); } } }
                             }
                         }
                         Text {
-                            text: r.name; color: T.text; font-size: 14px; font-weight: r.checked ? 700 : 400;
+                            text: r.name; color: T.text; font-size: 14px; font-weight: (r.checked && r.kind == 0) ? 700 : 400;
                             vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
                         }
+                        if r.kind == 1: Text { text: r.size; color: T.muted; font-size: 12px; vertical-alignment: center; }
                         VerticalLayout { alignment: center; Pill { text: r.chip; kind: r.chip-kind; visible: r.chip != ""; } }
                     }
                 }

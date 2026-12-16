@@ -2,6 +2,7 @@
 use crate::api::Api;
 use crate::model::plural::plural_ru;
 use crate::model::status::fmt_size;
+use crate::model::files::{files_query, parse_files, FileRow};
 use crate::model::tree::{parse_children, Children, RootFiles};
 use std::time::Duration;
 
@@ -39,6 +40,21 @@ pub fn fetch_children<G: Fn(&str) -> Result<serde_json::Value, String>>(get: G, 
 /// Same retry rule as the web page: 20 tries, 1.5 s apart.
 pub fn load_kids(api: &Api, account: i64, path: &str) -> Result<Children, String> {
     fetch_children(|q| api.get(q), account, path, 20, Duration::from_millis(1500))
+}
+
+/// Loads the files of one folder (`GET /api/tree?...&files=1`).
+pub fn load_files(api: &Api, account: i64, path: &str) -> Result<Vec<FileRow>, String> {
+    api.get(&files_query(path, account)).map(|v| parse_files(&v))
+}
+
+/// Line under the tree after a file pick request; `all` = select-all / clear-all of a folder.
+pub fn files_result_text(all: bool, on: bool, res: &Result<serde_json::Value, String>) -> String {
+    match res {
+        Err(e) => root_error_text(e),
+        Ok(_) if !all => String::new(),
+        Ok(_) if !on => "Отметки сняты: файлы на компьютере и в Drive остались как есть".into(),
+        Ok(v) => format!("Отмечено файлов: {}", v["picked"].as_i64().unwrap_or(0)),
+    }
 }
 
 #[cfg(test)]
@@ -105,24 +121,40 @@ pub struct FoldersState {
     pub root_files: Option<RootFiles>,
     /// A root-files / account-folder request is in flight (independent of `busy`, which is Apply).
     pub root_busy: bool,
+    /// Folders whose files are being loaded now (no duplicate requests).
+    pub files_inflight: std::collections::HashSet<String>,
+    /// Folders whose files must be loaded once more when the running load ends (a pick changed them).
+    pub files_reload: std::collections::HashSet<String>,
+    /// Folder whose files are refreshed after a pick; `busy` is held until they arrive.
+    pub awaiting: Option<String>,
+    /// Session generation: bumped by `reset` and `refresh_all`; answers of older generations are dropped.
+    pub gen: u64,
 }
+
+/// What to do with an answer of a files load.
+#[derive(Debug, PartialEq)]
+pub enum FilesStep { Stale, Reload, Apply }
 
 impl FoldersState {
     /// Clears everything and switches to `account`; the caller then loads the root.
     pub fn reset(&mut self, account: i64) {
-        *self = FoldersState { account, notice: "Загрузка…".into(), ..Default::default() };
+        *self = FoldersState { account, gen: self.gen + 1, notice: "Загрузка…".into(), ..Default::default() };
     }
 
     /// Applies the result of loading the children of `parent`.
-    pub fn apply_loaded(&mut self, parent: &str, result: Result<Children, String>) {
+    /// An error of a reload of an already shown listing is returned (for the result line) instead of
+    /// replacing the tree with a notice.
+    pub fn apply_loaded(&mut self, parent: &str, result: Result<Children, String>) -> Option<String> {
         match result {
             Ok(c) => {
                 self.tree.apply_children(parent, &c);
                 if parent.is_empty() { self.root = c.root.clone(); self.disk_free = c.disk_free; self.root_files = c.root_files.clone(); }
                 self.notice.clear();
             }
+            Err(e) if self.tree.kids.contains_key(parent) => return Some(e),
             Err(e) => self.notice = e,
         }
+        None
     }
 
     pub fn rows(&self) -> Vec<UiRow> {
@@ -133,6 +165,30 @@ impl FoldersState {
     pub fn on_toggle_open(&mut self, path: &str) -> Option<String> {
         let open = self.tree.toggle_open(path);
         (open && self.tree.needs_load(path)).then(|| path.to_string())
+    }
+
+    /// True (and marks it in flight) when the open folder `path` still needs its files loaded.
+    pub fn want_files(&mut self, path: &str) -> bool {
+        self.tree.needs_files(path) && self.files_inflight.insert(path.to_string())
+    }
+
+    /// A pick changed the files of `path`: true when a load must start now; otherwise the running one
+    /// is flagged for a repeat (`finish_files` answers `Reload`).
+    pub fn reload_files(&mut self, path: &str) -> bool {
+        if self.files_inflight.insert(path.to_string()) { true } else { self.files_reload.insert(path.to_string()); false }
+    }
+
+    /// Bookkeeping when the files answer of generation `gen` for `path` arrives.
+    pub fn finish_files(&mut self, gen: u64, path: &str) -> FilesStep {
+        if gen != self.gen { return FilesStep::Stale; }
+        if self.files_reload.remove(path) { return FilesStep::Reload; } // stays in flight
+        self.files_inflight.remove(path);
+        FilesStep::Apply
+    }
+
+    /// After the files of `path` arrived (or failed): releases `busy` held for a pick.
+    pub fn release_pick(&mut self, path: &str) {
+        if self.awaiting.as_deref() == Some(path) { self.awaiting = None; self.busy = false; }
     }
 
     pub fn on_toggle_check(&mut self, path: &str) {
@@ -169,6 +225,10 @@ impl FoldersState {
         self.tree.kids.clear();
         self.tree.files.clear();
         self.tree.file_limit.clear();
+        self.files_inflight.clear();
+        self.files_reload.clear();
+        self.awaiting = None;
+        self.gen += 1;
         self.pending.changes.clear();
         self.notice = "Загрузка…".into();
         self.busy = false;
@@ -242,6 +302,55 @@ where P: FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, String> {
         }
     }
     (done, bad)
+}
+
+#[cfg(test)]
+mod files_tests {
+    use super::*;
+
+    #[test]
+    fn generations_and_reload_flag() {
+        let mut s = FoldersState::default();
+        s.reset(1);
+        let g = s.gen;
+        assert!(s.reload_files("A")); // idle: start now
+        assert!(!s.reload_files("A")); // running: flag a repeat
+        assert_eq!(s.finish_files(g, "A"), FilesStep::Reload);
+        assert_eq!(s.finish_files(g, "A"), FilesStep::Apply);
+        assert!(s.files_inflight.is_empty());
+        s.reload_files("B");
+        s.reset(2); // A -> B session: old answers are stale
+        assert!(s.gen > g);
+        assert_eq!(s.finish_files(g, "B"), FilesStep::Stale);
+        s.awaiting = Some("A".into()); s.busy = true;
+        s.refresh_all();
+        assert!(s.awaiting.is_none() && !s.busy && s.gen > g + 1);
+    }
+
+    #[test]
+    fn pick_holds_busy_until_files_arrive() {
+        let mut s = FoldersState::default();
+        s.busy = true; s.awaiting = Some("A".into());
+        s.release_pick("B"); assert!(s.busy);
+        s.release_pick("A"); assert!(!s.busy);
+    }
+
+    #[test]
+    fn reload_error_keeps_tree_and_goes_to_result() {
+        let mut s = FoldersState::default();
+        s.apply_loaded("", Ok(Children { nodes: vec![], ..Default::default() }));
+        assert_eq!(s.apply_loaded("", Err("x".into())), Some("x".into()));
+        assert!(s.notice.is_empty());
+    }
+    use serde_json::json;
+
+    #[test]
+    fn result_texts() {
+        assert_eq!(files_result_text(false, true, &Ok(json!({"ok": true}))), "");
+        assert_eq!(files_result_text(true, true, &Ok(json!({"ok": true, "picked": 3}))), "Отмечено файлов: 3");
+        assert!(files_result_text(true, false, &Ok(json!({"ok": true, "picked": 0}))).starts_with("Отметки сняты"));
+        assert_eq!(files_result_text(false, true, &Err("boom".into())), "boom");
+    }
 }
 
 #[cfg(test)]
