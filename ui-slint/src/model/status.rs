@@ -73,7 +73,9 @@ pub fn parse_status(st: &Value) -> Snap {
     }
     for l in st["links_list"].as_array().cloned().unwrap_or_default() {
         let path = l["drive_path"].as_str().unwrap_or("").to_string();
-        let rep = reports.iter().find(|r| r["link"] == path.as_str());
+        let acc = l["account"].as_i64().unwrap_or(0);
+        // A report without `account` (older daemon) matches by path alone.
+        let rep = reports.iter().find(|r| r["link"] == path.as_str() && r["account"].as_i64().map_or(true, |a| a == acc));
         let (status, kind) = match rep {
             Some(r) if r["error"].is_string() => (format!("Ошибка: {}", r["error"].as_str().unwrap_or("")), 2),
             Some(r) if r["guard"].is_string() => ("Остановлено защитой".to_string(), 1),
@@ -81,7 +83,7 @@ pub fn parse_status(st: &Value) -> Snap {
             Some(_) => ("Готово".to_string(), 0),
             None => ("Ждёт прохода".to_string(), 3),
         };
-        s.links.push((l["account"].as_i64().unwrap_or(0), path.clone(), l["local_dir"].as_str().unwrap_or("").to_string(), status, kind));
+        s.links.push((acc, path.clone(), l["local_dir"].as_str().unwrap_or("").to_string(), status, kind));
     }
     s
 }
@@ -198,5 +200,27 @@ mod tests {
         assert_eq!(s.totals.items, 0);
         assert_eq!(s.totals.size, 0);
         assert_eq!(s.totals.disk_free, None);
+    }
+
+    #[test]
+    fn report_matches_link_by_account_too() {
+        let st = json!({
+            "accounts": [{"id": 1, "email": "a@x.test"}, {"id": 2, "email": "b@x.test"}],
+            "links_list": [
+                {"account": 1, "drive_path": "/Docs", "local_dir": "/a"},
+                {"account": 2, "drive_path": "/Docs", "local_dir": "/b"}
+            ],
+            "last_pass": {"result": {"reports": [{"link": "/Docs", "account": 2, "error": "boom"}]}}
+        });
+        let s = parse_status(&st);
+        assert_eq!(s.links[0].3, "Ждёт прохода");
+        assert_eq!(s.links[1].3, "Ошибка: boom");
+
+        // A report without `account` (older daemon) still matches by path only.
+        let st = json!({
+            "links_list": [{"account": 1, "drive_path": "/Docs", "local_dir": "/a"}],
+            "last_pass": {"result": {"reports": [{"link": "/Docs", "error": "old"}]}}
+        });
+        assert_eq!(parse_status(&st).links[0].3, "Ошибка: old");
     }
 }
