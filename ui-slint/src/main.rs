@@ -172,6 +172,7 @@ fn apply(ui: &MainWindow, s: &Snap, selected: i64) -> i64 {
     ui.set_account_paused(info.map_or(false, |i| i.paused));
     ui.set_account_problem(SharedString::from(if bad { "Нужно войти в этот аккаунт заново" } else { "" }));
     ui.set_connected(s.connected);
+    ui.set_no_account(model::status::no_accounts(s));
     ui.set_conn_banner(SharedString::from(model::status::conn_banner(s.connected, s.auth_denied)));
     // Status tiles: totals over all links, not per account
     ui.set_st_links(SharedString::from(s.totals.links.to_string()));
@@ -742,7 +743,7 @@ fn main() {
             let load = folders.borrow_mut().on_toggle_open(path.as_str());
             refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
             if let Some(p) = load {
-                spawn_load(&api, &ltx, eff_sel.get(), p);
+                if eff_sel.get() != 0 { spawn_load(&api, &ltx, eff_sel.get(), p); }
             } else if folders.borrow_mut().want_files(path.as_str()) {
                 spawn_files(&api, &ftx, eff_sel.get(), folders.borrow().gen, path.to_string());
             }
@@ -786,6 +787,7 @@ fn main() {
         ui.on_folders_retry(move |path, files| {
             let Some(ui) = ui_w.upgrade() else { return };
             let (acc, gen) = (folders.borrow().account, folders.borrow().gen);
+            if acc == 0 { return; }
             if files {
                 if folders.borrow_mut().retry_files(path.as_str()) { spawn_files(&api, &ftx, acc, gen, path.to_string()); }
             } else if folders.borrow_mut().retry_kids(path.as_str()) {
@@ -1120,6 +1122,12 @@ fn main() {
             }
             // account changed (or first snapshot): restart the tree and load its root
             let sel = eff_sel.get();
+            if sel == 0 && folders.borrow().account != 0 {
+                // the last account is gone: drop its tree and errors, send no requests for account 0
+                folders.borrow_mut().clear();
+                result.replace(String::new());
+                refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+            }
             if sel != 0 && folders.borrow().account != sel {
                 folders.borrow_mut().reset(sel);
                 result.replace(String::new());

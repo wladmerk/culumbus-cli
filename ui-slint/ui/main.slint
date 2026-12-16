@@ -2,7 +2,7 @@
 // Palette follows the web UI (lavender/indigo) and switches with the system colour scheme.
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
-import { RailItem } from "components.slint";
+import { RailItem, NoAccount } from "components.slint";
 import { Acc, LinkRow, TreeRow, ChangeRow, EventRow, ConflictRow, CopyRow, DirRow } from "types.slint";
 import { DirPicker } from "dir-picker.slint";
 import { AccountStrip } from "account-strip.slint";
@@ -31,6 +31,7 @@ export component MainWindow inherits Window {
     in property <string> version;
     in property <bool> paused;
     in property <bool> connected: true;
+    in property <bool> no-account; // daemon answered, no Google account yet
     in property <string> conn-banner;
     in-out property <string> action-error;
     // summary tiles of the Status page (totals over all links)
@@ -166,7 +167,7 @@ export component MainWindow inherits Window {
 
     VerticalLayout {
         // account strip
-        AccountStrip { accounts: root.accounts; paused: root.paused; z: 10; select(i) => { root.select-account(i); } add() => { root.page = "login"; } }
+        AccountStrip { accounts: root.accounts; highlight-add: root.no-account && root.page != "login"; paused: root.paused; z: 10; select(i) => { root.select-account(i); } add() => { root.page = "login"; } }
         Rectangle { height: 1px; background: T.line; }
         if root.conn-banner != "": Rectangle {
             height: 36px; background: T.warn.with-alpha(0.16);
@@ -194,7 +195,8 @@ export component MainWindow inherits Window {
             Rectangle { width: 1px; background: T.line; }
 
             // main area
-            if root.page == "status": StatusPage {
+            if root.no-account && (root.page == "status" || root.page == "folders" || root.page == "journal" || root.page == "account"): NoAccount { }
+            if root.page == "status" && !root.no-account: StatusPage {
                 connected: root.connected;
                 subtitle: root.subtitle;
                 links-text: root.st-links;
@@ -207,7 +209,7 @@ export component MainWindow inherits Window {
                 sync-now() => { root.sync-now(); }
                 relogin() => { root.page = "login"; }
             }
-            if root.page == "journal": JournalPage {
+            if root.page == "journal" && !root.no-account: JournalPage {
                 win-h: root.height;
                 connected: root.connected;
                 rows: root.journal-rows;
@@ -273,7 +275,7 @@ export component MainWindow inherits Window {
                 open-github() => { root.report-open(); }
                 back() => { root.page = "settings"; }
             }
-            if root.page == "account": AccountPage {
+            if root.page == "account" && !root.no-account: AccountPage {
                 mail: root.account-mail;
                 root-text: root.account-root;
                 links-count: root.account-links;
@@ -301,7 +303,7 @@ export component MainWindow inherits Window {
             }
             // reached only from the Settings page button (no rail item)
             if root.page == "help": HelpPage { }
-            if root.page == "folders": FoldersPage {
+            if root.page == "folders" && !root.no-account: FoldersPage {
                 rows: root.tree-rows;
                 subtitle: root.subtitle;
                 root-text: root.folders-root;

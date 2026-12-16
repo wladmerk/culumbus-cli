@@ -99,6 +99,12 @@ pub fn conn_banner(connected: bool, auth_denied: bool) -> &'static str {
     }
 }
 
+/// True when the daemon answered and no Google account is signed in: pages that need an account show a hint instead.
+/// An unreachable daemon is not "no accounts" (it has its own banner).
+pub fn no_accounts(s: &Snap) -> bool {
+    s.connected && s.accounts.is_empty()
+}
+
 /// Fetches `/api/status`; an unreachable daemon gives `connected: false`.
 pub fn snapshot(api: &Api) -> Snap {
     match api.get("/api/status") {
@@ -111,6 +117,18 @@ pub fn snapshot(api: &Api) -> Snap {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn empty_state_follows_accounts_list() {
+        let mut s = Snap { connected: true, ..Default::default() };
+        assert!(no_accounts(&s));
+        s.accounts.push((1, "A".into(), "a@x.test".into(), 0));
+        assert!(!no_accounts(&s)); // an account appeared: the normal pages come back
+        s.accounts.clear();
+        s.connected = false;
+        assert!(!no_accounts(&s)); // no daemon is a different state
+        assert!(!no_accounts(&Snap::default()));
+    }
 
     #[test]
     fn banner_distinguishes_states() {

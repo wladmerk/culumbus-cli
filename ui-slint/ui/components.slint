@@ -94,3 +94,14 @@ export component Btn inherits Rectangle {
         clicked => { root.clicked(); }
     }
 }
+
+// Shown instead of a page that needs a Google account when none is signed in.
+export component NoAccount inherits Rectangle {
+    horizontal-stretch: 1;
+    Text {
+        width: parent.width - 80px; x: 40px;
+        text: "Аккаунт Google не подключён. Нажмите «+» вверху слева и войдите в Google.";
+        color: T.muted; font-size: 15px; wrap: word-wrap;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}

@@ -6,6 +6,7 @@ import { Acc } from "types.slint";
 export component AccountStrip inherits Rectangle {
     in property <[Acc]> accounts;
     in property <bool> paused;
+    in property <bool> highlight-add; // no accounts yet: make "+" stand out
     callback select(int);
     callback add();
     height: 60px; background: T.strip;
@@ -27,9 +28,11 @@ export component AccountStrip inherits Rectangle {
             }
         }
         Rectangle {
-            width: 40px; height: 40px; border-radius: 20px; border-width: 2px; border-color: T.faint;
-            Text { text: "+"; color: T.muted; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
+            width: 40px; height: 40px; border-radius: 20px; border-width: 2px; border-color: root.highlight-add ? T.accent : T.faint;
+            background: root.highlight-add ? T.accent.with-alpha(0.14) : transparent;
+            Text { text: "+"; color: root.highlight-add ? T.accent : T.muted; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
             TouchArea { clicked => { root.add(); } }
         }
+        if root.highlight-add: Text { text: "Добавить аккаунт"; color: T.accent; font-size: 14px; font-weight: 700; vertical-alignment: center; }
     }
 }

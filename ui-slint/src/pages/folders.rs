@@ -164,6 +164,13 @@ impl FoldersState {
         self.tree.default_limit = limit;
     }
 
+    /// Back to the blank "no account" state (account 0, nothing loaded); stale answers are dropped by the new generation.
+    pub fn clear(&mut self) {
+        let limit = self.tree.default_limit;
+        *self = FoldersState { gen: self.gen + 1, root_token: self.root_token + 1, ..Default::default() };
+        self.tree.default_limit = limit;
+    }
+
     /// Starts a root request: sets `root_busy`, returns the token its answer must carry.
     pub fn begin_root(&mut self) -> u64 {
         self.root_token += 1;
@@ -442,6 +449,21 @@ mod state_tests {
         let mut s = FoldersState::default();
         s.apply_loaded("", Ok(kids(&["A", "B"], "/home/u/GD")));
         s
+    }
+
+    #[test]
+    fn clear_drops_account_and_error_then_reset_loads_again() {
+        let mut s = FoldersState::default();
+        s.reset(3);
+        s.apply_loaded("", Err("boom".into()));
+        assert!(s.notice_err);
+        let gen = s.gen;
+        s.clear();
+        assert_eq!((s.account, s.notice.as_str(), s.notice_err), (0, "", false));
+        assert!(s.gen > gen);
+        // an account appears: the normal load starts without a restart
+        s.reset(1);
+        assert_eq!((s.account, s.notice.as_str()), (1, "Загрузка…"));
     }
 
     #[test]
