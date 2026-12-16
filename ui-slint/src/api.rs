@@ -13,6 +13,8 @@ pub struct Api {
     base: String,
     token: RwLock<String>,
     agent: ureq::Agent,
+    /// Longer timeout for requests the daemon answers slowly (the report runs systemctl, uname, gh).
+    slow_agent: ureq::Agent,
 }
 
 /// Readable text for an HTTP error status: the daemon's `error` field when the body is JSON with one,
@@ -63,10 +65,11 @@ impl Api {
     pub fn new() -> Api {
         let port = std::env::var("CULUMBUS_UI_PORT").unwrap_or_else(|_| "8484".into());
         let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
-        Api { base: format!("http://127.0.0.1:{port}"), token: RwLock::new(read_token()), agent }
+        let slow_agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
+        Api { base: format!("http://127.0.0.1:{port}"), token: RwLock::new(read_token()), agent, slow_agent }
     }
     /// Sends one request; an empty token or a 401 re-reads the token file (the daemon may have started later), one retry.
-    fn call(&self, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    fn call(&self, agent: &ureq::Agent, path: &str, body: Option<&Value>) -> Result<Value, String> {
         let mut retried = false;
         loop {
             if self.token.read().unwrap().is_empty() {
@@ -75,8 +78,8 @@ impl Api {
             let auth = format!("Bearer {}", self.token.read().unwrap());
             let url = format!("{}{path}", self.base);
             let res = match body {
-                None => self.agent.get(&url).set("Authorization", &auth).call(),
-                Some(b) => self.agent.post(&url).set("Authorization", &auth).set("X-Culumbus", "1").set("Content-Type", "application/json").send_string(&b.to_string()),
+                None => agent.get(&url).set("Authorization", &auth).call(),
+                Some(b) => agent.post(&url).set("Authorization", &auth).set("X-Culumbus", "1").set("Content-Type", "application/json").send_string(&b.to_string()),
             };
             match res {
                 Ok(r) => return r.into_json::<Value>().map_err(|e| e.to_string()),
@@ -89,10 +92,14 @@ impl Api {
         }
     }
     pub fn get(&self, path: &str) -> Result<Value, String> {
-        self.call(path, None)
+        self.call(&self.agent, path, None)
     }
     pub fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
-        self.call(path, Some(body))
+        self.call(&self.agent, path, Some(body))
+    }
+    /// Like `post_json` with a 30 s timeout.
+    pub fn post_json_slow(&self, path: &str, body: &Value) -> Result<Value, String> {
+        self.call(&self.slow_agent, path, Some(body))
     }
     pub fn post(&self, path: &str) -> Result<(), String> {
         self.post_json(path, &serde_json::json!({})).map(|_| ())

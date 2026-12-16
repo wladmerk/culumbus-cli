@@ -13,6 +13,7 @@ import { AccountPage } from "pages/account.slint";
 import { HelpPage } from "pages/help.slint";
 import { FoldersPage } from "pages/folders.slint";
 import { LoginPage } from "pages/login.slint";
+import { ReportPage } from "pages/report.slint";
 
 export { Acc, LinkRow, ChangeRow, EventRow, ConflictRow, CopyRow, DirRow }
 
@@ -105,6 +106,21 @@ export component MainWindow inherits Window {
     callback login-save-client(string, string);
     callback login-start();
     callback login-finish(string);
+    // Report page ("Сообщить о проблеме")
+    in property <bool> rp-loading;
+    in property <string> rp-error;
+    in property <string> rp-preview;
+    in property <bool> rp-ready;
+    in property <bool> rp-hide-names: true;
+    in property <bool> rp-busy;
+    in property <string> rp-result;
+    in property <string> rp-action-error;
+    in-out property <string> rp-note;
+    callback report-note-edited(string);
+    callback report-hide-names(bool);
+    callback report-retry();
+    callback report-save();
+    callback report-open();
     callback journal-toggle-problems();
     callback journal-clear();
     callback journal-more();
@@ -237,6 +253,25 @@ export component MainWindow inherits Window {
                 ign-check-path(t) => { root.ignore-check(t); }
                 open-help() => { root.page = "help"; }
                 open-login() => { root.page = "login"; }
+                open-report() => { root.page = "report"; }
+            }
+            if root.page == "report": ReportPage {
+                connected: root.connected;
+                loading: root.rp-loading;
+                error: root.rp-error;
+                preview: root.rp-preview;
+                ready: root.rp-ready;
+                hide-names: root.rp-hide-names;
+                busy: root.rp-busy;
+                result: root.rp-result;
+                action-error: root.rp-action-error;
+                note <=> root.rp-note;
+                note-edited(t) => { root.report-note-edited(t); }
+                hide-names-changed(b) => { root.report-hide-names(b); }
+                retry() => { root.report-retry(); }
+                save() => { root.report-save(); }
+                open-github() => { root.report-open(); }
+                back() => { root.page = "settings"; }
             }
             if root.page == "account": AccountPage {
                 mail: root.account-mail;

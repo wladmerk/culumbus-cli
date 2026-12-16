@@ -12,6 +12,7 @@ use model::settings::conflict_value;
 use model::apply::Request;
 use model::google::{logout_request, pause_request, client_request, finish_request, open_url_request, parse_google, parse_start, start_request, GoogleInfo};
 use model::conflicts::parse_conflicts;
+use model::report::ReportState;
 use model::log::{parse_events, Page};
 use serde_json::{json, Value};
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::{mpsc::{channel, Sender}, Arc}, time::Duration};
@@ -66,6 +67,37 @@ fn refresh_login(ui: &MainWindow, st: &LoginUi) {
     ui.set_lg_notice(st.notice.clone().into());
     ui.set_lg_step(st.step.clone().into());
     ui.set_lg_busy(st.busy);
+}
+
+/// Messages from report worker threads to the UI thread.
+enum ReportMsg {
+    Built(u64, Result<Value, String>),
+    Done { what: &'static str, result: Result<Value, String> },
+}
+
+/// Milliseconds on a process-wide monotonic clock (debounce of the report form).
+fn now_ms() -> u64 {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+fn refresh_report(ui: &MainWindow, st: &ReportState) {
+    ui.set_rp_loading(st.loading);
+    ui.set_rp_error(st.error.clone().into());
+    ui.set_rp_preview(st.preview().into());
+    ui.set_rp_ready(st.ready());
+    ui.set_rp_hide_names(st.hide_names);
+    ui.set_rp_busy(st.busy);
+    ui.set_rp_result(st.result.clone().into());
+    ui.set_rp_action_error(st.action_error.clone().into());
+}
+
+/// Runs one report request (save or open) in a worker thread.
+fn spawn_report_action(api: &Arc<Api>, tx: &Sender<ReportMsg>, what: &'static str, req: Request) {
+    let (api, tx) = (api.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(ReportMsg::Done { what, result: api.post_json(&req.path, &req.body) });
+    });
 }
 
 /// Runs one POST in a worker thread and reports it as `Done { what }`.
@@ -627,6 +659,74 @@ fn main() {
             refresh_login(&ui, &st.borrow());
         });
     }
+    let report = Rc::new(RefCell::new(ReportState::default()));
+    let (rptx, rprx) = channel::<ReportMsg>();
+    {
+        let (ui_w, st) = (ui.as_weak(), report.clone());
+        ui.on_report_note_edited(move |t| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            st.borrow_mut().set_note(t.as_str(), now_ms());
+            refresh_report(&ui, &st.borrow());
+        });
+    }
+    {
+        let (ui_w, st) = (ui.as_weak(), report.clone());
+        ui.on_report_hide_names(move |on| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            st.borrow_mut().set_hide_names(on, now_ms());
+            refresh_report(&ui, &st.borrow());
+        });
+    }
+    {
+        let (ui_w, st) = (ui.as_weak(), report.clone());
+        ui.on_report_retry(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            st.borrow_mut().retry();
+            refresh_report(&ui, &st.borrow());
+        });
+    }
+    {
+        let (api, ui_w, st, rptx) = (api.clone(), ui.as_weak(), report.clone(), rptx.clone());
+        ui.on_report_save(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            if st.borrow().busy { return; }
+            let req = st.borrow().save_request();
+            match req {
+                Err(e) => st.borrow_mut().action_error = e,
+                Ok(req) => {
+                    {
+                        let mut s = st.borrow_mut();
+                        s.busy = true;
+                        s.result.clear();
+                        s.action_error.clear();
+                    }
+                    spawn_report_action(&api, &rptx, "save", req);
+                }
+            }
+            refresh_report(&ui, &st.borrow());
+        });
+    }
+    {
+        let (api, ui_w, st, rptx) = (api.clone(), ui.as_weak(), report.clone(), rptx.clone());
+        ui.on_report_open(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            if st.borrow().busy { return; }
+            let req = st.borrow().open_request();
+            match req {
+                Err(e) => st.borrow_mut().action_error = e,
+                Ok(req) => {
+                    {
+                        let mut s = st.borrow_mut();
+                        s.busy = true;
+                        s.result.clear();
+                        s.action_error.clear();
+                    }
+                    spawn_report_action(&api, &rptx, "open", req);
+                }
+            }
+            refresh_report(&ui, &st.borrow());
+        });
+    }
     let (atx, arx) = channel::<Applied>();
     let (rtx, rrx) = channel::<RootDone>();
     let (ltx, lrx) = std::sync::mpsc::channel::<Loaded>();
@@ -973,6 +1073,11 @@ fn main() {
         let mut ticks = 0u32;
         let (settings, stx) = (settings.clone(), stx.clone());
         let (login, gtx) = (login.clone(), gtx.clone());
+        let (report, rptx) = (report.clone(), rptx.clone());
+        let mut r_open = false;
+        let dbg_note = std::env::var("CULUMBUS_REPORT_NOTE").ok().filter(|_| debug_on);
+        let dbg_save = debug_on && std::env::var("CULUMBUS_REPORT_SAVE").is_ok();
+        let (mut dbg_note_todo, mut dbg_save_todo) = (dbg_note.is_some(), dbg_save);
         let (mut g_ticks, mut g_inflight) = (0u32, false);
         let (mut s_ticks, mut s_inflight) = (0u32, false);
         let mut s_last: Option<std::time::Instant> = None; // last settings load start; failed loads retry no more than every 5 s
@@ -1223,6 +1328,42 @@ fn main() {
                         refresh_login(&ui, &login.borrow());
                     }
                 }
+            }
+            // report: a fresh build on every open and after every change of the inputs (one at a time; the tick is the debounce)
+            if ui.get_page() == "report" {
+                if !r_open {
+                    r_open = true;
+                    report.borrow_mut().touch_open();
+                    refresh_report(&ui, &report.borrow());
+                }
+                if dbg_note_todo {
+                    dbg_note_todo = false;
+                    if let Some(n) = &dbg_note {
+                        ui.set_rp_note(n.as_str().into());
+                        report.borrow_mut().set_note(n, now_ms());
+                    }
+                }
+                if report.borrow().build_due(now_ms()) {
+                    let (gen, req) = report.borrow_mut().begin_build();
+                    refresh_report(&ui, &report.borrow());
+                    let (api, rptx) = (api.clone(), rptx.clone());
+                    std::thread::spawn(move || {
+                        let _ = rptx.send(ReportMsg::Built(gen, api.post_json_slow(&req.path, &req.body)));
+                    });
+                }
+                if dbg_save_todo && report.borrow().ready() {
+                    dbg_save_todo = false;
+                    ui.invoke_report_save();
+                }
+            } else {
+                r_open = false;
+            }
+            while let Ok(msg) = rprx.try_recv() {
+                match msg {
+                    ReportMsg::Built(gen, res) => report.borrow_mut().apply_built(gen, res),
+                    ReportMsg::Done { what, result } => report.borrow_mut().apply_action(what, result),
+                }
+                refresh_report(&ui, &report.borrow());
             }
             // debug hooks (see above): run the same callbacks once, after the root has loaded
             if debug_done.get() == 0 && (!debug_checks.is_empty() || debug_pick.is_some()) && !folders.borrow().rows().is_empty() {

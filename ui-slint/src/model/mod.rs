@@ -12,3 +12,4 @@ pub mod apply;
 pub mod google;
 pub mod ignore;
 pub mod files;
+pub mod report;
