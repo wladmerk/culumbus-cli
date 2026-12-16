@@ -35,7 +35,17 @@ pub fn service_exe() -> Result<PathBuf, String> {
     Ok(exe)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Per-thread data dir for unit tests: avoids mutating the process environment from parallel tests.
+    pub(crate) static TEST_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn data_dir() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(d) = TEST_DATA_DIR.with(|c| c.borrow().clone()) {
+        return Ok(d);
+    }
     match std::env::var_os("CULUMBUS_DATA") {
         Some(d) => Ok(PathBuf::from(d)),
         None => Ok(home()?.join(".local/share/culumbus")),

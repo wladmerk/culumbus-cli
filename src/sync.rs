@@ -1366,8 +1366,9 @@ mod tests {
     // ---- проход с записью, но без сети: только шаги, которым сеть не нужна ----
 
     fn apply_opts() -> Opts {
-        // копии конфликтов и данные: во временный каталог, а не в домашний
-        std::env::set_var("CULUMBUS_DATA", std::env::temp_dir().join(format!("culumbus-sync-data-{}", std::process::id())));
+        // копии конфликтов и данные: во временный каталог, а не в домашний (на поток, без изменения окружения процесса)
+        let d = std::env::temp_dir().join(format!("culumbus-sync-data-{}", std::process::id()));
+        config::TEST_DATA_DIR.with(|c| *c.borrow_mut() = Some(d));
         Opts { apply: true, ..opts(Policy::KeepCloud, &[]) }
     }
 
