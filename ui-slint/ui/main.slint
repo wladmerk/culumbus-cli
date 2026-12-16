@@ -30,6 +30,8 @@ export component MainWindow inherits Window {
     in property <string> version;
     in property <bool> paused;
     in property <bool> connected: true;
+    in property <string> conn-banner;
+    in-out property <string> action-error;
     // summary tiles of the Status page (totals over all links)
     in property <string> st-links;
     in property <string> st-items;
@@ -140,6 +142,15 @@ export component MainWindow inherits Window {
         // account strip
         AccountStrip { accounts: root.accounts; paused: root.paused; z: 10; select(i) => { root.select-account(i); } add() => { root.page = "login"; } }
         Rectangle { height: 1px; background: T.line; }
+        if root.conn-banner != "": Rectangle {
+            height: 36px; background: T.warn.with-alpha(0.16);
+            Text { x: 16px; width: parent.width - 32px; text: root.conn-banner; color: T.warn; font-size: 14px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+        }
+        if root.action-error != "": Rectangle {
+            height: 36px; background: T.err.with-alpha(0.14);
+            Text { x: 16px; width: parent.width - 80px; text: root.action-error; color: T.err; font-size: 14px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            TouchArea { x: parent.width - 60px; width: 60px; clicked => { root.action-error = ""; } Text { text: "✕"; color: T.err; horizontal-alignment: center; vertical-alignment: center; } }
+        }
 
         HorizontalLayout {
             // icon rail: drawn icon + caption, centred

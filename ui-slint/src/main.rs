@@ -99,6 +99,16 @@ fn account_action(ui: &MainWindow, api: &Arc<Api>, req: Request, clear_notice: b
     });
 }
 
+/// Puts the error of a fire-and-forget request into the banner (cleared by the next success).
+fn show_action_result(ui_w: slint::Weak<MainWindow>, r: Result<(), String>) {
+    let text = r.err().unwrap_or_default();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_w.upgrade() {
+            ui.set_action_error(text.into());
+        }
+    });
+}
+
 /// Shows the snapshot and returns the account that is really selected.
 fn apply(ui: &MainWindow, s: &Snap, selected: i64) -> i64 {
     let sel = if s.accounts.iter().any(|a| a.0 == selected) { selected } else { s.accounts.first().map_or(0, |a| a.0) };
@@ -125,6 +135,7 @@ fn apply(ui: &MainWindow, s: &Snap, selected: i64) -> i64 {
     ui.set_account_paused(info.map_or(false, |i| i.paused));
     ui.set_account_problem(SharedString::from(if bad { "Нужно войти в этот аккаунт заново" } else { "" }));
     ui.set_connected(s.connected);
+    ui.set_conn_banner(SharedString::from(model::status::conn_banner(s.connected, s.auth_denied)));
     // Status tiles: totals over all links, not per account
     ui.set_st_links(SharedString::from(s.totals.links.to_string()));
     ui.set_st_items(SharedString::from(s.totals.items.to_string()));
@@ -692,9 +703,10 @@ fn main() {
         let (api, ui_w) = (api.clone(), ui.as_weak());
         ui.on_toggle_pause(move || {
             let paused = ui_w.unwrap().get_paused();
-            let api = api.clone();
+            let (api, ui_w) = (api.clone(), ui_w.clone());
             std::thread::spawn(move || {
-                let _ = api.post(if paused { "/api/resume" } else { "/api/pause" });
+                let r = api.post(if paused { "/api/resume" } else { "/api/pause" });
+                show_action_result(ui_w, r);
             });
         });
     }
@@ -714,11 +726,12 @@ fn main() {
         });
     }
     {
-        let api = api.clone();
+        let (api, ui_w) = (api.clone(), ui.as_weak());
         ui.on_sync_now(move || {
-            let api = api.clone();
+            let (api, ui_w) = (api.clone(), ui_w.clone());
             std::thread::spawn(move || {
-                let _ = api.post("/api/sync");
+                let r = api.post("/api/sync");
+                show_action_result(ui_w, r);
             });
         });
     }

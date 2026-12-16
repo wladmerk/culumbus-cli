@@ -28,6 +28,7 @@ pub struct Snap {
     pub paused: bool,
     pub version: String,
     pub connected: bool,
+    pub auth_denied: bool,
     pub totals: Totals,
 }
 
@@ -85,11 +86,22 @@ pub fn parse_status(st: &Value) -> Snap {
     s
 }
 
+/// Banner text for the connection state; empty when everything is fine.
+pub fn conn_banner(connected: bool, auth_denied: bool) -> &'static str {
+    if connected {
+        ""
+    } else if auth_denied {
+        "Демон отклонил доступ (токен). Перезапустите окно"
+    } else {
+        "Нет связи с демоном culumbus. Запустите службу: systemctl --user start culumbus"
+    }
+}
+
 /// Fetches `/api/status`; an unreachable daemon gives `connected: false`.
 pub fn snapshot(api: &Api) -> Snap {
     match api.get("/api/status") {
         Ok(v) => parse_status(&v),
-        Err(_) => Snap { connected: false, ..Default::default() },
+        Err(e) => Snap { connected: false, auth_denied: crate::api::is_auth_error(&e), ..Default::default() },
     }
 }
 
@@ -97,6 +109,13 @@ pub fn snapshot(api: &Api) -> Snap {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn banner_distinguishes_states() {
+        assert_eq!(conn_banner(true, false), "");
+        assert!(conn_banner(false, false).contains("systemctl"));
+        assert!(conn_banner(false, true).contains("токен"));
+    }
 
     #[test]
     fn parses_accounts_links_and_statuses() {
