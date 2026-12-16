@@ -56,13 +56,26 @@ pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Become the first instance (bind first), or ask the running one to raise its window.
+/// Serialised by an flock on a sidecar file: `bind` creates the socket file before `listen`,
+/// so without the lock a concurrent claimer saw "connection refused" on a live socket,
+/// deleted it and bound its own, giving two First roles.
 pub fn claim(path: &Path) -> std::io::Result<Role> {
-    use std::io::ErrorKind::{AddrInUse, ConnectionRefused, NotFound};
     if let Some(parent) = path.parent() {
         if parent == fallback_dir() {
             ensure_private_dir(parent)?;
         }
     }
+    let mut lock_name = path.as_os_str().to_owned();
+    lock_name.push(".lock");
+    let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(lock_name)?;
+    lock.lock()?;
+    let role = claim_locked(path);
+    drop(lock); // releases the lock
+    role
+}
+
+fn claim_locked(path: &Path) -> std::io::Result<Role> {
+    use std::io::ErrorKind::{AddrInUse, ConnectionRefused, NotFound};
     match UnixListener::bind(path) {
         Ok(l) => return Ok(Role::First(l)),
         Err(e) if e.kind() == AddrInUse => {}
