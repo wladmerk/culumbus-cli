@@ -829,3 +829,34 @@ fn link_local_dir_is_normalized_and_checked_against_other_roots() {
     let _ = std::fs::remove_dir_all(base);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn settings_root_change_switches_root_files_off() {
+    let d = std::env::temp_dir().join(format!("culumbus-web14-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    fixture(&c);
+    {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        config::set_root_for(&conn, 1, "/tmp/culumbus-web14-a/Old").unwrap();
+        config::set_root_files(&conn, 1, true).unwrap();
+    }
+    // Same root again: the link stays, no flag.
+    let (status, v) = call(&c, "POST", "/api/settings", r#"{"key":"root","value":"/tmp/culumbus-web14-a/Old"}"#);
+    assert_eq!(status, 200);
+    assert!(v.get("root_files_off").is_none(), "{v}");
+    // A refused root leaves the link alone.
+    let (status, _) = call(&c, "POST", "/api/settings", r#"{"key":"root","value":"rel/path"}"#);
+    assert_eq!(status, 400);
+    {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        assert!(config::root_files_link(&conn, 1).unwrap().is_some());
+    }
+    // A new root switches it off and says so.
+    let (status, v) = call(&c, "POST", "/api/settings", r#"{"key":"root","value":"/tmp/culumbus-web14-a/New"}"#);
+    assert_eq!(status, 200);
+    assert_eq!(v["root_files_off"], true, "{v}");
+    let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    assert!(config::root_files_link(&conn, 1).unwrap().is_none());
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&d);
+}

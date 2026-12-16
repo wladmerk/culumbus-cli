@@ -369,7 +369,7 @@ pub fn set(conn: &Connection, key: &str, value: &str) -> Result<String, String> 
     let v = validate(key, value)?;
     if key == "root" && !value.is_empty() {
         // The global root belongs to the first Google account; it must not overlap any other account's root.
-        let first = accounts(conn)?.iter().filter(|a| a.provider == "google").map(|a| a.id).min();
+        let first = first_google_account(conn)?;
         check_root_overlap(conn, &v, first)?;
     }
     if key == "docs-format" && !links(conn)?.is_empty() && get(conn, key)? != v {
@@ -447,7 +447,74 @@ fn is_first_of_provider(conn: &Connection, acc: i64, provider: &str) -> Result<b
     Ok(first == acc)
 }
 
+/// Sets (or resets, with an empty value) the root of an account. A "files of the Drive root" link that
+/// still points at the old root is switched off in the same transaction (see `root_change`).
 pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, String> {
+    set_root_for_ex(conn, acc, value).map(|(v, _)| v)
+}
+
+/// Like `set_root_for`; the flag tells that the "files of the Drive root" link was switched off.
+pub fn set_root_for_ex(conn: &Connection, acc: i64, value: &str) -> Result<(String, bool), String> {
+    root_change(conn, acc, || set_root_for_inner(conn, acc, value))
+}
+
+/// Runs a root write and, when it succeeded, drops a stale "files of the Drive root" link of the account
+/// (its `local_dir` differs from the new root) in the same transaction: no half state. Nodes and the link
+/// are removed from the database only; files on disk and in Drive stay. Returns the new root and whether
+/// the link was switched off. Joins an already open transaction instead of opening its own.
+pub fn root_change(conn: &Connection, acc: i64, write: impl FnOnce() -> Result<String, String>) -> Result<(String, bool), String> {
+    let own_tx = conn.is_autocommit();
+    if own_tx {
+        conn.execute_batch("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON;").map_err(e)?;
+    }
+    let r = write().and_then(|v| {
+        let off = drop_stale_root_files(conn, acc)?;
+        Ok((v, off))
+    });
+    if own_tx {
+        match &r {
+            Ok(_) => {
+                if let Err(x) = conn.execute_batch("COMMIT;") {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    return Err(e(x));
+                }
+            }
+            Err(_) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+            }
+        }
+    }
+    r
+}
+
+/// Removes the account's root-files link (and its nodes) when it points elsewhere than the account's
+/// effective root (`root_for`, read after the write, so a reset that lands on the same default root is no change).
+fn drop_stale_root_files(conn: &Connection, acc: i64) -> Result<bool, String> {
+    let Some(l) = root_files_link(conn, acc)? else { return Ok(false) };
+    let norm = |p: &str| if Path::new(p).is_absolute() { normalize_lexical(Path::new(p)) } else { p.trim_end_matches('/').to_string() };
+    if norm(&l.local_dir) == norm(&root_for(conn, acc)?) {
+        return Ok(false);
+    }
+    conn.execute("DELETE FROM nodes WHERE link_id=?1", [l.id]).map_err(e)?;
+    conn.execute("DELETE FROM links WHERE id=?1", [l.id]).map_err(e)?;
+    Ok(true)
+}
+
+/// The first Google account: the owner of the shared `root` key.
+pub fn first_google_account(conn: &Connection) -> Result<Option<i64>, String> {
+    Ok(accounts(conn)?.iter().filter(|a| a.provider == "google").map(|a| a.id).min())
+}
+
+/// Writes the shared `root` key (root of the first Google account) and drops that account's stale
+/// root-files link in the same transaction. Returns the stored value and whether the link was switched off.
+pub fn set_shared_root(conn: &Connection, value: &str) -> Result<(String, bool), String> {
+    match first_google_account(conn)? {
+        Some(acc) => root_change(conn, acc, || set(conn, "root", value)),
+        None => Ok((set(conn, "root", value)?, false)),
+    }
+}
+
+fn set_root_for_inner(conn: &Connection, acc: i64, value: &str) -> Result<String, String> {
     if value.trim().is_empty() {
         // Empty value: reset an explicit `root.<id>` to the computed default.
         if get_raw(conn, &format!("root.{acc}"))?.is_some() {
@@ -1300,6 +1367,138 @@ mod tests {
         assert_eq!(default_root_name("vlad@gmail.com", "vlad@gmail.com"), "vlad");
         assert_eq!(default_root_name("Work", "vlad@gmail.com"), "Work");
         assert_eq!(default_root_name("@x", "vlad@gmail.com"), "account");
+    }
+
+    /// Account 1 with root /tmp/culumbus-c23/Old, the root-files link on and one fake node in it.
+    fn root_files_fixture() -> Connection {
+        let c = mem();
+        put_raw(&c, "root", "/tmp/culumbus-c23/Old").unwrap();
+        set_root_files(&c, 1, true).unwrap();
+        let l = root_files_link(&c, 1).unwrap().unwrap();
+        c.execute(
+            "INSERT INTO nodes(account_id,link_id,sync) VALUES(1,?1,0)",
+            [l.id],
+        )
+        .unwrap();
+        c
+    }
+
+    fn node_count(c: &Connection) -> i64 {
+        c.query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn root_change_switches_root_files_link_off() {
+        let c = root_files_fixture();
+        assert_eq!(node_count(&c), 1);
+        let (v, off) = set_root_for_ex(&c, 1, "/tmp/culumbus-c23/New").unwrap();
+        assert_eq!(v, "/tmp/culumbus-c23/New");
+        assert!(off);
+        assert!(root_files_link(&c, 1).unwrap().is_none());
+        assert_eq!(node_count(&c), 0);
+        assert_eq!(root_for(&c, 1).unwrap(), "/tmp/culumbus-c23/New");
+    }
+
+    #[test]
+    fn root_reset_switches_root_files_link_off() {
+        let c = root_files_fixture();
+        let (_, off) = set_root_for_ex(&c, 1, "").unwrap();
+        assert!(off);
+        assert!(root_files_link(&c, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn same_root_keeps_root_files_link() {
+        let c = root_files_fixture();
+        let (_, off) = set_root_for_ex(&c, 1, "/tmp/culumbus-c23/Old/").unwrap();
+        assert!(!off);
+        assert!(root_files_link(&c, 1).unwrap().is_some());
+        assert_eq!(node_count(&c), 1);
+    }
+
+    #[test]
+    fn root_change_leaves_other_account_link_alone() {
+        let c = root_files_fixture();
+        let two = ensure_account(&c, "two@x.test").unwrap();
+        set_root_for(&c, two, "/tmp/culumbus-c23/Two").unwrap();
+        set_root_files(&c, two, true).unwrap();
+        let (_, off) = set_root_for_ex(&c, 1, "/tmp/culumbus-c23/New").unwrap();
+        assert!(off);
+        assert!(root_files_link(&c, two).unwrap().is_some());
+        let (_, off2) = set_root_for_ex(&c, two, "/tmp/culumbus-c23/Two").unwrap();
+        assert!(!off2);
+    }
+
+    #[test]
+    fn reset_of_own_root_keeps_link_when_effective_root_is_same() {
+        let c = root_files_fixture(); // shared root and link: /tmp/culumbus-c23/Old
+        put_raw(&c, "root.1", "/tmp/culumbus-c23/Old").unwrap();
+        let (_, off) = set_root_for_ex(&c, 1, "").unwrap(); // falls back to the shared root: same folder
+        assert!(!off, "effective root did not change");
+        assert!(root_files_link(&c, 1).unwrap().is_some());
+        assert_eq!(node_count(&c), 1);
+    }
+
+    #[test]
+    fn reset_of_shared_root_switches_link_off() {
+        let c = root_files_fixture();
+        let (_, off) = set_root_for_ex(&c, 1, "").unwrap(); // no own root: clears the shared one
+        assert!(off);
+        assert!(root_files_link(&c, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn shared_root_write_drops_link_of_first_google_account() {
+        let c = root_files_fixture();
+        let (v, off) = set_shared_root(&c, "/tmp/culumbus-c23/Shared").unwrap();
+        assert_eq!(v, "/tmp/culumbus-c23/Shared");
+        assert!(off);
+        assert!(root_files_link(&c, 1).unwrap().is_none());
+        assert_eq!(node_count(&c), 0);
+        // Same value again: no change.
+        let c = root_files_fixture();
+        let (_, off) = set_shared_root(&c, "/tmp/culumbus-c23/Old").unwrap();
+        assert!(!off);
+        assert!(root_files_link(&c, 1).unwrap().is_some());
+    }
+
+    #[test]
+    fn shared_root_belongs_to_first_google_not_first_account() {
+        let c = mem();
+        c.execute("UPDATE accounts SET provider='onedrive' WHERE id=1", []).unwrap();
+        let g = ensure_account(&c, "g@x.test").unwrap();
+        assert_eq!(first_google_account(&c).unwrap(), Some(g));
+        put_raw(&c, "root", "/tmp/culumbus-c23/G").unwrap();
+        set_root_files(&c, g, true).unwrap();
+        set_root_files(&c, 1, true).unwrap();
+        let (_, off) = set_shared_root(&c, "/tmp/culumbus-c23/G2").unwrap();
+        assert!(off);
+        assert!(root_files_link(&c, g).unwrap().is_none());
+        assert!(root_files_link(&c, 1).unwrap().is_some(), "link of another provider untouched");
+    }
+
+    #[test]
+    fn root_files_link_compares_normalized_paths() {
+        let c = root_files_fixture();
+        c.execute("UPDATE links SET local_dir='/tmp/culumbus-c23/x/../Old/' WHERE drive_path='/'", []).unwrap();
+        let (_, off) = set_root_for_ex(&c, 1, "/tmp/culumbus-c23/Old").unwrap();
+        assert!(!off);
+        assert!(root_files_link(&c, 1).unwrap().is_some());
+    }
+
+    #[test]
+    fn failed_root_change_keeps_root_files_link() {
+        let c = root_files_fixture();
+        let two = ensure_account(&c, "two@x.test").unwrap();
+        set_root_for(&c, two, "/tmp/culumbus-c23/Two").unwrap();
+        // Overlap with another account's root: refused, nothing changes.
+        assert!(set_root_for_ex(&c, 1, "/tmp/culumbus-c23/Two/sub").is_err());
+        // Root inside the app directory: refused.
+        assert!(set_root_for_ex(&c, 1, &format!("{}/.config/culumbus/x", std::env::var("HOME").unwrap())).is_err());
+        assert!(c.is_autocommit(), "no transaction left open");
+        assert!(root_files_link(&c, 1).unwrap().is_some());
+        assert_eq!(node_count(&c), 1);
+        assert_eq!(root_for(&c, 1).unwrap(), "/tmp/culumbus-c23/Old");
     }
 
     #[test]

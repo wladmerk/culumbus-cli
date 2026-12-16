@@ -58,14 +58,18 @@ pub(crate) fn root_cmd(json: bool, action: RootCmd) -> Result<u8, String> {
             // Per-account root when the flag is given or several accounts exist; otherwise the shared key.
             let per_account = use_per_account(account.is_some(), config::accounts(&conn)?.len(), has_own_root(&conn)?);
             let value = abs(&dir)?.to_string_lossy().into_owned();
-            let v = if per_account {
+            let (v, files_off) = if per_account {
                 let acc = config::resolve_account(&conn, account.as_deref())?;
-                config::set_root_for(&conn, acc, &value)?
+                config::set_root_for_ex(&conn, acc, &value)?
             } else {
-                config::set(&conn, "root", &value)?
+                // The shared key is the root of the first Google account: keep its root-files link consistent.
+                config::set_shared_root(&conn, &value)?
             };
             std::fs::create_dir_all(&v).map_err(|e| format!("{v}: {e}"))?;
-            out(json, || format!("root: {v}"), || json!({"root": v}));
+            out(json, || format!("root: {v}"), || if files_off { json!({"root": v, "root_files_off": true}) } else { json!({"root": v}) });
+            if files_off && !json {
+                println!("note: \"files of the Drive root\" link was switched off because the root changed; enable it again in the Folders page or with `culumbus root-files on`");
+            }
         }
         RootCmd::Show { account } => {
             let per_account = use_per_account(account.is_some(), config::accounts(&conn)?.len(), has_own_root(&conn)?);

@@ -234,11 +234,14 @@ pub(crate) fn config_cmd(json: bool, action: ConfigCmd) -> Result<u8, String> {
             }
         }
         ConfigCmd::Set { key, value } => {
-            let v = config::set(&conn, &key, &value)?;
+            let (v, files_off) = if key == "root" { config::set_shared_root(&conn, &value)? } else { (config::set(&conn, &key, &value)?, false) };
             if key == "tray" {
                 tray::apply(v == "on");
             }
-            out(json, || format!("{key} = {v}"), || json!({key.clone(): v}));
+            out(json, || format!("{key} = {v}"), || if files_off { json!({key.clone(): v, "root_files_off": true}) } else { json!({key.clone(): v}) });
+            if files_off && !json {
+                println!("note: \"files of the Drive root\" link was switched off because the root changed; enable it again in the Folders page or with `culumbus root-files on`");
+            }
         }
     }
     Ok(0)

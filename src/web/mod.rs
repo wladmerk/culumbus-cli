@@ -332,6 +332,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
             let b = body_json(req)?;
             let (k, v) = (b["key"].as_str().unwrap_or(""), b["value"].as_str().unwrap_or(""));
             let conn = db(ctx)?;
+            let mut root_files_off = false;
             let v = if k == "root" {
                 // Before the first sign-in there are no accounts: the root is the global one, as before.
                 if config::accounts(&conn).map_err(|e| (500, e))?.is_empty() {
@@ -342,7 +343,9 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
                         return Err((400, "root: absolute path required".to_string()));
                     }
                     let acc = acc_arg(&conn, b.get("account"))?;
-                    config::set_root_for(&conn, acc, v).map_err(|e| (400, e))?
+                    let (nv, off) = config::set_root_for_ex(&conn, acc, v).map_err(|e| (400, e))?;
+                    root_files_off = off;
+                    nv
                 }
             } else {
                 config::set(&conn, k, v).map_err(|e| (400, e))?
@@ -350,7 +353,11 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
             if k == "tray" {
                 crate::tray::apply(v == "on");
             }
-            Ok(json!({"ok": true, "key": k, "value": v}))
+            let mut out = json!({"ok": true, "key": k, "value": v});
+            if root_files_off {
+                out["root_files_off"] = json!(true);
+            }
+            Ok(out)
         })(),
         ("POST", "/api/pause") | ("POST", "/api/resume") => (|| {
             let cmd = if req.path.ends_with("pause") { "pause" } else { "resume" };
