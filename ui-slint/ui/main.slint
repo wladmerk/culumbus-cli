@@ -97,6 +97,7 @@ export component MainWindow inherits Window {
     callback account-logout();
     // Login page (Google sign-in)
     in property <bool> lg-has-client;
+    in property <bool> lg-builtin;
     in property <string> lg-hint;
     in property <bool> lg-signed;
     in property <string> lg-email;
@@ -291,6 +292,7 @@ export component MainWindow inherits Window {
             }
             if root.page == "login": LoginPage {
                 has-client: root.lg-has-client;
+                builtin: root.lg-builtin;
                 client-hint: root.lg-hint;
                 signed-in: root.lg-signed;
                 email: root.lg-email;

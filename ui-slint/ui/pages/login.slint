@@ -23,8 +23,18 @@ component Card inherits Rectangle {
     }
 }
 
+// Small accent text button (same look as on the folders page).
+component LinkBtn inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    width: t.preferred-width; height: 22px;
+    t := Text { text: root.text; color: T.accent; font-size: 12px; vertical-alignment: center; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
 export component LoginPage inherits Rectangle {
     in property <bool> has-client: false;
+    in property <bool> builtin: false;     // keys come only from the application itself (no user file)
     in property <string> client-hint;      // last characters of the saved client id
     in property <bool> signed-in: false;
     in property <string> email;
@@ -68,11 +78,23 @@ export component LoginPage inherits Rectangle {
                 }
             }
 
-            // 1. Application keys
-            Card {
+            // 1. Application keys: collapsed muted block when the built-in keys are used
+            if root.builtin && !root.editing: Rectangle {
+                height: bl.preferred-height;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: T.line;
+                bl := VerticalLayout {
+                    width: parent.width;
+                    padding: 12px; padding-left: 14px; padding-right: 14px; spacing: 4px; alignment: start;
+                    Text { text: "Используются встроенные ключи приложения."; color: T.muted; font-size: 13px; wrap: word-wrap; }
+                    HorizontalLayout { alignment: start; LinkBtn { text: "Использовать свои ключи"; clicked => { root.editing = true; } } }
+                }
+            }
+            if !root.builtin || root.editing: Card {
                 title: "1. Ключи приложения Google";
                 hint: "Ключи берутся из консоли Google Cloud (OAuth, тип «Приложение для ПК»)";
-                if root.has-client: HorizontalLayout {
+                if root.has-client && !root.builtin: HorizontalLayout {
                     spacing: 8px; alignment: start;
                     Rectangle {
                         width: 10px; height: 10px; border-radius: 5px;
@@ -83,7 +105,7 @@ export component LoginPage inherits Rectangle {
                         color: T.text; font-size: 13px; vertical-alignment: center;
                     }
                 }
-                if root.has-client && !root.editing: HorizontalLayout {
+                if root.has-client && !root.builtin && !root.editing: HorizontalLayout {
                     alignment: start;
                     Btn { text: "Заменить ключи"; primary: false; font-size: 13px; clicked => { root.editing = true; } }
                 }
@@ -91,8 +113,12 @@ export component LoginPage inherits Rectangle {
                     spacing: 8px;
                     id-in := LineEdit { placeholder-text: "ID клиента"; }
                     secret-in := LineEdit { placeholder-text: "Секрет клиента"; input-type: password; }
-                    if root.has-client: Text {
+                    if root.has-client && !root.builtin: Text {
                         text: "После смены ключей войдите заново, если вход не удаётся.";
+                        color: T.muted; font-size: 12px; wrap: word-wrap;
+                    }
+                    if root.builtin: Text {
+                        text: "Свои ключи заменят встроенные. После смены войдите заново.";
                         color: T.muted; font-size: 12px; wrap: word-wrap;
                     }
                     HorizontalLayout {

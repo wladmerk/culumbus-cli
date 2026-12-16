@@ -92,6 +92,8 @@ fn status_and_settings_api() {
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!((r.status, v["ok"].as_bool()), (200, Some(true)));
     assert_eq!((v["paused"].as_bool(), v["account"]["signed_in"].as_bool()), (Some(false), Some(false)));
+    assert_eq!(v["account"]["client_builtin"].as_bool(), Some(crate::auth::builtin_client().is_some()));
+    assert_eq!(v["account"]["client"].as_bool(), Some(crate::auth::builtin_client().is_some()));
     assert_eq!(v["totals"]["links"], 0);
     // настройки: чтение, запись, отказ на неверное значение
     let (r, _) = handle(&c, &req("GET", "/api/settings", &hdr));
@@ -554,6 +556,7 @@ fn google_keys_and_login_api() {
     let (c, _rx) = ctx(&d);
     let (_, v) = call(&c, "GET", "/api/google", "");
     assert_eq!((v["client"].as_bool(), v["signed_in"].as_bool()), (Some(false), Some(false)));
+    assert_eq!(v["client_builtin"].as_bool(), Some(crate::auth::builtin_client().is_some()));
     // без ключей войти нельзя
     assert_eq!(call(&c, "POST", "/api/google/login/start", "").0, 400);
     // клиент не того типа: понятное объяснение

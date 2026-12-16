@@ -9,9 +9,18 @@ use serde_json::{json, Value};
 pub struct GoogleInfo {
     pub client: bool,
     pub client_hint: String,
+    /// The application ships its own keys (`client_builtin` of the API).
+    pub client_builtin: bool,
     pub signed_in: bool,
     pub email: String,
     pub redirect: String,
+}
+
+impl GoogleInfo {
+    /// Keys come only from the built-in client: the user has no `client.json` (the daemon gives a hint only for that file).
+    pub fn builtin_only(&self) -> bool {
+        self.client && self.client_builtin && self.client_hint.is_empty()
+    }
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -23,6 +32,7 @@ pub fn parse_google(v: &Value) -> GoogleInfo {
     GoogleInfo {
         client: v.get("client").and_then(|x| x.as_bool()).unwrap_or(false),
         client_hint: text(v, "client_hint"),
+        client_builtin: v.get("client_builtin").and_then(|x| x.as_bool()).unwrap_or(false),
         signed_in: v.get("signed_in").and_then(|x| x.as_bool()).unwrap_or(false),
         email: text(v, "email"),
         redirect: text(v, "redirect"),
@@ -95,6 +105,11 @@ mod tests {
         assert_eq!((a.email.as_str(), a.redirect.as_str()), ("a@b.c", "http://127.0.0.1:8484"));
         let b = parse_google(&json!({"ok": true, "client": false, "client_hint": null, "signed_in": false, "email": null, "redirect": "r"}));
         assert_eq!(b, GoogleInfo { redirect: "r".into(), ..Default::default() });
+        assert!(!a.builtin_only() && !b.builtin_only(), "old daemons without client_builtin keep the old form");
+        let c = parse_google(&json!({"client": true, "client_builtin": true, "client_hint": null}));
+        assert!(c.builtin_only());
+        let d = parse_google(&json!({"client": true, "client_builtin": true, "client_hint": "x.com"}));
+        assert!(!d.builtin_only(), "a user file wins over the built-in client");
     }
 
     #[test]

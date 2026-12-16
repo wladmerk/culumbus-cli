@@ -4,6 +4,9 @@
 #   packaging/build-packages.sh <версия> <архитектура: x86_64|aarch64> <бинарник> <каталог-вывода> [culumbus-ui]
 # Необязательный пятый аргумент: бинарь окна Slint (culumbus-ui); тогда в пакеты добавляются окно, ярлык, иконка и зависимости.
 # Пользовательская служба демона (/usr/lib/systemd/user/culumbus.service) ставится всегда.
+# Встроенный OAuth-клиент Google (вход без своих ключей): бинарники для пакетов собирать с экспортированными
+#   CULUMBUS_GOOGLE_CLIENT_ID и CULUMBUS_GOOGLE_CLIENT_SECRET (`cargo build --release`); значения в репозиторий не кладут.
+#   Без них сборка обычная: пользователю нужны свои ключи (client.json). Этот скрипт только упаковывает готовый бинарник.
 set -euo pipefail
 ver="${1:?version}"; arch="${2:?x86_64|aarch64}"; bin="${3:?binary}"; out="${4:?output dir}"; ui="${5:-}"
 case "$arch" in

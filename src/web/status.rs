@@ -57,7 +57,8 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     st["totals"] = json!({"links": links.len(), "items": items_total, "size": size_total, "disk_free": free});
     st["pending_conflicts"] = json!(crate::pending::count(&conn));
     st["root_files"] = json!({"enabled": config::root_files_links(&conn).ok().and_then(|v| v.into_iter().next()).map(|l| l.local_dir)});
-    st["account"] = json!({"signed_in": signed_in, "email": email, "client": ctx.dir.join("client.json").exists()});
+    st["account"] = json!({"signed_in": signed_in, "email": email, "client": config::has_client_in(&ctx.dir),
+                          "client_builtin": crate::auth::builtin_client().is_some()});
     st["accounts"] = json!(accounts);
     st["settings"] = json!({"conflict": config::get(&conn, "conflict").ok(), "poll_interval": config::get(&conn, "poll-interval").ok(),
                             "root": config::get(&conn, "root").ok()});

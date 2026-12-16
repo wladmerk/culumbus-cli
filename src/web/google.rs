@@ -3,18 +3,25 @@
 use super::*;
 
 pub(super) fn load_client(ctx: &Ctx) -> Result<crate::auth::Client, (u16, String)> {
-    let text = std::fs::read_to_string(ctx.dir.join("client.json")).map_err(|_| (400, "Google keys are not set yet".to_string()))?;
-    crate::auth::load_client(&text).map_err(|e| (400, e))
+    config::client_in(&ctx.dir).map_err(|e| (400, if ctx.dir.join("client.json").exists() { e } else { "Google keys are not set yet".to_string() }))
+}
+
+/// Fields of `/api/google` that depend on where the client comes from (pure, tested).
+pub(super) fn client_fields(user_file: Option<crate::auth::Client>, builtin: bool) -> Value {
+    let hint = user_file.as_ref().map(|c| c.id.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+    json!({"client": user_file.is_some() || builtin, "client_builtin": builtin, "client_hint": hint})
 }
 
 pub(super) fn api_google(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let conn = db(ctx)?;
-    let client = load_client(ctx).ok();
+    let user = std::fs::read_to_string(ctx.dir.join("client.json")).ok().and_then(|t| crate::auth::load_client(&t).ok());
+    let mut out = client_fields(user, crate::auth::builtin_client().is_some());
     let email: Option<String> = conn.query_row("SELECT email FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).ok().filter(|e: &String| e.contains('@'));
-    Ok(json!({"ok": true, "client": client.is_some(),
-              "client_hint": client.map(|c| c.id.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<String>()),
-              "signed_in": config::any_token_in(&ctx.dir), "email": email,
-              "redirect": format!("http://127.0.0.1:{}", ctx.port)}))
+    out["ok"] = json!(true);
+    out["signed_in"] = json!(config::any_token_in(&ctx.dir));
+    out["email"] = json!(email);
+    out["redirect"] = json!(format!("http://127.0.0.1:{}", ctx.port));
+    Ok(out)
 }
 
 /// Ключи Google: файл JSON целиком (`json`) или идентификатор с секретом (`client_id`, `client_secret`).
@@ -122,4 +129,23 @@ pub(super) fn api_google_logout(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Str
     };
     config::remove_token_in(&ctx.dir, id).map_err(|e| (500, e))?;
     Ok(json!({"ok": true}))
+}
+
+#[cfg(test)]
+mod client_tests {
+    use super::*;
+    fn user() -> crate::auth::Client {
+        crate::auth::Client { id: "123-abc.apps.googleusercontent.com".into(), secret: "s".into(), auth_uri: "a".into(), token_uri: "t".into() }
+    }
+    #[test]
+    fn client_fields_resolution() {
+        let none = client_fields(None, false);
+        assert_eq!((none["client"].as_bool(), none["client_builtin"].as_bool(), none["client_hint"].is_null()), (Some(false), Some(false), true));
+        let b = client_fields(None, true);
+        assert_eq!((b["client"].as_bool(), b["client_builtin"].as_bool(), b["client_hint"].is_null()), (Some(true), Some(true), true), "hint only from the user's file");
+        let u = client_fields(Some(user()), true);
+        assert_eq!((u["client"].as_bool(), u["client_builtin"].as_bool()), (Some(true), Some(true)));
+        assert!(u["client_hint"].as_str().unwrap().ends_with("content.com"));
+        assert_eq!(client_fields(Some(user()), false)["client_builtin"], false);
+    }
 }

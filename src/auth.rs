@@ -39,6 +39,35 @@ pub fn load_client(json: &str) -> Result<Client, String> {
     })
 }
 
+/// Google endpoints used for a client built from bare id and secret (same as `/api/google/client`).
+const AUTH_URI: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
+
+/// Pure part of `builtin_client`: both values must be present and non-blank.
+pub fn builtin_client_from(id: Option<&str>, secret: Option<&str>) -> Option<Client> {
+    let (id, secret) = (id?.trim(), secret?.trim());
+    if id.is_empty() || secret.is_empty() {
+        return None;
+    }
+    Some(Client { id: id.into(), secret: secret.into(), auth_uri: AUTH_URI.into(), token_uri: TOKEN_URI.into() })
+}
+
+/// OAuth client compiled into the binary (build with `CULUMBUS_GOOGLE_CLIENT_ID` and `CULUMBUS_GOOGLE_CLIENT_SECRET`
+/// exported; never commit real values). `None` in ordinary builds.
+pub fn builtin_client() -> Option<Client> {
+    builtin_client_from(option_env!("CULUMBUS_GOOGLE_CLIENT_ID"), option_env!("CULUMBUS_GOOGLE_CLIENT_SECRET"))
+}
+
+/// Resolution order: the user's `client.json` text (if the file exists, it wins and must be valid), else the built-in client.
+/// Limit: a refresh token is bound to the client that issued it. If `client.json` appears later, refresh uses it and may
+/// fail with `invalid_client`/`invalid_grant`; that error is surfaced as is (no silent fallback, no retry loop).
+pub fn pick_client(user_json: Option<&str>, builtin: Option<Client>) -> Result<Client, String> {
+    match user_json {
+        Some(t) => load_client(t),
+        None => builtin.ok_or_else(|| "no OAuth client: Google keys are not set".to_string()),
+    }
+}
+
 pub(crate) fn random_b64() -> Result<String, String> {
     let mut b = [0u8; 32];
     std::fs::File::open("/dev/urandom")
@@ -288,6 +317,17 @@ mod tests {
         let c = load_client(j).unwrap();
         assert_eq!((c.id.as_str(), c.token_uri.as_str()), ("id", "https://t"));
         assert!(load_client(r#"{"web":{}}"#).is_err());
+        // pick_client / builtin_client_from: pure resolution
+        assert!(builtin_client_from(None, Some("s")).is_none());
+        assert!(builtin_client_from(Some("i"), None).is_none());
+        assert!(builtin_client_from(Some(" "), Some("s")).is_none());
+        assert!(builtin_client_from(Some("i"), Some("")).is_none());
+        let b = builtin_client_from(Some("bid"), Some("bsec")).unwrap();
+        assert_eq!((b.id.as_str(), b.token_uri.as_str()), ("bid", TOKEN_URI));
+        assert_eq!(pick_client(Some(j), builtin_client_from(Some("bid"), Some("bsec"))).unwrap().id, load_client(j).unwrap().id);
+        assert_eq!(pick_client(None, builtin_client_from(Some("bid"), Some("bsec"))).unwrap().id, "bid");
+        assert!(pick_client(None, None).is_err());
+        assert!(pick_client(Some("garbage"), builtin_client_from(Some("bid"), Some("bsec"))).is_err(), "bad user file is not masked");
         let u = auth_url(&c, "http://127.0.0.1:1", "CH", "ST");
         assert!(u.contains("code_challenge=CH&code_challenge_method=S256&state=ST"));
         assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A1"));

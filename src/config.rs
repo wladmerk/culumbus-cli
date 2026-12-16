@@ -207,12 +207,24 @@ pub fn migrate_account_files_in(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Client for sign-in and refresh: the user's `client.json` if it exists, else the built-in one (see `auth::pick_client`).
+pub fn client_in(dir: &Path) -> Result<auth::Client, String> {
+    let p = dir.join("client.json");
+    let text = if p.exists() { Some(std::fs::read_to_string(&p).map_err(|e| format!("client.json ({}): {e}", p.display()))?) } else { None };
+    auth::pick_client(text.as_deref(), auth::builtin_client()).map_err(|e| if text.is_none() { format!("{e}; run `culumbus login --client-file <file>`") } else { e })
+}
+
+/// Is there any client (user file or built-in)?
+pub fn has_client_in(dir: &Path) -> bool {
+    dir.join("client.json").exists() || auth::builtin_client().is_some()
+}
+
 /// access token по сохранённому refresh token аккаунта Google. Ошибка с "invalid_grant": нужен `culumbus login`.
 pub fn access_token_in(dir: &Path, id: i64) -> Result<String, String> {
     let rd = |p: PathBuf, what: &str| {
         std::fs::read_to_string(&p).map_err(|e| format!("{what} ({}): {e}; run `culumbus login`", p.display()))
     };
-    let c = auth::load_client(&rd(dir.join("client.json"), "client.json")?)?;
+    let c = client_in(dir)?;
     let t: serde_json::Value = serde_json::from_str(&rd(token_file_in(dir, id), "token.json")?).map_err(|e| e.to_string())?;
     auth::refresh(&c, t["refresh_token"].as_str().ok_or("no refresh_token in token.json")?)
 }

@@ -61,6 +61,7 @@ enum LoginMsg {
 
 fn refresh_login(ui: &MainWindow, st: &LoginUi) {
     ui.set_lg_has_client(st.info.client);
+    ui.set_lg_builtin(st.info.builtin_only());
     ui.set_lg_hint(st.info.client_hint.clone().into());
     ui.set_lg_signed(st.info.signed_in);
     ui.set_lg_email(st.info.email.clone().into());

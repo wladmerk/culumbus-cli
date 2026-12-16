@@ -15,14 +15,7 @@ pub(crate) fn login_cmd(json: bool, client_file: Option<PathBuf>, no_login: bool
             return Ok(0);
         }
     }
-    let cp = config::client_path()?;
-    let text = std::fs::read_to_string(&cp).map_err(|_| {
-        format!(
-            "no OAuth client at {}: create a Desktop app client in Google Cloud Console and run `culumbus login --client-file <file>`",
-            cp.display()
-        )
-    })?;
-    let c = auth::load_client(&text)?;
+    let c = config::client_in(&config::dir()?)?;
     let t = if manual {
         let redirect = "http://127.0.0.1:1";
         let (url, verifier, state) = auth::begin(&c, redirect)?;
