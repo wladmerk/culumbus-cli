@@ -461,6 +461,20 @@ pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, 
     }
     let v = set_normalized_root(value)?;
     check_root_overlap(conn, &v, Some(acc))?;
+    // The new root must not lie inside (or equal) the local folder of this account's own links
+    // (all kinds: folder, root-files and picks). A root that contains a link folder stays allowed.
+    let mut st = conn.prepare("SELECT local_dir,drive_path FROM links WHERE account_id=?1").map_err(e)?;
+    let dirs = st.query_map([acc], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(e)?.collect::<Result<Vec<_>, _>>().map_err(e)?;
+    for (ld, dp) in dirs {
+        let ldn_owned = if Path::new(&ld).is_absolute() { normalize_lexical(Path::new(&ld)) } else { ld.trim_end_matches('/').to_string() };
+        let ldn = ldn_owned.as_str();
+        // The root-files link ('/') lives in the account root itself, so equality is fine there.
+        let equal_ok = dp == ROOT_FILES;
+        if !ldn.is_empty() && ((v == ldn && !equal_ok) || under_path(&v, ldn)) {
+            return Err(format!("root {v} lies inside the folder of an existing link ({ld})"));
+        }
+    }
+    drop(st);
     let provider = accounts(conn)?.into_iter().find(|a| a.id == acc).map(|a| a.provider).unwrap_or_else(|| "google".into());
     if provider == "google" {
         let has_own = get_raw(conn, &format!("root.{acc}"))?.is_some_and(|x| !x.is_empty());
@@ -1340,6 +1354,54 @@ mod tests {
         assert_eq!(get_raw(&c, &format!("root.{second}")).unwrap(), None);
         assert_eq!(r, root_for(&c, second).unwrap());
         assert!(r.contains("GoogleDrive-"), "{r}");
+    }
+
+    #[test]
+    fn root_may_not_lie_inside_own_link_folder() {
+        let c = mem();
+        let second = ensure_account(&c, "b@x.test").unwrap();
+        let ins = |acc: i64, dp: &str, ld: &str| {
+            c.execute(
+                "INSERT INTO links(account_id,drive_path,local_dir,added_at,pick) VALUES(?1,?2,?3,0,0)",
+                params![acc, dp, ld],
+            )
+            .unwrap();
+        };
+        ins(1, "Docs", "/tmp/culumbus-lk/a/Docs");
+        ins(second, "Other", "/tmp/culumbus-lk/a/Docs/Foreign");
+        // (1) inside or equal to own link folder: refused
+        for bad in ["/tmp/culumbus-lk/a/Docs", "/tmp/culumbus-lk/a/Docs/sub"] {
+            let err = set_root_for(&c, 1, bad).unwrap_err();
+            assert!(err.contains("lies inside the folder of an existing link"), "{err}");
+        }
+        // (2) sibling with a common string prefix: fine
+        assert_eq!(set_root_for(&c, 1, "/tmp/culumbus-lk/a/Docs2").unwrap(), "/tmp/culumbus-lk/a/Docs2");
+        // (3) root enclosing the link folder: fine
+        assert_eq!(set_root_for(&c, 1, "/tmp/culumbus-lk/a").unwrap(), "/tmp/culumbus-lk/a");
+        // (4) another account's link inside the new root does not trip this rule
+        ins(second, "Z", "/tmp/culumbus-lk/z/F");
+        assert!(set_root_for(&c, 1, "/tmp/culumbus-lk/z/F/x").is_ok());
+        // root-files link ('/') sits in the root itself: same root again is fine, a subfolder is not
+        ins(second, "/", "/tmp/culumbus-lk/rf");
+        assert_eq!(set_root_for(&c, second, "/tmp/culumbus-lk/rf").unwrap(), "/tmp/culumbus-lk/rf");
+        assert!(set_root_for(&c, second, "/tmp/culumbus-lk/rf/sub").is_err());
+        // trailing slash, `..` and doubled slashes in local_dir do not bypass the check
+        ins(second, "T", "/tmp/culumbus-lk/t/Docs/");
+        ins(second, "U", "/tmp/culumbus-lk/u/x/../Docs");
+        ins(second, "V", "/tmp/culumbus-lk//v/Docs");
+        for bad in ["/tmp/culumbus-lk/t/Docs/s", "/tmp/culumbus-lk/u/Docs/s", "/tmp/culumbus-lk/v/Docs"] {
+            assert!(set_root_for(&c, second, bad).is_err(), "{bad}");
+        }
+        // a pick link counts too
+        c.execute("INSERT INTO links(account_id,drive_path,local_dir,added_at,pick) VALUES(?1,'P','/tmp/culumbus-lk/p/Pk',0,1)", params![second]).unwrap();
+        assert!(set_root_for(&c, second, "/tmp/culumbus-lk/p/Pk/s").is_err());
+        // live scenario: link <root>/Docs, same root set again -> Ok
+        let third = ensure_account(&c, "c@x.test").unwrap();
+        set_root_for(&c, third, "/tmp/culumbus-lk/live").unwrap();
+        ins(third, "Docs", "/tmp/culumbus-lk/live/Docs");
+        assert_eq!(set_root_for(&c, third, "/tmp/culumbus-lk/live").unwrap(), "/tmp/culumbus-lk/live");
+        // empty value (reset) is not checked
+        assert!(set_root_for(&c, 1, "").is_ok());
     }
 
     #[test]
