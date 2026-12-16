@@ -4,6 +4,7 @@ use api::Api;
 use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 use model::apply::{download_bytes, plan_requests, space_warning, summary, SpaceWarning};
 use pages::folders::{result_text, run_requests, FoldersState};
+use pages::fs::{can_up, dir_rows, PickerState};
 use pages::journal::JournalState;
 use pages::settings::{lang_code, SettingsState};
 use model::settings::conflict_value;
@@ -250,6 +251,32 @@ fn save_setting(ui: &MainWindow, api: &Arc<Api>, tx: &Sender<SettingsMsg>, st: &
             });
         }
     }
+}
+
+/// Shows the picker state in the dialog.
+fn refresh_picker(ui: &MainWindow, st: &PickerState, dirs: &VecModel<DirRow>) {
+    ui.set_picker_open(st.open);
+    ui.set_picker_path(st.listing.path.clone().into());
+    ui.set_picker_can_up(can_up(&st.listing));
+    ui.set_picker_writable(st.listing.writable);
+    ui.set_picker_busy(st.busy);
+    ui.set_picker_error(st.error.clone().into());
+    dirs.set_vec(dir_rows(&st.listing).into_iter().map(|(name, path)| DirRow { name: name.into(), path: path.into() }).collect::<Vec<_>>());
+}
+
+/// Lists `path` (after creating `mkdir` = (parent, name) first, then listing the new folder) in a worker thread.
+fn spawn_pick(api: &Arc<Api>, tx: &Sender<(u64, Result<Value, String>)>, seq: u64, path: String, mkdir: Option<(String, String)>) {
+    let (api, tx) = (api.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let path = match mkdir {
+            None => path,
+            Some((parent, name)) => match api.post_json("/api/fs/mkdir", &model::fs::mkdir_body(&parent, &name)) {
+                Ok(v) => v["path"].as_str().unwrap_or(&parent).to_string(),
+                Err(e) => { let _ = tx.send((seq, Err(e))); return; }
+            },
+        };
+        let _ = tx.send((seq, api.get(&model::fs::fs_query(&path, false))));
+    });
 }
 
 fn main() {
@@ -622,6 +649,104 @@ fn main() {
         });
     }
     // debug hooks for checking the window without a mouse; not documented for users
+    // Local folder picker dialog (opened by folders-pick-local for a Drive path)
+    let picker = Rc::new(RefCell::new(PickerState::default()));
+    let dirs_model = Rc::new(VecModel::<DirRow>::default());
+    ui.set_picker_dirs(ModelRc::from(dirs_model.clone()));
+    let (ptx, prx) = channel::<(u64, Result<Value, String>)>();
+    {
+        let (api, ui_w, picker, dm, ptx, folders) = (api.clone(), ui.as_weak(), picker.clone(), dirs_model.clone(), ptx.clone(), folders.clone());
+        ui.on_folders_pick_local(move |target| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let cur = folders.borrow().pending.changes.get(target.as_str()).filter(|c| c.mode == model::pending::Mode::Custom).map(|c| c.local.clone()).unwrap_or_default();
+            let seq = {
+                let mut st = picker.borrow_mut();
+                st.target = target.to_string();
+                st.open = true;
+                st.error.clear();
+                st.listing = Default::default();
+                st.begin()
+            };
+            refresh_picker(&ui, &picker.borrow(), &dm);
+            spawn_pick(&api, &ptx, seq, cur, None);
+        });
+    }
+    // open a folder / go up / go home: all are "list this path"
+    let pick_list = {
+        let (api, ui_w, picker, dm, ptx) = (api.clone(), ui.as_weak(), picker.clone(), dirs_model.clone(), ptx.clone());
+        Rc::new(move |path: Option<String>| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let Some(path) = path else { return };
+            let seq = picker.borrow_mut().begin();
+            refresh_picker(&ui, &picker.borrow(), &dm);
+            spawn_pick(&api, &ptx, seq, path, None);
+        })
+    };
+    {
+        let (f, picker) = (pick_list.clone(), picker.clone());
+        ui.on_picker_open_dir(move |p| if picker.borrow().open { f(Some(p.to_string())) });
+    }
+    {
+        let (f, picker) = (pick_list.clone(), picker.clone());
+        ui.on_picker_up(move || { let up = picker.borrow().listing.parent.clone(); if picker.borrow().open { f(up) } });
+    }
+    {
+        let (f, picker) = (pick_list.clone(), picker.clone());
+        ui.on_picker_home(move || { let h = picker.borrow().listing.home.clone(); if picker.borrow().open && !h.is_empty() { f(Some(h)) } });
+    }
+    {
+        let (api, ui_w, picker, dm, ptx) = (api.clone(), ui.as_weak(), picker.clone(), dirs_model.clone(), ptx.clone());
+        ui.on_picker_make_dir(move |name| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            if !picker.borrow().open { return; }
+            if !model::fs::valid_folder_name(name.as_str()) {
+                picker.borrow_mut().error = "Имя папки: не пустое, без «/»".into();
+                refresh_picker(&ui, &picker.borrow(), &dm);
+                return;
+            }
+            let (seq, parent) = { let mut st = picker.borrow_mut(); st.error.clear(); let p = st.listing.path.clone(); (st.begin(), p) };
+            refresh_picker(&ui, &picker.borrow(), &dm);
+            spawn_pick(&api, &ptx, seq, String::new(), Some((parent, name.to_string())));
+        });
+    }
+    {
+        let (ui_w, picker, dm, folders, tree_model, changes_model, result) = (ui.as_weak(), picker.clone(), dirs_model.clone(), folders.clone(), tree_model.clone(), changes_model.clone(), result.clone());
+        ui.on_picker_choose(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let (open, busy, writable, path, target) = { let st = picker.borrow(); (st.open, st.busy, st.listing.writable, st.listing.path.clone(), st.target.clone()) };
+            if !open || busy || !writable || path.is_empty() { return; }
+            folders.borrow_mut().pending.set_local(&target, &path);
+            picker.borrow_mut().close();
+            refresh_picker(&ui, &picker.borrow(), &dm);
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+        });
+    }
+    {
+        let (ui_w, picker, dm) = (ui.as_weak(), picker.clone(), dirs_model.clone());
+        ui.on_picker_cancel(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            picker.borrow_mut().close();
+            refresh_picker(&ui, &picker.borrow(), &dm);
+        });
+    }
+    let pick_timer = slint::Timer::default();
+    {
+        let (ui_w, picker, dm) = (ui.as_weak(), picker.clone(), dirs_model.clone());
+        pick_timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            while let Ok((seq, res)) = prx.try_recv() {
+                let mut st = picker.borrow_mut();
+                if !st.open || seq != st.seq { continue; }
+                st.busy = false;
+                match res {
+                    Ok(v) => { st.listing = model::fs::parse_listing(&v); st.error.clear(); }
+                    Err(e) => st.error = e,
+                }
+                drop(st);
+                refresh_picker(&ui, &picker.borrow(), &dm);
+            }
+        });
+    }
     // CULUMBUS_CHECK=path1,path2: tick these tree paths once the root is loaded; CULUMBUS_APPLY=1: then press Apply
     let debug_checks: Vec<String> = std::env::var("CULUMBUS_CHECK").map(|v| v.split(',').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default();
     let debug_apply = std::env::var("CULUMBUS_APPLY").is_ok();

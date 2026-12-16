@@ -66,6 +66,14 @@ impl Pending {
         }
     }
 
+    /// Makes a wanted change use the local folder `local` (Custom); false if `path` has no want=true change.
+    pub fn set_local(&mut self, path: &str, local: &str) -> bool {
+        match self.changes.get_mut(path) {
+            Some(c) if c.want => { c.mode = Mode::Custom; c.local = local.to_string(); true }
+            _ => false,
+        }
+    }
+
     pub fn classify(&self, tree: &TreeState) -> Ops {
         let mut ops = Ops::default();
         for (path, p) in &self.changes {
@@ -99,6 +107,17 @@ mod tests {
         t
     }
     fn want(w: bool) -> Change { Change { want: w, mode: Mode::Root, local: String::new() } }
+
+    #[test]
+    fn set_local_only_for_wanted_changes() {
+        let mut p = Pending::default();
+        assert!(!p.set_local("A", "/x"));
+        p.changes.insert("A".into(), want(false));
+        assert!(!p.set_local("A", "/x"));
+        p.changes.insert("A".into(), want(true));
+        assert!(p.set_local("A", "/x"));
+        assert_eq!(p.changes["A"], Change { want: true, mode: Mode::Custom, local: "/x".into() });
+    }
 
     #[test]
     fn toggle_adds_then_removes_change() {
