@@ -1,0 +1,76 @@
+// Modal dialog: choose a folder on this computer. All state lives in the host (Rust); this only draws.
+import { T } from "theme.slint";
+import { ListView, LineEdit } from "std-widgets.slint";
+import { Btn } from "components.slint";
+import { DirRow } from "types.slint";
+
+export component DirPicker inherits Rectangle {
+    in property <bool> visible-dialog;
+    in property <string> path;
+    in property <bool> can-up;
+    in property <bool> writable;
+    in property <bool> busy;
+    in property <string> error;
+    in property <[DirRow]> dirs;
+    callback open(string);
+    callback up();
+    callback home();
+    callback make-dir(string);
+    callback choose();
+    callback cancel();
+    property <bool> naming: false;
+    property <string> new-name;
+    property <bool> can-choose: root.writable && !root.busy;
+    visible: root.visible-dialog;
+
+    // dim layer: swallows clicks, does nothing
+    Rectangle { background: #000000; opacity: 0.5; }
+    TouchArea { }
+    Rectangle {
+        width: min(520px, root.width - 32px); height: min(440px, root.height - 32px);
+        x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+        background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line;
+        TouchArea { }
+        VerticalLayout {
+            padding: 16px; spacing: 8px;
+            Text { text: "Выбор папки на компьютере"; color: T.text; font-size: 16px; font-weight: 800; overflow: elide; }
+            // current path, cut on the left when too long
+            Rectangle {
+                height: 20px; clip: true;
+                Text { x: min(0px, parent.width - self.width); width: self.preferred-width; height: parent.height; text: root.path; color: T.muted; font-size: 13px; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                spacing: 8px; height: 34px; alignment: start;
+                Btn { text: "Вверх"; primary: false; opacity: root.can-up ? 1.0 : 0.45; clicked => { if (root.can-up) { root.up(); } } }
+                Btn { text: "Домой"; primary: false; clicked => { root.home(); } }
+                Btn { text: "Создать папку"; primary: false; clicked => { root.naming = !root.naming; } }
+            }
+            if root.naming: HorizontalLayout {
+                spacing: 8px; height: 36px;
+                Rectangle {
+                    horizontal-stretch: 1; border-radius: 8px; border-width: 1px; border-color: T.line; background: T.bg;
+                    LineEdit { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; text <=> root.new-name; placeholder-text: "Имя папки"; accepted => { if (self.text != "") { root.make-dir(self.text); root.naming = false; root.new-name = ""; } } }
+                }
+                Btn { text: "Создать"; opacity: root.new-name != "" ? 1.0 : 0.45; clicked => { if (root.new-name != "") { root.make-dir(root.new-name); root.naming = false; root.new-name = ""; } } }
+                Btn { text: "Отмена"; primary: false; clicked => { root.naming = false; root.new-name = ""; } }
+            }
+            Rectangle {
+                vertical-stretch: 1; background: T.bg; border-radius: 10px; border-width: 1px; border-color: T.line; clip: true;
+                if root.dirs.length == 0: Text { text: "Подпапок нет"; color: T.muted; horizontal-alignment: center; vertical-alignment: center; }
+                ListView {
+                    for d in root.dirs: Rectangle {
+                        height: 36px; background: ta.has-hover ? T.soft : transparent;
+                        Text { x: 12px; width: parent.width - 24px; height: parent.height; text: d.name; color: T.text; font-size: 14px; vertical-alignment: center; overflow: elide; }
+                        ta := TouchArea { clicked => { root.open(d.path); } }
+                    }
+                }
+            }
+            if root.error != "": Text { text: root.error; color: T.err; font-size: 13px; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px; height: 34px; alignment: end;
+                Btn { text: "Отмена"; primary: false; clicked => { root.cancel(); } }
+                Btn { text: "Выбрать эту папку"; opacity: root.can-choose ? 1.0 : 0.45; clicked => { if (root.can-choose) { root.choose(); } } }
+            }
+        }
+    }
+}

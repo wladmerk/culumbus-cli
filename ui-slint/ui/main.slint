@@ -3,7 +3,8 @@
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
 import { RailItem } from "components.slint";
-import { Acc, LinkRow, TreeRow, ChangeRow, EventRow, ConflictRow, CopyRow } from "types.slint";
+import { Acc, LinkRow, TreeRow, ChangeRow, EventRow, ConflictRow, CopyRow, DirRow } from "types.slint";
+import { DirPicker } from "dir-picker.slint";
 import { AccountStrip } from "account-strip.slint";
 import { StatusPage } from "pages/status.slint";
 import { JournalPage } from "pages/journal.slint";
@@ -13,7 +14,7 @@ import { HelpPage } from "pages/help.slint";
 import { FoldersPage } from "pages/folders.slint";
 import { LoginPage } from "pages/login.slint";
 
-export { Acc, LinkRow, ChangeRow, EventRow, ConflictRow, CopyRow }
+export { Acc, LinkRow, ChangeRow, EventRow, ConflictRow, CopyRow, DirRow }
 
 export component MainWindow inherits Window {
     title: "Culumbus";
@@ -106,6 +107,20 @@ export component MainWindow inherits Window {
     callback toggle-pause();
     callback sync-now();
     in property <string> account-problem; // empty = account is fine
+    // local folder picker dialog
+    in property <bool> picker-open;
+    in property <string> picker-path;
+    in property <bool> picker-can-up;
+    in property <bool> picker-writable;
+    in property <bool> picker-busy;
+    in property <string> picker-error;
+    in property <[DirRow]> picker-dirs;
+    callback picker-open-dir(string);
+    callback picker-up();
+    callback picker-home();
+    callback picker-make-dir(string);
+    callback picker-choose();
+    callback picker-cancel();
 
     VerticalLayout {
         // account strip
@@ -240,5 +255,18 @@ export component MainWindow inherits Window {
                 Text { text: root.version; color: T.muted; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; horizontal-stretch: 1; }
             }
         }
+    }
+
+    DirPicker {
+        x: 0; y: 0; width: root.width; height: root.height; z: 100;
+        visible-dialog: root.picker-open;
+        path: root.picker-path; can-up: root.picker-can-up; writable: root.picker-writable;
+        busy: root.picker-busy; error: root.picker-error; dirs: root.picker-dirs;
+        open(p) => { root.picker-open-dir(p); }
+        up() => { root.picker-up(); }
+        home() => { root.picker-home(); }
+        make-dir(n) => { root.picker-make-dir(n); }
+        choose() => { root.picker-choose(); }
+        cancel() => { root.picker-cancel(); }
     }
 }

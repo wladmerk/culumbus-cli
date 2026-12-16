@@ -11,3 +11,5 @@ export struct CopyRow { when: string, path: string, side: string, size: string, 
 export struct TreeRow { path: string, name: string, depth: int, has-children: bool, open: bool, checked: bool, disabled: bool, chip: string, chip-kind: int }
 // One line of the pending-changes panel; kind: 0 add, 1 remove, 2 exclude, 3 include back.
 export struct ChangeRow { kind: int, text: string }
+// One sub-folder row of the local folder picker dialog.
+export struct DirRow { name: string, path: string }
