@@ -34,7 +34,7 @@ pub fn plan_requests(ops: &Ops, pending: &Pending, account: i64) -> Result<Vec<R
 
 /// kind: 0 add, 1 remove, 2 exclude, 3 include.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SummaryLine { pub kind: i32, pub text: String, pub path: String, pub local: String, pub can_pick: bool }
+pub struct SummaryLine { pub kind: i32, pub text: String, pub path: String, pub local: String, pub local_short: String, pub can_pick: bool }
 
 /// One line per action; wording as in the web panel (the path is shown, as there).
 pub fn summary(ops: &Ops, tree: &TreeState, pending: &Pending) -> Vec<SummaryLine> {
@@ -45,10 +45,25 @@ pub fn summary(ops: &Ops, tree: &TreeState, pending: &Pending) -> Vec<SummaryLin
                                 (2, "Исключить", &ops.exclude), (3, "Включить", &ops.include)] {
         out.extend(list.iter().map(|p| SummaryLine {
             kind, text: format!("{label} «{}»", name(p)), path: p.clone(),
-            local: if kind == 0 { local(p) } else { String::new() }, can_pick: kind == 0,
+            local: if kind == 0 { local(p) } else { String::new() },
+            local_short: if kind == 0 { shorten_left(&local(p), LOCAL_MAX_CHARS) } else { String::new() },
+            can_pick: kind == 0,
         }));
     }
     out
+}
+
+/// Longest local path (in characters) shown in a "Changes" line before it is cut on the left.
+pub const LOCAL_MAX_CHARS: usize = 34;
+
+/// Cuts `s` on the left to at most `max` characters with a leading "…", so the last components stay visible.
+/// Starts at a component boundary ("…/Docs/Work") when the tail has one.
+pub fn shorten_left(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max || max < 2 { return s.to_string(); }
+    let tail: String = chars[chars.len() - (max - 1)..].iter().collect();
+    let tail = match tail.find('/') { Some(i) if i > 0 => tail[i..].to_string(), _ => tail };
+    format!("…{tail}")
 }
 
 pub fn total(ops: &Ops) -> usize {
@@ -206,5 +221,27 @@ mod gate_tests {
         assert_eq!(space_warning(1 << 30, Some(1 << 40)), SpaceWarning::Big);
         assert_eq!(space_warning(10, Some(100)), SpaceWarning::None);
         assert_eq!(space_warning(1 << 30, None), SpaceWarning::Big);
+    }
+
+    #[test]
+    fn shorten_left_keeps_the_end_of_the_path() {
+        assert_eq!(shorten_left("/home/u/X", 34), "/home/u/X");
+        let long = "/home/wlad/Documents/Очень длинная папка/Проекты/Последняя";
+        let r = shorten_left(long, 34);
+        assert!(r.starts_with("…/") && r.ends_with("Проекты/Последняя"), "{r}");
+        assert!(r.chars().count() <= 34, "{r}");
+        // one huge component without '/' is cut by characters
+        let r = shorten_left(&format!("/{}", "ж".repeat(60)), 10);
+        assert_eq!(r.chars().count(), 10);
+        assert!(r.starts_with('…') && r.ends_with('ж'));
+        assert_eq!(shorten_left("", 10), "");
+    }
+
+    #[test]
+    fn summary_has_short_local_for_long_paths() {
+        let long = "/home/u/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbb/last";
+        let l = summary(&ops_add("A"), &TreeState::default(), &pend("A", Mode::Custom, long));
+        assert!(l[0].local_short.ends_with("/last") && l[0].local_short.starts_with('…'));
+        assert_eq!(l[0].local, long);
     }
 }

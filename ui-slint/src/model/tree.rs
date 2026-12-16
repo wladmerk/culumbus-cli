@@ -73,6 +73,11 @@ pub fn parse_root_files(v: &Value) -> Option<RootFiles> {
     Some(RootFiles { enabled: flag(r, "enabled"), local_dir: text(r, "local_dir"), count: int(r, "count"), size: int(r, "size") })
 }
 
+/// `root_files_off` of the answer to a root change: the daemon switched "Файлы из корня" off. False when absent.
+pub fn parse_root_files_off(v: &Value) -> bool {
+    v.get("root_files_off").and_then(Value::as_bool).unwrap_or(false)
+}
+
 /// Request that switches syncing of the loose root files on or off for `account`.
 pub fn root_files_request(account: i64, enabled: bool) -> super::apply::Request {
     super::apply::Request {
@@ -129,6 +134,15 @@ mod tests {
         let v = json!({"ok": true, "path": "", "children": [], "root_files":
             {"enabled": true, "local_dir": "/h/x", "count": 3, "size": 40, "files": []}});
         assert_eq!(parse_root_files(&v), Some(RootFiles { enabled: true, local_dir: "/h/x".into(), count: 3, size: 40 }));
+    }
+
+    #[test]
+    fn root_files_off_flag_is_read_from_the_settings_answer() {
+        assert!(parse_root_files_off(&json!({"ok": true, "root_files_off": true})));
+        assert!(!parse_root_files_off(&json!({"ok": true, "root_files_off": false})));
+        assert!(!parse_root_files_off(&json!({"ok": true})));
+        assert!(!parse_root_files_off(&json!({"root_files_off": "yes"})));
+        assert!(!parse_root_files_off(&Value::Null));
     }
 
     #[test]

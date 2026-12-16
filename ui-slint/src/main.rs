@@ -36,7 +36,8 @@ type LogLoaded = (i64, u64, LogMode, Result<Page, String>);
 enum ConfMsg { Conflicts(Result<Value, String>), Note(String) }
 /// Result of an apply run: (account, done labels, error labels).
 /// (account, request label, result) of a root-files / account-folder request.
-type RootDone = (i64, String, String, Result<(), String>);
+/// (account, token of the request, label, requested value, files_off flag of the answer, result)
+type RootDone = (i64, u64, String, String, bool, Result<(), String>);
 type Applied = (i64, Vec<String>, Vec<String>);
 
 /// Messages from settings worker threads to the UI thread.
@@ -189,7 +190,7 @@ fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>
         .collect();
     model.set_vec(rows);
     let ops = st.ops();
-    changes.set_vec(summary(&ops, &st.tree, &st.pending).into_iter().map(|l| ChangeRow { kind: l.kind, text: l.text.into(), path: l.path.into(), local: l.local.into(), can_pick: l.can_pick }).collect::<Vec<_>>());
+    changes.set_vec(summary(&ops, &st.tree, &st.pending).into_iter().map(|l| ChangeRow { kind: l.kind, text: l.text.into(), path: l.path.into(), local: l.local.into(), local_short: l.local_short.into(), can_pick: l.can_pick }).collect::<Vec<_>>());
     let bytes = download_bytes(&ops, &st.tree);
     ui.set_folders_download(if bytes > 0 { fmt_size(bytes) } else { String::new() }.into());
     let (note, kind) = match space_warning(bytes, st.disk_free) {
@@ -369,9 +370,9 @@ fn refresh_picker(ui: &MainWindow, st: &PickerState, dirs: &VecModel<DirRow>) {
     ui.set_picker_open(st.open);
     ui.set_picker_path(st.listing.path.clone().into());
     ui.set_picker_can_up(can_up(&st.listing));
-    ui.set_picker_writable(st.listing.writable);
+    ui.set_picker_writable(st.can_write);
     ui.set_picker_busy(st.busy);
-    ui.set_picker_error(st.error.clone().into());
+    ui.set_picker_error(st.message().into());
     dirs.set_vec(dir_rows(&st.listing).into_iter().map(|(name, path)| DirRow { name: name.into(), path: path.into() }).collect::<Vec<_>>());
 }
 
@@ -850,13 +851,14 @@ fn main() {
             Rc::new(move |req: Request| {
                 let Some(ui) = ui_w.upgrade() else { return };
                 if folders.borrow().busy || folders.borrow().root_busy { return; }
-                folders.borrow_mut().root_busy = true;
+                let token = folders.borrow_mut().begin_root();
                 result.replace(String::new());
                 let (api, rtx, account) = (api.clone(), rtx.clone(), folders.borrow().account);
                 std::thread::spawn(move || {
-                    let res = api.post_json(&req.path, &req.body).map(|_| ());
+                    let res = api.post_json(&req.path, &req.body);
+                    let files_off = res.as_ref().map_or(false, model::tree::parse_root_files_off);
                     let value = req.body["value"].as_str().unwrap_or("").to_string();
-                    let _ = rtx.send((account, req.label, value, res));
+                    let _ = rtx.send((account, token, req.label, value, files_off, res.map(|_| ())));
                 });
                 refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
             })
@@ -995,7 +997,7 @@ fn main() {
     }
     {
         let (f, picker) = (pick_list.clone(), picker.clone());
-        ui.on_picker_home(move || { let h = picker.borrow().listing.home.clone(); if picker.borrow().open && !h.is_empty() { f(Some(h)) } });
+        ui.on_picker_home(move || { let h = picker.borrow().home_target(); if picker.borrow().open { f(Some(h)) } });
     }
     {
         let (api, ui_w, picker, dm, ptx) = (api.clone(), ui.as_weak(), picker.clone(), dirs_model.clone(), ptx.clone());
@@ -1016,7 +1018,7 @@ fn main() {
         let (ui_w, picker, dm, folders, tree_model, changes_model, result) = (ui.as_weak(), picker.clone(), dirs_model.clone(), folders.clone(), tree_model.clone(), changes_model.clone(), result.clone());
         ui.on_picker_choose(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            let (open, busy, writable, path, target) = { let st = picker.borrow(); (st.open, st.busy, st.listing.writable, st.listing.path.clone(), st.target.clone()) };
+            let (open, busy, writable, path, target) = { let st = picker.borrow(); (st.open, st.busy, st.can_write, st.listing.path.clone(), st.target.clone()) };
             if !open || busy || !writable || path.is_empty() { return; }
             folders.borrow_mut().pending.set_local(&target, &path);
             picker.borrow_mut().close();
@@ -1042,7 +1044,7 @@ fn main() {
                 if !st.open || seq != st.seq { continue; }
                 st.busy = false;
                 match res {
-                    Ok(v) => { st.listing = model::fs::parse_listing(&v); st.error.clear(); }
+                    Ok(v) => st.set_listing(model::fs::parse_listing(&v), pages::fs::real_writable),
                     Err(e) => st.error = e,
                 }
                 drop(st);
@@ -1170,10 +1172,14 @@ fn main() {
                     }
                 }
             }
-            while let Ok((acc, label, value, res)) = rrx.try_recv() {
-                if acc == folders.borrow().account {
-                    folders.borrow_mut().root_busy = false;
-                    result.replace(pages::folders::root_result_text(&label, ui.get_account_links() as i64, &folders.borrow().root, &value, &res));
+            while let Ok((acc, token, label, value, files_off, res)) = rrx.try_recv() {
+                // the token ties the answer to its own request (account switches and repeats make older ones stale)
+                let same = acc == folders.borrow().account;
+                if same && folders.borrow_mut().finish_root(token) {
+                    result.replace(pages::folders::root_result_text(&label, ui.get_account_links() as i64, &folders.borrow().root, &value, files_off, &res));
+                    if files_off && res.is_ok() {
+                        if let Some(r) = folders.borrow_mut().root_files.as_mut() { r.enabled = false; }
+                    }
                     refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
                     // reload even on Err: the daemon may have done it after our timeout
                     spawn_load(&api, &ltx, acc, String::new());
@@ -1440,5 +1446,22 @@ mod layout_tests {
             assert!(size.height > 40.0, "{id} has no height: {size:?}");
             assert!(pos.y + size.height <= 640.0, "{id} is pushed out of the window: {pos:?} {size:?}");
         }
+    }
+
+    #[test]
+    fn esc_closes_the_folder_dialog() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = MainWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(1000.0, 640.0));
+        let cancelled = Rc::new(std::cell::Cell::new(0));
+        let c = cancelled.clone();
+        ui.on_picker_cancel(move || c.set(c.get() + 1));
+        ui.show().unwrap();
+        ui.set_picker_open(true);
+        slint::platform::update_timers_and_animations();
+        let esc: slint::SharedString = slint::platform::Key::Escape.into();
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: esc.clone() });
+        ui.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: esc });
+        assert_eq!(cancelled.get(), 1, "Esc must act as Cancel");
     }
 }

@@ -198,7 +198,7 @@ export component FoldersPage inherits Rectangle {
                                 opacity: (root.busy || root.root-busy) ? 0.45 : 1.0;
                                 clicked => { if (!(root.busy || root.root-busy)) { root.pick-local(c.path); } }
                             }
-                            if c.can-pick && c.local != "": Text { text: "→ " + c.local; color: T.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; max-width: 260px; }
+                            if c.can-pick && c.local != "": Text { text: "→ " + c.local-short; color: T.muted; font-size: 13px; vertical-alignment: center; horizontal-stretch: 0; }
                             if c.can-pick && c.local != "": Btn {
                                 text: "×"; primary: false; height: 22px; font-size: 18px;
                                 opacity: (root.busy || root.root-busy) ? 0.45 : 1.0;

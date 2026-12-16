@@ -139,6 +139,8 @@ pub struct FoldersState {
     pub root_files: Option<RootFiles>,
     /// A root-files / account-folder request is in flight (independent of `busy`, which is Apply).
     pub root_busy: bool,
+    /// Token of the root request that holds `root_busy`; only its own answer releases the flag.
+    pub root_token: u64,
     /// Folders whose files are being loaded now (no duplicate requests).
     pub files_inflight: std::collections::HashSet<String>,
     /// Folders whose files must be loaded once more when the running load ends (a pick changed them).
@@ -157,8 +159,23 @@ impl FoldersState {
     /// Clears everything and switches to `account`; the caller then loads the root.
     pub fn reset(&mut self, account: i64) {
         let limit = self.tree.default_limit; // debug override survives the account switch
-        *self = FoldersState { account, gen: self.gen + 1, notice: "Загрузка…".into(), ..Default::default() };
+        // root_token moves on, so answers of requests sent before the switch can never match again
+        *self = FoldersState { account, gen: self.gen + 1, root_token: self.root_token + 1, notice: "Загрузка…".into(), ..Default::default() };
         self.tree.default_limit = limit;
+    }
+
+    /// Starts a root request: sets `root_busy`, returns the token its answer must carry.
+    pub fn begin_root(&mut self) -> u64 {
+        self.root_token += 1;
+        self.root_busy = true;
+        self.root_token
+    }
+
+    /// The answer of the root request `token` arrived: true = it is ours (busy released), false = stale, ignore it.
+    pub fn finish_root(&mut self, token: u64) -> bool {
+        if token != self.root_token { return false; }
+        self.root_busy = false;
+        true
     }
 
     /// Applies the result of loading the children of `parent`.
@@ -319,10 +336,12 @@ pub fn root_error_text(e: &str) -> String {
 
 /// Result line after a root request (`label` is the request label); `links` = links of the account;
 /// `old_root` / `new_root` are the folder before and the one requested.
-pub fn root_result_text(label: &str, links: i64, old_root: &str, new_root: &str, res: &Result<(), String>) -> String {
+/// `files_off` = the daemon turned the "Файлы из корня" link off because the root changed.
+pub fn root_result_text(label: &str, links: i64, old_root: &str, new_root: &str, files_off: bool, res: &Result<(), String>) -> String {
     let norm = |p: &str| p.trim().trim_end_matches('/').to_string();
     match res {
         Err(e) => root_error_text(e),
+        Ok(()) if label == "root" && files_off => "Корень сохранён. «Файлы из корня» выключены: включите заново.".into(),
         Ok(()) if label == "root" && links > 0 && norm(old_root) != norm(new_root) => "Корень изменён. Существующие связи остались в прежних папках.".into(),
         Ok(()) => "Готово".into(),
     }
@@ -581,11 +600,38 @@ mod state_tests {
         assert_eq!(root_error_text("400: set the root folder first"), "Сначала задайте папку аккаунта на компьютере (поле ниже)");
         assert_eq!(root_error_text("boom"), "boom");
         let ok: Result<(), String> = Ok(());
-        assert_eq!(root_result_text("root", 2, "/a", "/b", &ok), "Корень изменён. Существующие связи остались в прежних папках.");
-        assert_eq!(root_result_text("root", 2, "/a", "/a/", &ok), "Готово");
-        assert_eq!(root_result_text("root", 0, "/a", "/b", &ok), "Готово");
-        assert_eq!(root_result_text("root-files", 3, "", "", &ok), "Готово");
-        assert_eq!(root_result_text("root-files", 3, "", "", &Err("set the root folder first".into())), "Сначала задайте папку аккаунта на компьютере (поле ниже)");
+        assert_eq!(root_result_text("root", 2, "/a", "/b", false, &ok), "Корень изменён. Существующие связи остались в прежних папках.");
+        assert_eq!(root_result_text("root", 2, "/a", "/a/", false, &ok), "Готово");
+        assert_eq!(root_result_text("root", 0, "/a", "/b", false, &ok), "Готово");
+        assert_eq!(root_result_text("root-files", 3, "", "", false, &ok), "Готово");
+        assert_eq!(root_result_text("root", 2, "/a", "/b", true, &ok), "Корень сохранён. «Файлы из корня» выключены: включите заново.");
+        assert_eq!(root_result_text("root", 0, "/a", "/b", true, &Err("x".into())), "x");
+        assert_eq!(root_result_text("root-files", 3, "", "", false, &Err("set the root folder first".into())), "Сначала задайте папку аккаунта на компьютере (поле ниже)");
+    }
+
+    #[test]
+    fn root_busy_is_released_only_by_its_own_answer() {
+        let mut s = loaded();
+        let t1 = s.begin_root();
+        assert!(s.root_busy);
+        // account switch: the old request is stale and busy is clear
+        s.reset(2);
+        assert!(!s.root_busy);
+        assert!(!s.finish_root(t1));
+        // a new request on the new account is not released by the old answer
+        let t2 = s.begin_root();
+        assert!(!s.finish_root(t1));
+        assert!(s.root_busy);
+        assert!(s.finish_root(t2) && !s.root_busy);
+        // switching A -> B -> A while the first request is in flight
+        let t3 = s.begin_root();
+        s.reset(3);
+        s.reset(2);
+        assert!(!s.finish_root(t3) && !s.root_busy);
+        // a repeated answer does nothing
+        let t4 = s.begin_root();
+        assert!(s.finish_root(t4));
+        assert!(!s.root_busy);
     }
 
     #[test]

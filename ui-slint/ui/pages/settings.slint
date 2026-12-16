@@ -54,7 +54,6 @@ export component SettingsPage inherits Rectangle {
     in property <bool> tray-on: true;
     in property <bool> autostart-on: false;
     in property <string> notice;           // non-empty: warning banner under the title
-    in property <string> version;
     in property <string> root-text;        // empty: shown as "не задана"
     callback set-conflict(int);
     callback set-poll(string);
@@ -243,12 +242,6 @@ export component SettingsPage inherits Rectangle {
                 Btn { text: "Справка"; primary: false; clicked => { root.open-help(); } }
                 Btn { text: "Вход в Google"; primary: false; clicked => { root.open-login(); } }
                 Btn { text: "Сообщить о проблеме"; primary: false; clicked => { root.open-report(); } }
-                Text {
-                    text: root.version;
-                    color: T.muted; font-size: 13px;
-                    vertical-alignment: center; horizontal-alignment: right;
-                    horizontal-stretch: 1;
-                }
             }
         }
     }

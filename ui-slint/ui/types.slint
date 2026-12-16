@@ -12,6 +12,6 @@ export struct TreeRow { path: string, name: string, depth: int, has-children: bo
     // kind: 0 folder, 1 file, 2 files header, 3 "show more files", 4 loading, 5 load error, 6 empty folder, 7 files load error (4-7: text in name)
     kind: int, size: string, files-total: int, files-picked: int, show-actions: bool, more: int }
 // One line of the pending-changes panel; kind: 0 add, 1 remove, 2 exclude, 3 include back.
-export struct ChangeRow { kind: int, text: string, path: string, local: string, can-pick: bool }
+export struct ChangeRow { kind: int, text: string, path: string, local: string, local-short: string, can-pick: bool }
 // One sub-folder row of the local folder picker dialog.
 export struct DirRow { name: string, path: string }
