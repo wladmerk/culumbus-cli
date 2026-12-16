@@ -9,7 +9,7 @@ export struct ConflictRow { path: string, info: string }
 export struct CopyRow { key: string, when: string, path: string, side: string, size: string, restorable: bool }
 // One visible row of the folder tree; chip-kind: 0 ok, 1 warn, 2 err, 3 idle (as Pill).
 export struct TreeRow { path: string, name: string, depth: int, has-children: bool, open: bool, checked: bool, disabled: bool, chip: string, chip-kind: int,
-    // kind: 0 folder, 1 file, 2 files header, 3 "show more files"
+    // kind: 0 folder, 1 file, 2 files header, 3 "show more files", 4 loading, 5 load error, 6 empty folder, 7 files load error (4-7: text in name)
     kind: int, size: string, files-total: int, files-picked: int, show-actions: bool, more: int }
 // One line of the pending-changes panel; kind: 0 add, 1 remove, 2 exclude, 3 include back.
 export struct ChangeRow { kind: int, text: string, path: string, local: string, can-pick: bool }

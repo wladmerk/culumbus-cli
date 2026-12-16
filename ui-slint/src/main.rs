@@ -173,6 +173,7 @@ fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>
     ui.set_folders_rbusy(st.root_busy);
     ui.set_folders_result(result.into());
     ui.set_folders_notice(st.notice.clone().into());
+    ui.set_folders_notice_retry(st.notice_err);
     if ui.get_folders_root().as_str() != st.root {
         ui.set_folders_root_edit(st.root.clone().into());
     }
@@ -392,11 +393,18 @@ fn main() {
     if let Ok(page) = std::env::var("CULUMBUS_PAGE") {
         ui.set_page(SharedString::from(page));
     }
+    // Snapshot helpers, debug only: CULUMBUS_WIN_H=<px> sets the window height (to see the bottom of long pages),
+    // CULUMBUS_FILE_LIMIT=<n> replaces the "show N files" threshold (to see the "Показать ещё файлы" line with few files).
+    let debug_env = std::env::var("CULUMBUS_DEBUG").is_ok_and(|v| v == "1");
+    if let Some(h) = std::env::var("CULUMBUS_WIN_H").ok().and_then(|v| v.parse::<f32>().ok()).filter(|h| debug_env && *h >= 380.0 && *h <= 4000.0) {
+        ui.window().set_size(slint::LogicalSize::new(1000.0, h));
+    }
     let selected = Rc::new(Cell::new(0i64));
     let last = Rc::new(RefCell::new(Snap::default()));
     // account actually shown after the last apply (selected may point to a vanished account)
     let eff_sel = Rc::new(Cell::new(0i64));
     let folders = Rc::new(RefCell::new(FoldersState::default()));
+    folders.borrow_mut().tree.default_limit = std::env::var("CULUMBUS_FILE_LIMIT").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| debug_env && *n > 0);
     let tree_model = Rc::new(VecModel::<TreeRow>::default());
     ui.set_tree_rows(ModelRc::from(tree_model.clone()));
     let changes_model = Rc::new(VecModel::<ChangeRow>::default());
@@ -672,6 +680,20 @@ fn main() {
         });
     }
     {
+        let (api, ui_w, folders, tree_model, ltx, ftx) = (api.clone(), ui.as_weak(), folders.clone(), tree_model.clone(), ltx.clone(), ftx.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
+        ui.on_folders_retry(move |path, files| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let (acc, gen) = (folders.borrow().account, folders.borrow().gen);
+            if files {
+                if folders.borrow_mut().retry_files(path.as_str()) { spawn_files(&api, &ftx, acc, gen, path.to_string()); }
+            } else if folders.borrow_mut().retry_kids(path.as_str()) {
+                spawn_load(&api, &ltx, acc, path.to_string());
+            }
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+        });
+    }
+    {
         let (ui_w, folders, tree_model) = (ui.as_weak(), folders.clone(), tree_model.clone());
         let (changes_model, result) = (changes_model.clone(), result.clone());
         ui.on_folders_more_files(move |folder| {
@@ -934,6 +956,9 @@ fn main() {
     let debug_checks: Vec<String> = std::env::var("CULUMBUS_CHECK").ok().filter(|_| debug_on).map(|v| v.split(',').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default();
     let debug_apply = debug_on && std::env::var("CULUMBUS_APPLY").is_ok();
     // CULUMBUS_PICK=<drive path>: after the ticks open the folder dialog for it; CULUMBUS_PICK_CHOOSE=<abs path>: after its first listing choose that folder (then APPLY runs)
+    // CULUMBUS_OPEN=path1,path2: expand these folders (and their parents) once the root is loaded
+    let debug_open: Vec<String> = std::env::var("CULUMBUS_OPEN").ok().filter(|_| debug_on).map(|v| v.split(',').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default();
+    let debug_open_todo = Cell::new(!debug_open.is_empty());
     let debug_pick = std::env::var("CULUMBUS_PICK").ok().filter(|p| debug_on && !p.is_empty());
     let debug_choose = std::env::var("CULUMBUS_PICK_CHOOSE").ok().filter(|p| debug_on && !p.is_empty());
     let (dbg_picker, dbg_dirs) = (picker.clone(), dirs_model.clone());
@@ -974,10 +999,28 @@ fn main() {
                     if let Some(e) = folders.borrow_mut().apply_loaded(&path, res) {
                         result.replace(e);
                     }
+                    if path.is_empty() && debug_open_todo.get() && folders.borrow().tree.kids.contains_key("") {
+                        debug_open_todo.set(false);
+                        for p in &debug_open {
+                            let mut cur = String::new();
+                            for part in p.split('/') {
+                                if !cur.is_empty() { cur.push('/'); }
+                                cur.push_str(part);
+                                folders.borrow_mut().tree.open.insert(cur.clone());
+                            }
+                        }
+                    }
                     refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
                     let gen = folders.borrow().gen;
-                    if folders.borrow_mut().want_files(&path) {
-                        spawn_files(&api, &ftx, acc, gen, path);
+                    if folders.borrow().tree.kids.contains_key(&path) {
+                        if folders.borrow_mut().want_files(&path) {
+                            spawn_files(&api, &ftx, acc, gen, path.clone());
+                        }
+                        // opened by CULUMBUS_OPEN: load the open sub-folders that are still unknown
+                        if !debug_open.is_empty() {
+                            let todo: Vec<String> = { let st = folders.borrow(); st.tree.kids[&path].iter().filter(|k| st.tree.open.contains(*k) && st.tree.needs_load(k) && !st.tree.kids_err.contains_key(*k)).cloned().collect() };
+                            for k in todo { spawn_load(&api, &ltx, acc, k); }
+                        }
                     }
                 }
             }
@@ -990,7 +1033,7 @@ fn main() {
                     pages::folders::FilesStep::Apply => {
                         {
                             let mut st = folders.borrow_mut();
-                            match res { Ok(f) => st.tree.apply_files(&path, f), Err(e) => { result.replace(e); } }
+                            match res { Ok(f) => st.tree.apply_files(&path, f), Err(e) => st.files_failed(&path, &e) }
                             st.release_pick(&path);
                         }
                         refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());

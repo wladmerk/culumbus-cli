@@ -161,12 +161,20 @@ pub struct TreeState {
     pub files: HashMap<String, Vec<FileRow>>,
     /// Folder path -> shown file count; absent means `FILE_LIMIT`.
     pub file_limit: HashMap<String, usize>,
+    /// Folder path -> user-facing text of a failed children load (the folder is open and shows a retry row).
+    pub kids_err: HashMap<String, String>,
+    /// Folder path -> user-facing text of a failed files load.
+    pub files_err: HashMap<String, String>,
+    /// Debug override of `FILE_LIMIT` (CULUMBUS_FILE_LIMIT, only with CULUMBUS_DEBUG=1).
+    pub default_limit: Option<usize>,
 }
 
 pub const FILE_LIMIT: usize = 100;
 pub const FILE_STEP: usize = 200;
 
-/// One visible line of the folder tree. kind: 0 folder, 1 file, 2 files header, 3 "show more".
+/// One visible line of the folder tree. kind: 0 folder, 1 file, 2 files header, 3 "show more",
+/// 4 loading line, 5 children load error, 6 empty folder, 7 files load error (kinds 4-7 carry their text in `name`,
+/// 5 and 7 have a retry button; path = the folder).
 /// Folder rows use `has_children`/`open`/`state`; file rows `checked`/`disabled`/`size`/`chip`;
 /// header rows `files_total`/`files_picked`/`show_actions` (path = folder); "show more" rows `more` (path = folder).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -192,6 +200,7 @@ pub struct Row {
 impl TreeState {
     /// Stores all nodes of one answer and the child folders of `parent`.
     pub fn apply_children(&mut self, parent: &str, c: &Children) {
+        self.kids_err.remove(parent);
         for n in &c.nodes {
             self.nodes.insert(n.path.clone(), n.clone());
         }
@@ -201,6 +210,7 @@ impl TreeState {
 
     /// Stores the files of folder `parent` (replaces earlier ones).
     pub fn apply_files(&mut self, parent: &str, files: Vec<FileRow>) {
+        self.files_err.remove(parent);
         self.files.insert(parent.to_string(), files);
     }
 
@@ -211,8 +221,13 @@ impl TreeState {
 
     /// "Показать ещё": raises the shown file count of `path` by `FILE_STEP`.
     pub fn show_more_files(&mut self, path: &str) {
-        let lim = self.file_limit.get(path).copied().unwrap_or(FILE_LIMIT);
+        let lim = self.limit(path);
         self.file_limit.insert(path.to_string(), lim + FILE_STEP);
+    }
+
+    /// Shown file count of `path`.
+    fn limit(&self, path: &str) -> usize {
+        self.file_limit.get(path).copied().unwrap_or(self.default_limit.unwrap_or(FILE_LIMIT))
     }
 
     /// Flips the expanded state of `path`; returns true when it is now open.
@@ -243,12 +258,37 @@ impl TreeState {
             let n = self.nodes.get(path).cloned().unwrap_or_default();
             let open = self.open.contains(path);
             out.push(Row {
-                path: path.clone(), name: n.name, depth, has_children: n.has_children,
+                path: path.clone(), name: n.name, depth, has_children: n.has_children || n.has_files,
                 open, state: n.state, ..Row::default()
             });
             if open {
-                self.push_rows(path, depth + 1, out);
-                self.push_files(path, depth + 1, out);
+                self.push_open(path, depth + 1, out);
+            }
+        }
+    }
+
+    fn note(kind: i32, path: &str, depth: i32, text: &str, out: &mut Vec<Row>) {
+        out.push(Row { kind, path: path.into(), name: text.into(), depth, ..Row::default() });
+    }
+
+    /// Content of an open folder: sub-folders, files and the state lines (loading, errors, empty).
+    fn push_open(&self, path: &str, depth: i32, out: &mut Vec<Row>) {
+        if !self.kids.contains_key(path) {
+            match self.kids_err.get(path) {
+                Some(e) => Self::note(5, path, depth, e, out),
+                None => Self::note(4, path, depth, "Загрузка…", out),
+            }
+            return;
+        }
+        self.push_rows(path, depth, out);
+        self.push_files(path, depth, out);
+        let has_files = self.nodes.get(path).is_some_and(|n| n.has_files);
+        match (self.files.get(path), self.files_err.get(path)) {
+            (_, Some(e)) => Self::note(7, path, depth, e, out),
+            (None, None) if has_files => Self::note(4, path, depth, "Загрузка…", out),
+            (files, None) => {
+                let no_files = files.map_or(!has_files, |f| f.is_empty());
+                if no_files && self.kids[path].is_empty() { Self::note(6, path, depth, "Папка пуста", out); }
             }
         }
     }
@@ -264,7 +304,7 @@ impl TreeState {
             out.push(Row { kind: 2, path: path.into(), depth, files_total: all.len() as i64, files_picked: picked,
                 show_actions: true, ..Row::default() });
         }
-        let lim = self.file_limit.get(path).copied().unwrap_or(FILE_LIMIT);
+        let lim = self.limit(path);
         for f in all.iter().take(lim) {
             let chip = match (f.state.as_str(), f.exclusion_root) {
                 ("excluded", true) => "Исключён",

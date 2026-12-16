@@ -17,6 +17,22 @@ fn pct(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// Daemon / transport error of a tree or files load -> text for the user (no raw HTTP).
+pub fn load_error_text(e: &str) -> String {
+    let low = e.to_lowercase();
+    if is_loading_error(e) {
+        "Список Drive ещё загружается. Повторите через минуту.".into()
+    } else if crate::api::is_auth_error(e) {
+        "Служба не приняла окно. Закройте и откройте окно заново.".into()
+    } else if low.contains("connection") || low.contains("os error") || low.contains("transport") || low.contains("timed out") || low.contains("timeout") {
+        "Нет связи с демоном culumbus. Запустите службу: systemctl --user start culumbus".into()
+    } else if e.starts_with("http status:") {
+        format!("Служба ответила ошибкой ({}). Повторите.", e.trim_start_matches("http status:").trim())
+    } else {
+        format!("Не удалось загрузить: {e}")
+    }
+}
+
 pub fn tree_query(account: i64, path: &str) -> String {
     format!("/api/tree?files=1&account={account}&path={}", pct(path))
 }
@@ -116,6 +132,8 @@ pub struct FoldersState {
     pub account: i64,
     pub busy: bool,
     pub notice: String,
+    /// The notice is a root load error (shows "Повторить"), not the loading line.
+    pub notice_err: bool,
     pub root: String,
     pub disk_free: Option<i64>,
     pub root_files: Option<RootFiles>,
@@ -138,23 +156,48 @@ pub enum FilesStep { Stale, Reload, Apply }
 impl FoldersState {
     /// Clears everything and switches to `account`; the caller then loads the root.
     pub fn reset(&mut self, account: i64) {
+        let limit = self.tree.default_limit; // debug override survives the account switch
         *self = FoldersState { account, gen: self.gen + 1, notice: "Загрузка…".into(), ..Default::default() };
+        self.tree.default_limit = limit;
     }
 
     /// Applies the result of loading the children of `parent`.
     /// An error of a reload of an already shown listing is returned (for the result line) instead of
-    /// replacing the tree with a notice.
+    /// replacing the tree with a notice. A first load error of the root becomes the page notice (with retry),
+    /// of a nested folder a retry row inside that folder.
     pub fn apply_loaded(&mut self, parent: &str, result: Result<Children, String>) -> Option<String> {
         match result {
             Ok(c) => {
                 self.tree.apply_children(parent, &c);
-                if parent.is_empty() { self.root = c.root.clone(); self.disk_free = c.disk_free; self.root_files = c.root_files.clone(); }
-                self.notice.clear();
+                if parent.is_empty() { self.root = c.root.clone(); self.disk_free = c.disk_free; self.root_files = c.root_files.clone(); self.notice.clear(); self.notice_err = false; }
             }
-            Err(e) if self.tree.kids.contains_key(parent) => return Some(e),
-            Err(e) => self.notice = e,
+            Err(e) if self.tree.kids.contains_key(parent) => return Some(load_error_text(&e)),
+            Err(e) if parent.is_empty() => { self.notice = load_error_text(&e); self.notice_err = true; }
+            Err(e) => { self.tree.kids_err.insert(parent.to_string(), load_error_text(&e)); }
         }
         None
+    }
+
+    /// Retry of a failed children load: clears the error (the row shows "Загрузка…" again); true = start the load.
+    pub fn retry_kids(&mut self, path: &str) -> bool {
+        if path.is_empty() {
+            if !self.notice_err { return false; }
+            self.notice = "Загрузка…".into();
+            self.notice_err = false;
+            true
+        } else {
+            self.tree.kids_err.remove(path).is_some()
+        }
+    }
+
+    /// Retry of a failed files load: true = start the load now.
+    pub fn retry_files(&mut self, path: &str) -> bool {
+        self.tree.files_err.remove(path).is_some() && self.reload_files(path)
+    }
+
+    /// The files load of `path` failed: the error row appears inside the folder.
+    pub fn files_failed(&mut self, path: &str, e: &str) {
+        self.tree.files_err.insert(path.to_string(), load_error_text(e));
     }
 
     pub fn rows(&self) -> Vec<UiRow> {
@@ -225,12 +268,15 @@ impl FoldersState {
         self.tree.kids.clear();
         self.tree.files.clear();
         self.tree.file_limit.clear();
+        self.tree.kids_err.clear();
+        self.tree.files_err.clear();
         self.files_inflight.clear();
         self.files_reload.clear();
         self.awaiting = None;
         self.gen += 1;
         self.pending.changes.clear();
         self.notice = "Загрузка…".into();
+        self.notice_err = false;
         self.busy = false;
         let mut open: Vec<String> = self.tree.open.iter().cloned().collect();
         open.sort();
@@ -339,10 +385,19 @@ mod files_tests {
     fn reload_error_keeps_tree_and_goes_to_result() {
         let mut s = FoldersState::default();
         s.apply_loaded("", Ok(Children { nodes: vec![], ..Default::default() }));
-        assert_eq!(s.apply_loaded("", Err("x".into())), Some("x".into()));
+        assert_eq!(s.apply_loaded("", Err("x".into())), Some("Не удалось загрузить: x".into()));
         assert!(s.notice.is_empty());
     }
     use serde_json::json;
+
+    #[test]
+    fn error_texts_are_human() {
+        assert!(load_error_text("Drive list is loading, retry").starts_with("Список Drive"));
+        assert!(load_error_text("http://127.0.0.1:1/api/tree: Connection Failed: Connect error").starts_with("Нет связи"));
+        assert!(load_error_text("unauthorized").starts_with("Служба не приняла"));
+        assert_eq!(load_error_text("http status: 502"), "Служба ответила ошибкой (502). Повторите.");
+        assert_eq!(load_error_text("drive folder not found"), "Не удалось загрузить: drive folder not found");
+    }
 
     #[test]
     fn result_texts() {
@@ -391,9 +446,48 @@ mod state_tests {
     #[test]
     fn load_error_keeps_tree() {
         let mut s = loaded();
+        s.on_toggle_open("A");
         s.apply_loaded("A", Err("boom".into()));
-        assert_eq!(s.notice, "boom");
-        assert_eq!(s.rows().len(), 2);
+        assert!(s.notice.is_empty());
+        assert_eq!(s.tree.kids_err["A"], "Не удалось загрузить: boom");
+        let r = s.rows();
+        assert_eq!((r.len(), r[1].kind, r[1].path.as_str(), r[1].name.as_str()), (3, 5, "A", "Не удалось загрузить: boom"));
+        assert!(s.retry_kids("A") && !s.retry_kids("A"));
+        assert_eq!(s.rows()[1].kind, 4); // loading again
+        s.apply_loaded("A", Ok(kids(&[], "")));
+        assert_eq!(s.rows()[1].kind, 6); // loaded and empty
+    }
+
+    #[test]
+    fn root_error_is_notice_with_retry() {
+        let mut s = FoldersState::default();
+        s.reset(1);
+        assert!(!s.notice_err && !s.retry_kids(""));
+        s.apply_loaded("", Err("http status: 500".into()));
+        assert!(s.notice_err && !s.notice.contains("500 ") && s.notice.starts_with("Служба ответила"));
+        assert!(s.retry_kids(""));
+        assert_eq!((s.notice.as_str(), s.notice_err), ("Загрузка…", false));
+        s.apply_loaded("", Ok(kids(&["A"], "/r")));
+        assert!(s.notice.is_empty());
+    }
+
+    #[test]
+    fn files_states_in_folder() {
+        let mut s = loaded();
+        s.tree.nodes.get_mut("A").unwrap().has_files = true;
+        s.on_toggle_open("A");
+        s.apply_loaded("A", Ok(kids(&[], "")));
+        assert!(s.want_files("A"));
+        assert_eq!(s.rows()[1].kind, 4); // files loading, not "empty"
+        s.finish_files(s.gen, "A");
+        s.files_failed("A", "Connection Failed: os error 111");
+        let r = s.rows();
+        assert_eq!((r[1].kind, r[1].name.starts_with("Нет связи")), (7, true));
+        assert!(s.retry_files("A") && !s.retry_files("A"));
+        assert_eq!(s.rows()[1].kind, 4);
+        s.finish_files(s.gen, "A");
+        s.tree.apply_files("A", vec![]);
+        assert_eq!(s.rows()[1].kind, 6);
     }
 
     #[test]

@@ -40,6 +40,7 @@ export component MainWindow inherits Window {
     in property <[TreeRow]> tree-rows;
     in property <string> folders-root;
     in property <string> folders-notice;
+    in property <bool> folders-notice-retry;
     in property <[ChangeRow]> folders-changes;
     in property <string> folders-download;
     in property <string> folders-space-note;
@@ -124,6 +125,7 @@ export component MainWindow inherits Window {
     callback folders-toggle-file(string, bool);
     callback folders-select-all(string, bool);
     callback folders-more-files(string);
+    callback folders-retry(string, bool);
     callback select-account(int);
     callback toggle-pause();
     callback sync-now();
@@ -276,6 +278,8 @@ export component MainWindow inherits Window {
                 toggle-root-files(on) => { root.folders-toggle-root-files(on); }
                 save-root(v) => { root.folders-save-root(v); }
                 notice: root.folders-notice;
+                notice-retry: root.folders-notice-retry;
+                retry(p, f) => { root.folders-retry(p, f); }
                 toggle-open(p) => { root.folders-toggle-open(p); }
                 changes: root.folders-changes;
                 download-text: root.folders-download;

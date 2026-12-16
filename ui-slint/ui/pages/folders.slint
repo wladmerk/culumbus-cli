@@ -18,6 +18,7 @@ export component FoldersPage inherits Rectangle {
     in property <string> subtitle;
     in property <string> root-text;
     in property <string> notice; // non-empty: shown instead of the list (loading / error)
+    in property <bool> notice-retry; // the notice is an error: show "Повторить"
     in property <[ChangeRow]> changes;
     in property <string> download-text;
     in property <string> space-note;
@@ -42,6 +43,7 @@ export component FoldersPage inherits Rectangle {
     callback toggle-file(string, bool);
     callback select-all(string, bool);
     callback more-files(string);
+    callback retry(string, bool); // folder path ("" = root), true = retry the files of the folder
 
     VerticalLayout {
         padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px;
@@ -104,8 +106,10 @@ export component FoldersPage inherits Rectangle {
         Rectangle {
             vertical-stretch: 1; min-height: 140px;
             background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
-            if root.notice != "": Text {
-                text: root.notice; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
+            if root.notice != "": VerticalLayout {
+                alignment: center; spacing: 10px; padding-left: 24px; padding-right: 24px;
+                Text { text: root.notice; color: root.notice-retry ? T.err : T.muted; horizontal-alignment: center; wrap: word-wrap; }
+                if root.notice-retry: HorizontalLayout { alignment: center; Btn { text: "Повторить"; primary: false; clicked => { root.retry("", false); } } }
             }
             if root.notice == "" && root.rows.length == 0: Text {
                 text: "Папок нет"; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
@@ -126,6 +130,15 @@ export component FoldersPage inherits Rectangle {
                     if r.kind == 3: HorizontalLayout {
                         padding-left: 14px + r.depth * 22px + 26px; padding-right: 14px;
                         VerticalLayout { alignment: center; LinkBtn { text: "Показать ещё файлы (" + r.more + ")"; clicked => { root.more-files(r.path); } } }
+                    }
+                    if r.kind == 4 || r.kind == 6: HorizontalLayout {
+                        padding-left: 14px + r.depth * 22px + 26px; padding-right: 14px;
+                        Text { text: r.name; color: T.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                    }
+                    if r.kind == 5 || r.kind == 7: HorizontalLayout {
+                        padding-left: 14px + r.depth * 22px + 26px; padding-right: 14px; spacing: 12px;
+                        Text { text: r.name; color: T.err; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; LinkBtn { text: "Повторить"; clicked => { root.retry(r.path, r.kind == 7); } } }
                     }
                     if r.kind <= 1: HorizontalLayout {
                         padding-left: 14px + r.depth * 22px; padding-right: 14px; spacing: 8px;
