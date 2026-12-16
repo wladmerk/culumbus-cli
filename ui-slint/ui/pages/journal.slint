@@ -1,6 +1,6 @@
 // Journal page: header with filter and clear buttons, then the list of events.
 import { T } from "../theme.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Btn, Pill } from "../components.slint";
 import { EventRow, ConflictRow, CopyRow } from "../types.slint";
 
@@ -69,13 +69,14 @@ export component JournalPage inherits Rectangle {
         // pending conflicts: own natural height, one row per file with two choice buttons
         if root.conflicts.length > 0: Rectangle {
             background: T.warn.with-alpha(0.10); border-radius: 14px;
-            height: min(conflicts-box.preferred-height, root.win-h * 0.26);
+            height: min(conflicts-box.preferred-height, root.win-h * 0.24);
             clip: true;
-            Flickable {
+            ScrollView {
                 x: 0; y: 0; width: parent.width; height: parent.height;
-                viewport-width: self.width; viewport-height: conflicts-box.preferred-height;
+                vertical-scrollbar-policy: always-on;
+                viewport-width: self.width - 16px; viewport-height: conflicts-box.preferred-height;
             conflicts-box := VerticalLayout {
-                x: 0; y: 0; width: parent.width; height: self.preferred-height;
+                x: 0; y: 0; width: parent.width - 16px; height: self.preferred-height;
                 padding: 14px; spacing: 6px;
                 Text {
                     text: "Ждут вашего решения (\{root.conflicts.length})";
@@ -154,7 +155,7 @@ export component JournalPage inherits Rectangle {
                 color: T.text; font-size: 16px; font-weight: 800; vertical-stretch: 0;
             }
             Rectangle {
-                height: min(40px * root.copies.length, max(root.win-h * 0.14, 56px));
+                height: min(40px * root.copies.length, max(root.win-h * 0.12, 44px));
                 background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
                 ListView {
                     width: parent.width; height: parent.height;
@@ -164,10 +165,10 @@ export component JournalPage inherits Rectangle {
                         Text { text: c.path; color: T.text; font-size: 13px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                         VerticalLayout { alignment: center; Pill { text: c.side; kind: 3; } }
                         Text { text: c.size; color: T.muted; font-size: 12px; vertical-alignment: center; }
-                        if c.restorable && root.ask-copy != c.key: Btn { text: "Восстановить"; primary: false; clicked => { root.ask-copy = c.key; } }
+                        if c.restorable && root.ask-copy != c.key: VerticalLayout { alignment: center; Btn { text: "Восстановить"; primary: false; clicked => { root.ask-copy = c.key; } } }
                         if c.restorable && root.ask-copy == c.key: Text { text: "Восстановить копию? Текущий файл будет заменён, его версия сохранится в копиях"; color: T.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                        if c.restorable && root.ask-copy == c.key: Btn { text: "Да"; primary: true; width: 70px; clicked => { root.restore(c.key); root.ask-copy = ""; } }
-                        if c.restorable && root.ask-copy == c.key: Btn { text: "Отмена"; primary: false; width: 90px; clicked => { root.ask-copy = ""; } }
+                        if c.restorable && root.ask-copy == c.key: VerticalLayout { alignment: center; Btn { text: "Да"; primary: true; width: 70px; clicked => { root.restore(c.key); root.ask-copy = ""; } } }
+                        if c.restorable && root.ask-copy == c.key: VerticalLayout { alignment: center; Btn { text: "Отмена"; primary: false; width: 90px; clicked => { root.ask-copy = ""; } } }
                         if !c.restorable: Text { text: "нельзя восстановить"; color: T.faint; font-size: 12px; vertical-alignment: center; }
                     }
                 }
