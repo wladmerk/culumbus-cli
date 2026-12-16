@@ -31,6 +31,7 @@ pub struct Children {
     pub nodes: Vec<Node>,
     pub root: String,
     pub disk_free: Option<i64>,
+    pub root_files: Option<RootFiles>,
 }
 
 fn text(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or("").to_string() }
@@ -53,7 +54,7 @@ pub fn parse_node(v: &Value) -> Node {
 /// Reads a whole answer. No `children` gives an empty list.
 pub fn parse_children(v: &Value) -> Children {
     let nodes = v["children"].as_array().map(|a| a.iter().map(parse_node).collect()).unwrap_or_default();
-    Children { nodes, root: text(v, "root"), disk_free: v["disk_free"].as_i64() }
+    Children { nodes, root: text(v, "root"), disk_free: v["disk_free"].as_i64(), root_files: parse_root_files(v) }
 }
 
 /// Loose files of the Drive root (`root_files` in the root answer) and their sync link.

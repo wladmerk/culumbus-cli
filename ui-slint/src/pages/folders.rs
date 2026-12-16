@@ -1,7 +1,8 @@
 //! Folders page: loads one level of the Drive tree, retrying while the daemon's Drive list is still loading.
 use crate::api::Api;
 use crate::model::plural::plural_ru;
-use crate::model::tree::{parse_children, Children};
+use crate::model::status::fmt_size;
+use crate::model::tree::{parse_children, Children, RootFiles};
 use std::time::Duration;
 
 /// The daemon answers 503 with a "...is loading..." text while it reads the Drive list.
@@ -102,6 +103,9 @@ pub struct FoldersState {
     pub notice: String,
     pub root: String,
     pub disk_free: Option<i64>,
+    pub root_files: Option<RootFiles>,
+    /// A root-files / account-folder request is in flight (independent of `busy`, which is Apply).
+    pub root_busy: bool,
 }
 
 impl FoldersState {
@@ -115,7 +119,7 @@ impl FoldersState {
         match result {
             Ok(c) => {
                 self.tree.apply_children(parent, &c);
-                if parent.is_empty() { self.root = c.root.clone(); self.disk_free = c.disk_free; }
+                if parent.is_empty() { self.root = c.root.clone(); self.disk_free = c.disk_free; self.root_files = c.root_files.clone(); }
                 self.notice.clear();
             }
             Err(e) => self.notice = e,
@@ -149,7 +153,7 @@ impl FoldersState {
 
     /// Apply is possible when idle, something changed, and every added folder can be linked.
     pub fn can_apply(&self) -> bool {
-        !self.busy && self.pending_count() > 0 && adds_ready(&self.ops(), &self.pending, &self.root)
+        !self.busy && !self.root_busy && self.pending_count() > 0 && adds_ready(&self.ops(), &self.pending, &self.root)
     }
 
     /// Prepares a reload after applying: drops loaded nodes and pending changes, keeps expansion.
@@ -169,6 +173,38 @@ impl FoldersState {
 
     pub fn cancel(&mut self) {
         if !self.busy { self.pending.changes.clear(); }
+    }
+}
+
+/// Caption of the root-files card: "3 файла, 40 B".
+pub fn root_files_label(r: &RootFiles) -> String {
+    format!("{} {}, {}", r.count, plural_ru(r.count, "файл", "файла", "файлов"), fmt_size(r.size))
+}
+
+/// Window-side check of the account folder: must be an absolute path.
+pub fn valid_root(v: &str) -> Result<String, &'static str> {
+    let v = v.trim();
+    if v.starts_with('/') { Ok(v.to_string()) } else { Err("Нужен абсолютный путь") }
+}
+
+/// Request that sets the local folder of `account`.
+pub fn root_request(account: i64, path: &str) -> Request {
+    Request { path: "/api/settings".into(), body: serde_json::json!({"key": "root", "value": path, "account": account}), label: "root".into() }
+}
+
+/// Daemon error of the root requests -> text for the user.
+pub fn root_error_text(e: &str) -> String {
+    if e.contains("set the root folder first") { "Сначала задайте папку аккаунта на компьютере (поле ниже)".into() } else { e.to_string() }
+}
+
+/// Result line after a root request (`label` is the request label); `links` = links of the account;
+/// `old_root` / `new_root` are the folder before and the one requested.
+pub fn root_result_text(label: &str, links: i64, old_root: &str, new_root: &str, res: &Result<(), String>) -> String {
+    let norm = |p: &str| p.trim().trim_end_matches('/').to_string();
+    match res {
+        Err(e) => root_error_text(e),
+        Ok(()) if label == "root" && links > 0 && norm(old_root) != norm(new_root) => "Корень изменён. Существующие связи остались в прежних папках.".into(),
+        Ok(()) => "Готово".into(),
     }
 }
 
@@ -311,6 +347,40 @@ mod state_tests {
         assert_eq!(done, vec!["a", "c"]);
         assert_eq!(bad, vec!["b: boom"]);
         assert_eq!(order, vec!["/a", "/b", "/c"]);
+    }
+
+    #[test]
+    fn root_helpers() {
+        assert_eq!(valid_root(" /h/x "), Ok("/h/x".to_string()));
+        assert!(valid_root("").is_err() && valid_root("rel/x").is_err());
+        assert_eq!(root_files_label(&RootFiles { count: 3, size: 2048, ..Default::default() }), "3 файла, 2.0 KB");
+        assert_eq!(root_request(2, "/a").body, serde_json::json!({"key": "root", "value": "/a", "account": 2}));
+    }
+
+    #[test]
+    fn root_texts() {
+        assert_eq!(root_error_text("400: set the root folder first"), "Сначала задайте папку аккаунта на компьютере (поле ниже)");
+        assert_eq!(root_error_text("boom"), "boom");
+        let ok: Result<(), String> = Ok(());
+        assert_eq!(root_result_text("root", 2, "/a", "/b", &ok), "Корень изменён. Существующие связи остались в прежних папках.");
+        assert_eq!(root_result_text("root", 2, "/a", "/a/", &ok), "Готово");
+        assert_eq!(root_result_text("root", 0, "/a", "/b", &ok), "Готово");
+        assert_eq!(root_result_text("root-files", 3, "", "", &ok), "Готово");
+        assert_eq!(root_result_text("root-files", 3, "", "", &Err("set the root folder first".into())), "Сначала задайте папку аккаунта на компьютере (поле ниже)");
+    }
+
+    #[test]
+    fn root_busy_blocks_apply_and_keeps_pending() {
+        let mut s = loaded();
+        s.root_busy = true;
+        assert!(!s.can_apply());
+        // reloading only the root keeps pending changes and open nodes
+        s.tree.open.insert("A".into());
+        s.on_toggle_check("A");
+        s.apply_loaded("", Ok(kids(&["A", "B"], "/home/u/GD2")));
+        assert_eq!(s.root, "/home/u/GD2");
+        assert_eq!(s.pending_count(), 1);
+        assert!(s.tree.open.contains("A"));
     }
 
     #[test]

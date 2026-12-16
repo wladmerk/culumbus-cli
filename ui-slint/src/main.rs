@@ -28,6 +28,8 @@ type LogLoaded = (i64, bool, Result<Page, String>);
 /// Messages from conflict workers to the UI thread.
 enum ConfMsg { Conflicts(Result<Value, String>), Note(String) }
 /// Result of an apply run: (account, done labels, error labels).
+/// (account, request label, result) of a root-files / account-folder request.
+type RootDone = (i64, String, String, Result<(), String>);
 type Applied = (i64, Vec<String>, Vec<String>);
 
 /// Messages from settings worker threads to the UI thread.
@@ -146,9 +148,18 @@ fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>
     ui.set_folders_space_kind(kind);
     ui.set_folders_can_apply(st.can_apply());
     ui.set_folders_busy(st.busy);
+    ui.set_folders_rbusy(st.root_busy);
     ui.set_folders_result(result.into());
     ui.set_folders_notice(st.notice.clone().into());
+    if ui.get_folders_root().as_str() != st.root {
+        ui.set_folders_root_edit(st.root.clone().into());
+    }
     ui.set_folders_root(st.root.clone().into());
+    ui.set_folders_rf_visible(st.root_files.is_some());
+    if let Some(r) = &st.root_files {
+        ui.set_folders_rf_text(pages::folders::root_files_label(r).into());
+        ui.set_folders_rf_enabled(r.enabled);
+    }
 }
 
 /// Loads one level of the drive tree in a worker thread; the result comes back through `tx`.
@@ -460,6 +471,7 @@ fn main() {
         });
     }
     let (atx, arx) = channel::<Applied>();
+    let (rtx, rrx) = channel::<RootDone>();
     let (ltx, lrx) = std::sync::mpsc::channel::<Loaded>();
 
     {
@@ -488,6 +500,7 @@ fn main() {
         let (changes_model, result) = (changes_model.clone(), result.clone());
         ui.on_folders_apply(move || {
             let Some(ui) = ui_w.upgrade() else { return };
+            if folders.borrow().root_busy { return; }
             let planned = {
                 let st = folders.borrow();
                 plan_requests(&st.ops(), &st.pending, st.account).map(|r| (r, st.account))
@@ -507,6 +520,40 @@ fn main() {
             };
             refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
         });
+    }
+    {
+        // Root-files switch and account folder: independent requests; they reload only the root node and keep pending changes.
+        let (api, ui_w, folders, tree_model, rtx) = (api.clone(), ui.as_weak(), folders.clone(), tree_model.clone(), rtx.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
+        let send: Rc<dyn Fn(Request)> = {
+            let (api, ui_w, folders, tree_model, rtx) = (api.clone(), ui_w.clone(), folders.clone(), tree_model.clone(), rtx.clone());
+            let (changes_model, result) = (changes_model.clone(), result.clone());
+            Rc::new(move |req: Request| {
+                let Some(ui) = ui_w.upgrade() else { return };
+                if folders.borrow().busy || folders.borrow().root_busy { return; }
+                folders.borrow_mut().root_busy = true;
+                result.replace(String::new());
+                let (api, rtx, account) = (api.clone(), rtx.clone(), folders.borrow().account);
+                std::thread::spawn(move || {
+                    let res = api.post_json(&req.path, &req.body).map(|_| ());
+                    let value = req.body["value"].as_str().unwrap_or("").to_string();
+                    let _ = rtx.send((account, req.label, value, res));
+                });
+                refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+            })
+        };
+        let s1 = send.clone();
+        let f1 = folders.clone();
+        ui.on_folders_toggle_root_files(move |on| s1(model::tree::root_files_request(f1.borrow().account, on)));
+        ui.on_folders_save_root(move |v| match pages::folders::valid_root(v.as_str()) {
+            Ok(p) => send(pages::folders::root_request(folders.borrow().account, &p)),
+            Err(e) => {
+                let Some(ui) = ui_w.upgrade() else { return };
+                result.replace(e.to_string());
+                refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+            }
+        });
+        let _ = api;
     }
     {
         let (ui_w, folders, tree_model) = (ui.as_weak(), folders.clone(), tree_model.clone());
@@ -623,6 +670,15 @@ fn main() {
                     for p in paths {
                         spawn_load(&api, &ltx, acc, p);
                     }
+                }
+            }
+            while let Ok((acc, label, value, res)) = rrx.try_recv() {
+                if acc == folders.borrow().account {
+                    folders.borrow_mut().root_busy = false;
+                    result.replace(pages::folders::root_result_text(&label, ui.get_account_links() as i64, &folders.borrow().root, &value, &res));
+                    refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+                    // reload even on Err: the daemon may have done it after our timeout
+                    spawn_load(&api, &ltx, acc, String::new());
                 }
             }
             // journal: load on first open / account change, then reload the first page every 10 s while open

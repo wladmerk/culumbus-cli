@@ -91,6 +91,13 @@ export component MainWindow inherits Window {
     callback journal-more();
     callback journal-resolve(string, string);
     callback journal-restore(int);
+    in property <bool> folders-rf-visible;
+    in property <string> folders-rf-text;
+    in property <bool> folders-rf-enabled;
+    in property <bool> folders-rbusy;
+    in-out property <string> folders-root-edit;
+    callback folders-toggle-root-files(bool);
+    callback folders-save-root(string);
     callback folders-apply();
     callback folders-cancel();
     callback folders-toggle-open(string);
@@ -196,6 +203,13 @@ export component MainWindow inherits Window {
                 rows: root.tree-rows;
                 subtitle: root.subtitle;
                 root-text: root.folders-root;
+                rf-visible: root.folders-rf-visible;
+                rf-text: root.folders-rf-text;
+                rf-enabled: root.folders-rf-enabled;
+                root-busy: root.folders-rbusy;
+                root-edit <=> root.folders-root-edit;
+                toggle-root-files(on) => { root.folders-toggle-root-files(on); }
+                save-root(v) => { root.folders-save-root(v); }
                 notice: root.folders-notice;
                 toggle-open(p) => { root.folders-toggle-open(p); }
                 changes: root.folders-changes;

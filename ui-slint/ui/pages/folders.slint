@@ -1,6 +1,6 @@
 // Folders page: drive tree with checkboxes, expand arrows and a state chip per folder.
 import { T } from "../theme.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, LineEdit, Switch } from "std-widgets.slint";
 import { Pill, Btn } from "../components.slint";
 import { TreeRow, ChangeRow } from "../types.slint";
 
@@ -17,6 +17,13 @@ export component FoldersPage inherits Rectangle {
     in property <bool> can-apply;
     in property <bool> busy;
     in property <string> result-text;
+    in property <bool> rf-visible;
+    in property <string> rf-text;
+    in property <bool> rf-enabled;
+    in property <bool> root-busy;
+    in-out property <string> root-edit;
+    callback toggle-root-files(bool);
+    callback save-root(string);
     callback apply();
     callback cancel();
     callback toggle-open(string);
@@ -26,7 +33,59 @@ export component FoldersPage inherits Rectangle {
         padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 4px;
         Text { text: root.title; color: T.text; font-size: 22px; font-weight: 800; }
         Text { text: root.subtitle; color: T.muted; font-size: 13px; }
-        if root.root-text != "": Text { text: "Корень на компьютере: " + root.root-text; color: T.muted; font-size: 13px; overflow: elide; }
+        Rectangle { height: 8px; }
+        HorizontalLayout {
+            spacing: 10px; height: rootcl.preferred-height;
+            if root.rf-visible: Rectangle {
+                background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line;
+                HorizontalLayout {
+                    padding: 14px; spacing: 12px;
+                    VerticalLayout {
+                        alignment: center; spacing: 8px; horizontal-stretch: 1;
+                        Text { text: "Файлы из корня Drive"; color: T.text; font-size: 14px; font-weight: 700; overflow: elide; }
+                        Text { text: root.rf-text; color: T.muted; font-size: 12px; overflow: elide; }
+                    }
+                    // Data-bound switch: shows `rf-enabled` only, flips after the daemon answered.
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 44px; height: 24px; border-radius: 12px;
+                            background: root.rf-enabled ? T.accent : T.line;
+                            opacity: (root.busy || root.root-busy) ? 0.45 : 1.0;
+                            Rectangle {
+                                width: 18px; height: 18px; border-radius: 9px; background: white;
+                                y: 3px; x: root.rf-enabled ? parent.width - self.width - 3px : 3px;
+                            }
+                            Rectangle { border-radius: 12px; border-width: fs.has-focus ? 2px : 0px; border-color: T.text; }
+                            fs := FocusScope {
+                                enabled: !(root.busy || root.root-busy);
+                                key-pressed(e) => {
+                                    if (e.text == " " || e.text == "\n") { root.toggle-root-files(!root.rf-enabled); return accept; }
+                                    reject
+                                }
+                                TouchArea { enabled: !(root.busy || root.root-busy); clicked => { fs.focus(); root.toggle-root-files(!root.rf-enabled); } }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line;
+                rootcl := HorizontalLayout {
+                    padding: 14px; spacing: 12px;
+                    VerticalLayout {
+                        alignment: center; spacing: 8px; horizontal-stretch: 1;
+                        Text { text: "Папка аккаунта на компьютере"; color: T.text; font-size: 14px; font-weight: 700; overflow: elide; }
+                        Rectangle {
+                            height: 36px; border-radius: 8px; border-width: 1px; border-color: T.line; background: T.bg;
+                            LineEdit { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; enabled: !(root.busy || root.root-busy); text <=> root.root-edit; placeholder-text: "/home/…"; accepted => { root.save-root(self.text); } }
+                        }
+                    }
+                    VerticalLayout { alignment: end; Btn { text: "Сохранить"; primary: false; opacity: (root.busy || root.root-busy) ? 0.45 : 1.0; clicked => { if (!(root.busy || root.root-busy)) { root.save-root(root.root-edit); } } } }
+                }
+            }
+        }
         Rectangle { height: 8px; }
         Rectangle {
             vertical-stretch: 1; min-height: 140px;
