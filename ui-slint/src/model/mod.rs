@@ -11,3 +11,4 @@ pub mod rows;
 pub mod apply;
 pub mod google;
 pub mod ignore;
+pub mod files;
