@@ -37,7 +37,8 @@ if [ -n "$ui" ]; then
   install -Dm755 "$ui" "$d/usr/bin/culumbus-ui"
   install -Dm644 "$here/packaging/culumbus-ui.desktop" "$d/usr/share/applications/culumbus-ui.desktop"
   install -Dm644 "$here/packaging/culumbus-ui-512.png" "$d/usr/share/icons/hicolor/512x512/apps/culumbus-ui.png"
-  deb_deps="libc6 (>= $glibc), libfontconfig1, libfreetype6, libxkbcommon0, libwayland-client0 | libx11-6"
+  # winit loads these through dlopen, so ldd does not see them: list them explicitly
+  deb_deps="libc6 (>= $glibc), libfontconfig1, libfreetype6, libxkbcommon0, libwayland-client0 | libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon-x11-0, libgl1, libegl1"
 fi
 mkdir -p "$d/DEBIAN"
 size="$(du -sk "$d/usr" | cut -f1)"
@@ -71,6 +72,12 @@ Requires:       fontconfig
 Requires:       freetype
 Requires:       libxkbcommon
 Requires:       libwayland-client
+Requires:       libXcursor
+Requires:       libXi
+Requires:       libXrandr
+Requires:       libxkbcommon-x11
+Requires:       mesa-libGL
+Requires:       mesa-libEGL
 Obsoletes:      culumbus-ui"
   ui_install='install -Dm755 %{_sourcedir}/culumbus-ui %{buildroot}%{_bindir}/culumbus-ui
 install -Dm644 %{_sourcedir}/culumbus-ui.desktop %{buildroot}%{_datadir}/applications/culumbus-ui.desktop
