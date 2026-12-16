@@ -10,9 +10,20 @@ pub struct Totals {
     pub disk_free: Option<i64>,
 }
 
+/// Per-account details from `/api/status`, for the account header and the Folders page.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct AccInfo {
+    pub id: i64,
+    pub root: String,
+    pub links: i64,
+    pub paused: bool,
+    pub signed_in: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct Snap {
     pub accounts: Vec<(i64, String, String, i32)>, // id, initial, email, kind
+    pub acc_info: Vec<AccInfo>,
     pub links: Vec<(i64, String, String, String, i32)>, // account, name, path, status, kind
     pub paused: bool,
     pub version: String,
@@ -51,6 +62,13 @@ pub fn parse_status(st: &Value) -> Snap {
         let ini = mail.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
         let signed = a["signed_in"].as_bool().unwrap_or(false);
         s.accounts.push((a["id"].as_i64().unwrap_or(0), ini, mail, if signed { 0 } else { 2 }));
+        s.acc_info.push(AccInfo {
+            id: a["id"].as_i64().unwrap_or(0),
+            root: a["root"].as_str().unwrap_or("").to_string(),
+            links: a["links"].as_i64().unwrap_or(0),
+            paused: a["paused"].as_bool().unwrap_or(false),
+            signed_in: signed,
+        });
     }
     for l in st["links_list"].as_array().cloned().unwrap_or_default() {
         let path = l["drive_path"].as_str().unwrap_or("").to_string();
@@ -122,6 +140,19 @@ mod tests {
         assert!(s.connected);
         assert!(s.accounts.is_empty() && s.links.is_empty());
         assert!(!s.paused);
+    }
+
+    #[test]
+    fn parses_account_info() {
+        let st = json!({"accounts": [
+            {"id": 1, "email": "a@x.test", "root": "/home/u/GoogleDrive", "links": 3, "paused": true, "signed_in": true},
+            {"id": 2, "email": "b@x.test"}
+        ]});
+        let s = parse_status(&st);
+        assert_eq!(s.acc_info, vec![
+            AccInfo { id: 1, root: "/home/u/GoogleDrive".into(), links: 3, paused: true, signed_in: true },
+            AccInfo { id: 2, root: String::new(), links: 0, paused: false, signed_in: false },
+        ]);
     }
 
     #[test]
