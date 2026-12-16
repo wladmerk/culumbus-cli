@@ -53,6 +53,8 @@ export component AccountPage inherits Rectangle {
     callback toggle-pause();
     callback logout();
     callback relogin();
+    // private: mail for which "Выйти из аккаунта?" is shown; another account (other mail) resets it
+    property <string> confirm-mail: "";
 
     ScrollView {
         width: root.width;
@@ -101,8 +103,11 @@ export component AccountPage inherits Rectangle {
                 title: "Выход";
                 hint: "Файлы на компьютере и в Drive не удаляются";
                 HorizontalLayout {
-                    alignment: start;
-                    ActBtn { text: "Выйти из аккаунта"; busy: root.busy; clicked => { root.logout(); } }
+                    alignment: start; spacing: 10px;
+                    if root.confirm-mail != root.mail: ActBtn { text: "Выйти из аккаунта"; busy: root.busy; clicked => { root.confirm-mail = root.mail; } }
+                    if root.confirm-mail == root.mail: Text { text: "Выйти из аккаунта?"; color: T.text; font-size: 14px; vertical-alignment: center; }
+                    if root.confirm-mail == root.mail: ActBtn { text: "Да, выйти"; primary: true; busy: root.busy; clicked => { root.confirm-mail = ""; root.logout(); } }
+                    if root.confirm-mail == root.mail: ActBtn { text: "Отмена"; busy: root.busy; clicked => { root.confirm-mail = ""; } }
                 }
             }
         }

@@ -105,7 +105,7 @@ export component MainWindow inherits Window {
     callback journal-clear();
     callback journal-more();
     callback journal-resolve(string, string);
-    callback journal-restore(int);
+    callback journal-restore(string);
     in property <bool> folders-rf-visible;
     in property <string> folders-rf-text;
     in property <bool> folders-rf-enabled;
@@ -189,7 +189,7 @@ export component MainWindow inherits Window {
                 copies: root.journal-copies;
                 conflict-note: root.journal-conflict-note;
                 resolve(p, c) => { root.journal-resolve(p, c); }
-                restore(i) => { root.journal-restore(i); }
+                restore(k) => { root.journal-restore(k); }
                 toggle-problems() => { root.journal-toggle-problems(); }
                 clear-log() => { root.journal-clear(); }
                 load-more() => { root.journal-more(); }

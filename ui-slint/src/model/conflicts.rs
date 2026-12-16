@@ -53,9 +53,20 @@ pub fn resolve_body(drive_path: &str, choice: &str) -> Value {
     json!({ "drive_path": drive_path, "choice": choice })
 }
 
-/// Body for `POST /api/conflicts/restore`; `ts` goes back as a number.
-pub fn restore_body(c: &Copy) -> Value {
-    json!({ "ts": c.ts.parse::<i64>().unwrap_or(0), "side": c.side, "path": c.path })
+/// Body for `POST /api/conflicts/restore`; `ts` goes back as a number. A `ts` that is not a number is an error.
+pub fn restore_body(c: &Copy) -> Result<Value, String> {
+    let ts = c.ts.parse::<i64>().map_err(|_| format!("Некорректная метка копии: {:?}", c.ts))?;
+    Ok(json!({ "ts": ts, "side": c.side, "path": c.path }))
+}
+
+/// Stable identity of a saved copy (survives list refreshes, unlike an index).
+pub fn copy_key(c: &Copy) -> String {
+    format!("{}|{}|{}", c.ts, c.side, c.path)
+}
+
+/// Finds a copy by its key in the current data.
+pub fn find_copy<'a>(copies: &'a [Copy], key: &str) -> Option<&'a Copy> {
+    copies.iter().find(|c| copy_key(c) == key)
 }
 
 #[cfg(test)]
@@ -88,6 +99,20 @@ mod tests {
     fn request_bodies() {
         assert_eq!(resolve_body("Docs/a.txt", "cloud"), json!({"drive_path": "Docs/a.txt", "choice": "cloud"}));
         let c = Copy { ts: "1700000000".into(), side: "cloud".into(), path: "b.txt".into(), size: 5, restorable: true };
-        assert_eq!(restore_body(&c), json!({"ts": 1700000000, "side": "cloud", "path": "b.txt"}));
+        assert_eq!(restore_body(&c).unwrap(), json!({"ts": 1700000000, "side": "cloud", "path": "b.txt"}));
+        let bad = Copy { ts: "pass-1".into(), ..c.clone() };
+        assert!(restore_body(&bad).is_err());
+        let empty = Copy { ts: String::new(), ..c };
+        assert!(restore_body(&empty).is_err());
+    }
+
+    #[test]
+    fn find_copy_by_key() {
+        let a = Copy { ts: "1".into(), side: "local".into(), path: "a b|c".into(), size: 1, restorable: true };
+        let b = Copy { ts: "1".into(), side: "cloud".into(), path: "a b|c".into(), size: 1, restorable: true };
+        let list = vec![a.clone(), b.clone()];
+        assert_eq!(find_copy(&list, &copy_key(&b)), Some(&b));
+        assert_eq!(find_copy(&list, &copy_key(&a)), Some(&a));
+        assert_eq!(find_copy(&list, "2|local|a b|c"), None);
     }
 }

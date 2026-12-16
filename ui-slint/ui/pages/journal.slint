@@ -16,9 +16,13 @@ export component JournalPage inherits Rectangle {
     callback clear-log();
     callback load-more();
     callback resolve(string, string);      // (path, "local" or "cloud")
-    callback restore(int);                 // index into copies
+    callback restore(string);              // key of the copy (not an index: the list refreshes)
     // private: true while the "Очистить журнал?" confirmation is shown
     property <bool> confirm-clear: false;
+    // private: pending choice awaiting confirmation (path + "cloud"/"local"/"both"), and key of the copy to restore
+    property <string> ask-path: "";
+    property <string> ask-choice: "";
+    property <string> ask-copy: "";
 
     VerticalLayout {
         padding: 18px; padding-left: 22px; padding-right: 22px; spacing: 10px;
@@ -72,11 +76,22 @@ export component JournalPage inherits Rectangle {
                     vertical-stretch: 0; spacing: 4px;
                     Text { text: c.path; color: T.text; font-size: 14px; font-weight: 800; overflow: elide; }
                     Text { text: c.info; color: T.muted; font-size: 12px; overflow: elide; }
-                    HorizontalLayout {
+                    if root.ask-path != c.path: HorizontalLayout {
                         vertical-stretch: 0; spacing: 8px; alignment: start;
-                        Btn { text: "Оставить облако"; primary: false; clicked => { root.resolve(c.path, "cloud"); } }
-                        Btn { text: "Оставить этот компьютер"; primary: false; clicked => { root.resolve(c.path, "local"); } }
-                        Btn { text: "Оставить обе"; primary: false; clicked => { root.resolve(c.path, "both"); } }
+                        Btn { text: "Оставить облако"; primary: false; clicked => { root.ask-path = c.path; root.ask-choice = "cloud"; } }
+                        Btn { text: "Оставить этот компьютер"; primary: false; clicked => { root.ask-path = c.path; root.ask-choice = "local"; } }
+                        Btn { text: "Оставить обе"; primary: false; clicked => { root.ask-path = c.path; root.ask-choice = "both"; } }
+                    }
+                    if root.ask-path == c.path: HorizontalLayout {
+                        vertical-stretch: 0; spacing: 8px; alignment: start;
+                        Text {
+                            text: root.ask-choice == "cloud" ? "Оставить облако? Версия с компьютера сохранится в копиях, ничего не стирается"
+                                : root.ask-choice == "local" ? "Оставить этот компьютер? Версия из облака сохранится в копиях, ничего не стирается"
+                                : "Оставить обе? Обе версии останутся";
+                            color: T.text; font-size: 13px; vertical-alignment: center;
+                        }
+                        Btn { text: "Подтвердить"; primary: true; clicked => { root.resolve(c.path, root.ask-choice); root.ask-path = ""; } }
+                        Btn { text: "Отмена"; primary: false; clicked => { root.ask-path = ""; } }
                     }
                 }
             }
@@ -132,13 +147,16 @@ export component JournalPage inherits Rectangle {
                 background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
                 ListView {
                     width: parent.width; height: parent.height;
-                    for c[i] in root.copies: HorizontalLayout {
+                    for c in root.copies: HorizontalLayout {
                         height: 40px; padding-left: 14px; padding-right: 14px; spacing: 10px;
                         Text { text: c.when; color: T.faint; font-size: 12px; width: 90px; vertical-alignment: center; }
                         Text { text: c.path; color: T.text; font-size: 13px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                         Pill { text: c.side; kind: 3; }
                         Text { text: c.size; color: T.muted; font-size: 12px; vertical-alignment: center; }
-                        if c.restorable: Btn { text: "Восстановить"; primary: false; clicked => { root.restore(i); } }
+                        if c.restorable && root.ask-copy != c.key: Btn { text: "Восстановить"; primary: false; clicked => { root.ask-copy = c.key; } }
+                        if c.restorable && root.ask-copy == c.key: Text { text: "Восстановить копию? Текущий файл будет заменён, его версия сохранится в копиях"; color: T.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                        if c.restorable && root.ask-copy == c.key: Btn { text: "Да"; primary: true; width: 70px; clicked => { root.restore(c.key); root.ask-copy = ""; } }
+                        if c.restorable && root.ask-copy == c.key: Btn { text: "Отмена"; primary: false; width: 90px; clicked => { root.ask-copy = ""; } }
                         if !c.restorable: Text { text: "нельзя восстановить"; color: T.faint; font-size: 12px; vertical-alignment: center; }
                     }
                 }

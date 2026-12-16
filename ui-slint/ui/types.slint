@@ -6,7 +6,7 @@ export struct EventRow { text: string, detail: string, who: string, ago: string,
 // One pending conflict: the file changed on this computer and in the cloud; info is e.g. "компьютер 12 КБ · облако 14 КБ".
 export struct ConflictRow { path: string, info: string }
 // One saved losing version: when = time label, side = localised label ("компьютер" or "облако"), restorable = false shows plain text instead of the button.
-export struct CopyRow { when: string, path: string, side: string, size: string, restorable: bool }
+export struct CopyRow { key: string, when: string, path: string, side: string, size: string, restorable: bool }
 // One visible row of the folder tree; chip-kind: 0 ok, 1 warn, 2 err, 3 idle (as Pill).
 export struct TreeRow { path: string, name: string, depth: int, has-children: bool, open: bool, checked: bool, disabled: bool, chip: string, chip-kind: int }
 // One line of the pending-changes panel; kind: 0 add, 1 remove, 2 exclude, 3 include back.

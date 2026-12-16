@@ -191,7 +191,7 @@ fn refresh_journal(ui: &MainWindow, st: &JournalState, model: &VecModel<EventRow
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     model.set_vec(st.rows(now).into_iter().map(|r| EventRow { text: r.text.into(), detail: r.detail.into(), who: r.who.into(), ago: r.ago.into(), level: r.level }).collect::<Vec<_>>());
     cm.set_vec(st.conflict_rows().into_iter().map(|c| ConflictRow { path: c.path.into(), info: c.info.into() }).collect::<Vec<_>>());
-    pm.set_vec(st.copy_rows(now).into_iter().map(|c| CopyRow { when: c.when.into(), path: c.path.into(), side: c.side.into(), size: c.size.into(), restorable: c.restorable }).collect::<Vec<_>>());
+    pm.set_vec(st.copy_rows(now).into_iter().map(|c| CopyRow { key: c.key.into(), when: c.when.into(), path: c.path.into(), side: c.side.into(), size: c.size.into(), restorable: c.restorable }).collect::<Vec<_>>());
     ui.set_journal_conflict_note(st.conflict_note.clone().into());
     ui.set_journal_notice(st.notice.clone().into());
     ui.set_journal_problems(st.problems_only);
@@ -431,9 +431,9 @@ fn main() {
     {
         let (api, ui_w, journal, jm, jtx, ctx) = (api.clone(), ui.as_weak(), journal.clone(), journal_model.clone(), jtx.clone(), ctx.clone());
         let (cm, pm) = (conflicts_model.clone(), copies_model.clone());
-        ui.on_journal_restore(move |index| {
+        ui.on_journal_restore(move |key| {
             let Some(ui) = ui_w.upgrade() else { return };
-            let req = journal.borrow().restore_request(index.max(0) as usize);
+            let req = journal.borrow().restore_request(&key);
             match req {
                 Err(e) => { journal.borrow_mut().set_note(&e); refresh_journal(&ui, &journal.borrow(), &jm, &cm, &pm); }
                 Ok(req) => { let (acc, q) = { let st = journal.borrow(); (st.account, st.log_query(None)) }; spawn_conflict_post(&api, &ctx, &jtx, acc, req, Some("Копия восстановлена"), q); }
@@ -1120,8 +1120,8 @@ mod layout_tests {
         ui.set_page("journal".into());
         ui.set_journal_conflicts(ModelRc::new(VecModel::from(vec![ConflictRow { path: "a/Plan.xlsx".into(), info: "x".into() }])));
         ui.set_journal_copies(ModelRc::new(VecModel::from(vec![
-            CopyRow { when: "1".into(), path: "r".into(), side: "компьютер".into(), size: "1".into(), restorable: true },
-            CopyRow { when: "1".into(), path: "n".into(), side: "облако".into(), size: "0".into(), restorable: false },
+            CopyRow { key: "k1".into(), when: "1".into(), path: "r".into(), side: "компьютер".into(), size: "1".into(), restorable: true },
+            CopyRow { key: "k2".into(), when: "1".into(), path: "n".into(), side: "облако".into(), size: "0".into(), restorable: false },
         ])));
         // the size of the real window in the snapshots
         ui.window().set_size(slint::LogicalSize::new(750.0, 480.0));

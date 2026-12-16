@@ -1,6 +1,6 @@
 //! Journal page: pure state (no Slint, network or threads), mirrors web/js/05-journal.js.
 use crate::model::apply::Request;
-use crate::model::conflicts::{resolve_body, restore_body, Conflicts};
+use crate::model::conflicts::{copy_key, find_copy, resolve_body, restore_body, Conflicts};
 use crate::model::status::fmt_size;
 use crate::model::log::{fmt_ago, kind_text, Event, Page};
 
@@ -29,13 +29,16 @@ pub struct UiEvent {
     pub level: i32,
 }
 
+/// Shown when the clicked row is no longer in the current data.
+const STALE: &str = "Список обновился, повторите";
+
 /// One conflict waiting for a choice.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiConflict { pub path: String, pub info: String }
 
 /// One saved copy of a losing side.
 #[derive(Clone, Debug, PartialEq)]
-pub struct UiCopy { pub when: String, pub path: String, pub side: String, pub size: String, pub restorable: bool }
+pub struct UiCopy { pub key: String, pub when: String, pub path: String, pub side: String, pub size: String, pub restorable: bool }
 
 /// Maps the daemon's level string ("ok" | "warn" | "error") to a number; unknown is 0.
 fn level_num(l: &str) -> i32 {
@@ -103,18 +106,20 @@ impl JournalState {
             // `ts` is Unix seconds, or a text label of the pass.
             let when = match c.ts.parse::<i64>() { Ok(n) => fmt_ago(n, now), Err(_) => c.ts.clone() };
             let side = if c.side == "local" { "компьютер" } else { "облако" };
-            UiCopy { when, path: c.path.clone(), side: side.into(), size: fmt_size(c.size), restorable: c.restorable }
+            UiCopy { key: copy_key(c), when, path: c.path.clone(), side: side.into(), size: fmt_size(c.size), restorable: c.restorable }
         }).collect()
     }
 
     pub fn resolve_request(&self, path: &str, choice: &str) -> Result<Request, String> {
         if !matches!(choice, "local" | "cloud" | "both") { return Err(format!("Неизвестный выбор: {choice}")); }
+        if !self.conflicts.pending.iter().any(|p| p.drive_path == path) { return Err(STALE.into()); }
         Ok(Request { path: "/api/conflicts/resolve".into(), body: resolve_body(path, choice), label: path.into() })
     }
 
-    pub fn restore_request(&self, index: usize) -> Result<Request, String> {
-        let c = self.conflicts.copies.get(index).filter(|c| c.restorable).ok_or("Эту копию нельзя восстановить")?;
-        Ok(Request { path: "/api/conflicts/restore".into(), body: restore_body(c), label: c.path.clone() })
+    pub fn restore_request(&self, key: &str) -> Result<Request, String> {
+        let c = find_copy(&self.conflicts.copies, key).ok_or(STALE)?;
+        if !c.restorable { return Err("Эту копию нельзя восстановить".into()); }
+        Ok(Request { path: "/api/conflicts/restore".into(), body: restore_body(c)?, label: c.path.clone() })
     }
 }
 
@@ -234,12 +239,18 @@ mod tests {
         assert_eq!((r.path.as_str(), r.body), ("/api/conflicts/resolve", resolve_body("a.txt", "local")));
         assert_eq!(s.resolve_request("a.txt", "both").unwrap().body, resolve_body("a.txt", "both"));
         assert!(s.resolve_request("a.txt", "none").is_err());
-        let r = s.restore_request(1).unwrap();
-        assert_eq!((r.path.as_str(), r.body), ("/api/conflicts/restore", restore_body(&s.conflicts.copies[1])));
-        assert_eq!(s.restore_request(0).unwrap_err(), "Эту копию нельзя восстановить");
-        assert!(s.restore_request(9).is_err());
-        assert_eq!(JournalState::conflicts_query(), "/api/conflicts");
+        assert_eq!(s.resolve_request("gone.txt", "local").unwrap_err(), "Список обновился, повторите");
+        // a copy with a text label cannot be restored (no numeric ts)
+        let k1 = copy_key(&s.conflicts.copies[1]);
+        assert!(s.restore_request(&k1).is_err());
         let mut s = s;
+        s.conflicts.copies[1].ts = "1700000000".into();
+        let k1 = copy_key(&s.conflicts.copies[1]);
+        let r = s.restore_request(&k1).unwrap();
+        assert_eq!((r.path.as_str(), r.body), ("/api/conflicts/restore", restore_body(&s.conflicts.copies[1]).unwrap()));
+        assert_eq!(s.restore_request(&copy_key(&s.conflicts.copies[0])).unwrap_err(), "Эту копию нельзя восстановить");
+        assert_eq!(s.restore_request("no|such|key").unwrap_err(), "Список обновился, повторите");
+        assert_eq!(JournalState::conflicts_query(), "/api/conflicts");
         s.set_note("x");
         assert_eq!(s.conflict_note, "x");
     }
