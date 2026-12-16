@@ -32,7 +32,24 @@ pub fn service_exe() -> Result<PathBuf, String> {
         }
         return Err("culumbus runs from a temporary AppImage mount and there is no permanent copy: start the culumbus window once".into());
     }
+    if refuse_dev_exe(&exe, std::env::var_os("CULUMBUS_ALLOW_DEV_SERVICE").is_some_and(|v| v == "1")) {
+        return Err(format!(
+            "refusing to write a service for a development/test binary ({}): install the package or set CULUMBUS_ALLOW_DEV_SERVICE=1",
+            exe.display()
+        ));
+    }
     Ok(exe)
+}
+
+/// True for cargo build outputs (`.../target/debug/...`, `.../target/release/...`, also `target/debug/deps/...`).
+pub fn is_dev_exe(path: &Path) -> bool {
+    let parts: Vec<_> = path.components().map(|c| c.as_os_str()).collect();
+    parts.windows(2).any(|w| w[0] == "target" && (w[1] == "debug" || w[1] == "release"))
+}
+
+/// True when the binary must be refused: it is a development binary and the override is not set.
+fn refuse_dev_exe(path: &Path, allow: bool) -> bool {
+    !allow && is_dev_exe(path)
 }
 
 #[cfg(test)]
@@ -1035,6 +1052,26 @@ pub fn default_root_name(label: &str, email: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dev_binaries_are_detected() {
+        use super::{is_dev_exe, refuse_dev_exe};
+        use std::path::Path;
+        for p in ["/w/target/debug/culumbus", "/w/target/release/culumbus", "/w/target/debug/deps/culumbus-abc"] {
+            assert!(is_dev_exe(Path::new(p)), "{p}");
+            assert!(refuse_dev_exe(Path::new(p), false));
+            assert!(!refuse_dev_exe(Path::new(p), true), "override must permit {p}");
+        }
+        for p in [
+            "/usr/bin/culumbus",
+            "/home/u/.local/share/culumbus/bin/culumbus",
+            "/home/u/target/tools/culumbus",
+            "/home/u/target/culumbus",
+            "/home/u/debug/target/culumbus",
+        ] {
+            assert!(!is_dev_exe(Path::new(p)), "{p}");
+        }
+    }
+
     use super::*;
 
     fn mem() -> Connection {

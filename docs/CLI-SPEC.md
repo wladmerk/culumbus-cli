@@ -296,6 +296,9 @@ gdsync config get|set <ключ> [значение]
 **Схема БД 11** (`state::migrate_v11`): удаляет аккаунты с `provider='dropbox'` вместе с узлами (`fs_items`, `cl_items`, `nodes`), связями (`picks`, `exclusions`, `pending_conflicts`, `links`), кешем листинга, событиями и настройками `root.<id>`, `drive_root.<id>`, `dropbox-key`. Внешние ключи на время выключены, потому что `nodes.parent_id` имеет `ON DELETE RESTRICT`, и каскад упирается в порядок «родитель раньше детей» (первая версия миграции падала на настоящей базе с `FOREIGN KEY constraint failed`; поймано прогоном на копии). Перед миграцией автокопия `state.db.bak-before-schema11`. Файлы на диске и в облаке миграция не трогает; токен `~/.config/culumbus/accounts/<id>/token.json` удаляемого аккаунта остаётся на диске, удалять вручную.
 
 
+### Защита служб от тестового бинаря
+`config::service_exe()` (его используют `desktop::write_daemon_unit`, `heal_units`, `tray::write_unit`) отказывает, если путь бинаря содержит `target/debug` или `target/release` (в том числе `target/debug/deps/…`): `refusing to write a service for a development/test binary (…): install the package or set CULUMBUS_ALLOW_DEV_SERVICE=1`. Обход: переменная `CULUMBUS_ALLOW_DEV_SERVICE=1`. `heal_units` при отказе ничего не делает. Причина: 2026-11-19 тест, запущенный с настоящим `HOME`, переписал живые юниты на `target/debug/deps/culumbus-<hash>`.
+
 ### Несколько аккаунтов Google (ядро, ветка feature/slint-ui)
 - `root_for`: явный `root.<id>` важнее для любого аккаунта. Первый аккаунт Google без него использует общий `root`, остальные получают `~/GoogleDrive-<метка или часть почты до @>`. Если такое имя уже занято более ранним аккаунтом, к имени добавляется `-<id>`.
 - `set_root_for` и `config set root` отказывают, если корень совпадает с корнем другого аккаунта, вложен в него или содержит его (`overlaps`, граница по компоненту пути): `<путь> overlaps the root of account N (<метка>)`.
