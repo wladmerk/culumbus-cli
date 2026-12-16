@@ -89,6 +89,11 @@ pub(crate) fn tree_cmd(conn: &mut Connection, acc: i64, path: Option<String>, de
     Ok(())
 }
 
+/// `accounts paused: N of M`, only when at least one account is paused.
+pub(crate) fn accounts_paused_line(counts: (i64, i64)) -> Option<String> {
+    (counts.0 > 0).then(|| format!("accounts paused: {} of {}", counts.0, counts.1))
+}
+
 pub(crate) fn status(conn: &Connection, json: bool) -> Result<(), String> {
     let live = daemon::request(&json!({"cmd": "status"}), Duration::from_secs(5)).ok();
     let last: Option<Value> = config::get_raw(conn, "last_pass")?.and_then(|s| serde_json::from_str(&s).ok());
@@ -101,12 +106,14 @@ pub(crate) fn status(conn: &Connection, json: bool) -> Result<(), String> {
         .filter(|a| config::is_account_paused(conn, a.id))
         .map(|a| (a.id, a.label))
         .collect();
+    let counts = config::account_pause_counts(conn);
     if json {
         println!(
             "{}",
             json!({"signed_in": signed_in, "daemon": live, "links": links.len(), "last_pass": last,
                    "conflict": config::get(conn, "conflict")?, "poll_interval": config::get(conn, "poll-interval")?,
-                   "paused_accounts": paused_accounts.iter().map(|(id, _)| *id).collect::<Vec<i64>>()})
+                   "paused_accounts": paused_accounts.iter().map(|(id, _)| *id).collect::<Vec<i64>>(),
+                   "accounts_paused": counts.0, "accounts_total": counts.1})
         );
         return Ok(());
     }
@@ -135,6 +142,9 @@ pub(crate) fn status(conn: &Connection, json: bool) -> Result<(), String> {
     }
     if paused_flag {
         println!("  PAUSED  : nothing syncs until `culumbus resume`{}", if live.is_none() { " (applies when the daemon starts)" } else { "" });
+    }
+    if let Some(l) = accounts_paused_line(counts) {
+        println!("  {l}");
     }
     for (id, label) in &paused_accounts {
         println!("  paused  : account {id}{}", if label.is_empty() { String::new() } else { format!(" ({label})") });
@@ -235,3 +245,15 @@ pub(crate) fn service(action: ServiceCmd) -> Result<(), String> {
     Ok(())
 }
 
+
+#[cfg(test)]
+mod pause_tests {
+    use super::accounts_paused_line;
+
+    #[test]
+    fn accounts_paused_line_only_when_paused() {
+        assert_eq!(accounts_paused_line((0, 3)), None);
+        assert_eq!(accounts_paused_line((0, 0)), None);
+        assert_eq!(accounts_paused_line((2, 3)).as_deref(), Some("accounts paused: 2 of 3"));
+    }
+}

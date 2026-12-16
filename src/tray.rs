@@ -12,8 +12,16 @@ pub enum Look {
     Ok,
     Syncing,
     Paused,
+    /// Every account is paused on its own (the global pause is off); drawn like `Paused`.
+    PausedAccounts,
     Offline,
     Problem,
+}
+
+/// " (на паузе: N из M)" when only some of the accounts are paused, else an empty string.
+pub fn pause_suffix(s: &Value) -> String {
+    let (ap, at) = (s["accounts_paused"].as_i64().unwrap_or(0), s["accounts_total"].as_i64().unwrap_or(0));
+    if ap > 0 && ap < at { format!(" (на паузе: {ap} из {at})") } else { String::new() }
 }
 
 /// Состояние значка по ответу демона `status` (None: демон не отвечает).
@@ -24,23 +32,28 @@ pub fn classify(status: Option<&Value>, signed_in: bool) -> (Look, String) {
     if !signed_in || s["state"] == "needs_reauth" {
         return (Look::Problem, "Нужен вход в Google".into());
     }
+    let (ap, at) = (s["accounts_paused"].as_i64().unwrap_or(0), s["accounts_total"].as_i64().unwrap_or(0));
     if s["paused"].as_bool().unwrap_or(false) {
         return (Look::Paused, "Синхронизация на паузе".into());
     }
+    if at > 0 && ap == at {
+        return (Look::PausedAccounts, "Все аккаунты на паузе".into());
+    }
+    let some = pause_suffix(s);
     let p = &s["progress"];
     if p["active"].as_bool().unwrap_or(false) {
         let (done, total) = (p["done"].as_i64().unwrap_or(0), p["total"].as_i64().unwrap_or(0));
-        return (Look::Syncing, if total > 0 { format!("Синхронизация: {done} из {total}") } else { "Синхронизация…".into() });
+        return (Look::Syncing, format!("{}{some}", if total > 0 { format!("Синхронизация: {done} из {total}") } else { "Синхронизация…".into() }));
     }
     if !s["crash"].is_null() {
-        return (Look::Problem, "Была авария: откройте интерфейс и отправьте отчёт".into());
+        return (Look::Problem, format!("Была авария: откройте интерфейс и отправьте отчёт{some}"));
     }
     if s["state"] == "error" {
-        return (Look::Problem, "Ошибка последнего прохода".into());
+        return (Look::Problem, format!("Ошибка последнего прохода{some}"));
     }
     let waiting = s["last_pass"]["result"]["reports"].as_array().map_or(0, |rs| rs.iter().map(|r| r["pending"].as_i64().unwrap_or(0)).sum::<i64>());
     if waiting > 0 {
-        return (Look::Problem, format!("Конфликтов ждёт вашего решения: {waiting}"));
+        return (Look::Problem, format!("Конфликтов ждёт вашего решения: {waiting}{some}"));
     }
     let bad = s["last_pass"]["result"]["reports"].as_array().map_or(false, |rs| {
         rs.iter().any(|r| {
@@ -48,9 +61,9 @@ pub fn classify(status: Option<&Value>, signed_in: bool) -> (Look, String) {
         })
     });
     if bad {
-        return (Look::Problem, "Есть проблемы или конфликты: откройте журнал".into());
+        return (Look::Problem, format!("Есть проблемы или конфликты: откройте журнал{some}"));
     }
-    (Look::Ok, "Всё синхронизировано".into())
+    (Look::Ok, format!("Всё синхронизировано{some}"))
 }
 
 // ---- рисование значка ----
@@ -136,7 +149,7 @@ fn sample(look: Look, pal: Palette, x: f32, y: f32) -> Option<[u8; 4]> {
     if !in_rrect(x, y) {
         return None;
     }
-    let base = if matches!(look, Look::Paused | Look::Offline) { pal.idle } else { pal.base };
+    let base = if matches!(look, Look::Paused | Look::PausedAccounts | Look::Offline) { pal.idle } else { pal.base };
     let mut c = base;
     let stroke = 0.045f32;
     let glyph = match look {
@@ -159,7 +172,7 @@ fn sample(look: Look, pal: Palette, x: f32, y: f32) -> Option<[u8; 4]> {
             };
             arc || head(165.0) || head(345.0)
         }
-        Look::Paused => ((0.32..=0.44).contains(&x) || (0.56..=0.68).contains(&x)) && (0.30..=0.70).contains(&y),
+        Look::Paused | Look::PausedAccounts => ((0.32..=0.44).contains(&x) || (0.56..=0.68).contains(&x)) && (0.30..=0.70).contains(&y),
         Look::Offline => seg_dist(x, y, (0.32, 0.32), (0.68, 0.68)) <= stroke * 1.2 || seg_dist(x, y, (0.68, 0.32), (0.32, 0.68)) <= stroke * 1.2,
     };
     if glyph {
@@ -289,6 +302,8 @@ impl ksni::Tray for GdTray {
         use ksni::menu::*;
         let tr = |s: &str| crate::i18n::tr(self.lang, s);
         let paused = self.look == Look::Paused;
+        let sync_off = matches!(self.look, Look::Paused | Look::PausedAccounts);
+        // only `Paused` is the global pause; `PausedAccounts` keeps the item as "Пауза"
         let offline = self.look == Look::Offline;
         vec![
             StandardItem { label: self.text.clone(), enabled: false, ..Default::default() }.into(),
@@ -296,7 +311,7 @@ impl ksni::Tray for GdTray {
             StandardItem { label: tr("Открыть culumbus"), activate: Box::new(|_: &mut Self| open_ui()), ..Default::default() }.into(),
             StandardItem {
                 label: tr("Синхронизировать сейчас"),
-                enabled: !paused && !offline,
+                enabled: !sync_off && !offline,
                 activate: Box::new(|_: &mut Self| ask("sync")),
                 ..Default::default()
             }
@@ -383,7 +398,7 @@ pub fn run() -> Result<(), String> {
             if let Ok(a) = config::accounts(&conn) {
                 if let Some(bad) = a.iter().find(|a| a.state != "ok") {
                     look0 = Look::Problem;
-                    text0 = format!("Проблема с аккаунтом: {}", bad.label);
+                    text0 = format!("Проблема с аккаунтом: {}{}", bad.label, status.as_ref().map(pause_suffix).unwrap_or_default());
                 }
             }
         }
@@ -499,11 +514,31 @@ mod tests {
         let mut pa = s.clone();
         pa["paused"] = json!(true);
         assert_eq!(classify(Some(&pa), true).0, Look::Paused, "пауза важнее прохода");
+        // pause of single accounts
+        let mut a0 = ok.clone();
+        a0["accounts_paused"] = json!(0);
+        a0["accounts_total"] = json!(2);
+        assert_eq!(classify(Some(&a0), true), (Look::Ok, "Всё синхронизировано".into()));
+        let mut part = a0.clone();
+        part["accounts_paused"] = json!(1);
+        assert_eq!(classify(Some(&part), true), (Look::Ok, "Всё синхронизировано (на паузе: 1 из 2)".into()));
+        assert_eq!(pause_suffix(&part), " (на паузе: 1 из 2)");
+        assert_eq!(pause_suffix(&a0), "");
+        let mut all = a0.clone();
+        all["accounts_paused"] = json!(2);
+        assert_eq!(classify(Some(&all), true), (Look::PausedAccounts, "Все аккаунты на паузе".into()));
+        let mut both = all.clone();
+        both["paused"] = json!(true);
+        assert_eq!(classify(Some(&both), true), (Look::Paused, "Синхронизация на паузе".into()));
+        let mut none = ok.clone();
+        none["accounts_paused"] = json!(0);
+        none["accounts_total"] = json!(0);
+        assert_eq!(classify(Some(&none), true).0, Look::Ok, "нет аккаунтов");
     }
 
     #[test]
     fn icons_are_drawn() {
-        for look in [Look::Ok, Look::Syncing, Look::Paused, Look::Offline, Look::Problem] {
+        for look in [Look::Ok, Look::Syncing, Look::Paused, Look::PausedAccounts, Look::Offline, Look::Problem] {
             let i = render(look, Palette::COLOR, 32);
             assert_eq!(i.data.len(), 32 * 32 * 4);
             assert_eq!(i.data[0], 0, "угол прозрачный");

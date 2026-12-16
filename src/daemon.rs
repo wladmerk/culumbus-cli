@@ -97,8 +97,23 @@ pub(crate) fn lock(s: &Shared) -> MutexGuard<'_, Status> {
     s.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn status_json(st: &Status, live: &Live) -> Value {
+/// The account counts are read from the database BEFORE the `Status` lock is taken, so the lock never waits on I/O.
+pub(crate) fn status_json(shared: &Shared, live: &Live) -> Value {
+    let counts = match config::db_path().and_then(|p| state::open_db(&p.to_string_lossy())) {
+        Ok(c) => config::account_pause_counts(&c),
+        Err(e) => {
+            log(&format!("status: cannot read account pauses: {e}"));
+            (0, 0)
+        }
+    };
+    status_json_with(&lock(shared), live, counts)
+}
+
+/// `counts`: (accounts paused on their own, accounts total); `paused` stays the global pause only.
+pub(crate) fn status_json_with(st: &Status, live: &Live, counts: (i64, i64)) -> Value {
     json!({
+        "accounts_paused": counts.0,
+        "accounts_total": counts.1,
         "ok": true,
         "running": true,
         "pid": std::process::id(),
@@ -128,7 +143,7 @@ fn persist_paused(paused: bool) {
 /// Команды, на которые поток соединения отвечает сам, не дожидаясь главного потока.
 pub(crate) fn direct(cmd: &str, shared: &Shared, live: &Live, tx: &Sender<Msg>) -> Option<Value> {
     match cmd {
-        "status" => Some(status_json(&lock(shared), live)),
+        "status" => Some(status_json(shared, live)),
         "pause" => {
             live.set_paused(true);
             persist_paused(true);
@@ -487,6 +502,26 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_json_has_account_pause_counts() {
+        let st = Status {
+            started: Instant::now(),
+            passes: 0,
+            state: "idle",
+            last: None,
+            failures: 0,
+            watching: 0,
+            watch_failed: vec![],
+            poll_interval: 30,
+            links: 0,
+            next_poll_epoch: 0,
+        };
+        let live = Live::new(false);
+        let v = status_json_with(&st, &live, (1, 3));
+        assert_eq!((v["accounts_paused"].as_i64(), v["accounts_total"].as_i64()), (Some(1), Some(3)));
+        assert_eq!(v["paused"], json!(false), "global pause is separate");
+    }
 
     #[test]
     fn hms_format() {

@@ -13,7 +13,7 @@ pub(super) fn disk_free(path: &str) -> Option<u64> {
 
 pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let conn = db(ctx)?;
-    let mut st = daemon::status_json(&daemon::lock(&ctx.shared), &ctx.live);
+    let mut st = daemon::status_json(&ctx.shared, &ctx.live);
     let reports: Vec<Value> = st["last_pass"]["result"]["reports"].as_array().cloned().unwrap_or_default();
     let mut links = config::links(&conn).map_err(|e| (500, e))?;
     links.extend(config::pick_links(&conn).map_err(|e| (500, e))?);
@@ -92,7 +92,7 @@ pub(super) fn api_log_clear(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)
 pub(super) fn api_report(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let b = body_json(req)?;
     let conn = db(ctx)?;
-    let st = daemon::status_json(&daemon::lock(&ctx.shared), &ctx.live);
+    let st = daemon::status_json(&ctx.shared, &ctx.live);
     let r = crate::report::build(
         &conn,
         Some(&st),
@@ -106,7 +106,7 @@ pub(super) fn api_report(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
 /// Создаёт обращение через `gh`: только по нажатию кнопки, текст тот же, что человек видел в окне.
 pub(super) fn api_report_submit(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let b = body_json(req)?;
-    let st = daemon::status_json(&daemon::lock(&ctx.shared), &ctx.live);
+    let st = daemon::status_json(&ctx.shared, &ctx.live);
     let r = crate::report::build(&db(ctx)?, Some(&st), b["title"].as_str().unwrap_or(""), b["note"].as_str().unwrap_or(""), b["with_paths"].as_bool().unwrap_or(false));
     let url = crate::report::submit_gh(&r).map_err(|e| (502, e))?;
     Ok(json!({"ok": true, "url": url}))

@@ -797,6 +797,13 @@ pub fn is_account_paused(conn: &Connection, acc: i64) -> bool {
     get_raw(conn, &format!("paused.{acc}")).ok().flatten().as_deref() == Some("1")
 }
 
+/// (paused, total) over the accounts table; per-account pause only, the global flag is not counted.
+pub fn account_pause_counts(conn: &Connection) -> (i64, i64) {
+    let accs = accounts(conn).unwrap_or_default();
+    let paused = accs.iter().filter(|a| is_account_paused(conn, a.id)).count();
+    (paused as i64, accs.len() as i64)
+}
+
 pub fn set_account_paused(conn: &Connection, acc: i64, paused: bool) -> Result<(), String> {
     put_raw(conn, &format!("paused.{acc}"), if paused { "1" } else { "0" })
 }
