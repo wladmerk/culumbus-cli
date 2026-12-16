@@ -15,6 +15,9 @@ case "$arch" in
   *) echo "unknown architecture: $arch" >&2; exit 1 ;;
 esac
 ver="${ver#v}"
+if [ "${CULUMBUS_GOOGLE_CLIENT_ID:+1}" != "${CULUMBUS_GOOGLE_CLIENT_SECRET:+1}" ]; then
+  echo "warning: only one of CULUMBUS_GOOGLE_CLIENT_ID / CULUMBUS_GOOGLE_CLIENT_SECRET is set; a binary built in this environment has no built-in Google client" >&2
+fi
 here="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$out"; out="$(cd "$out" && pwd)"
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT

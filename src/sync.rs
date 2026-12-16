@@ -1040,7 +1040,7 @@ fn cycle_in(conn: &mut Connection, c: &CycleOpts, live: &Live, dir: &std::path::
             }
             Err(e) => {
                 if !c.dry_run {
-                    let st = if e.contains("invalid_grant") { "needs_reauth" } else { "error" };
+                    let st = if crate::auth::is_reauth_error(&e) { "needs_reauth" } else { "error" };
                     let _ = conn.execute("UPDATE accounts SET state=?2 WHERE id=?1", rusqlite::params![acc.id, st]);
                 }
                 failed.push((acc, e, links))

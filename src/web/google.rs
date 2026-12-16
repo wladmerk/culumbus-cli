@@ -7,14 +7,25 @@ pub(super) fn load_client(ctx: &Ctx) -> Result<crate::auth::Client, (u16, String
 }
 
 /// Fields of `/api/google` that depend on where the client comes from (pure, tested).
-pub(super) fn client_fields(user_file: Option<crate::auth::Client>, builtin: bool) -> Value {
-    let hint = user_file.as_ref().map(|c| c.id.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<String>());
-    json!({"client": user_file.is_some() || builtin, "client_builtin": builtin, "client_hint": hint})
+/// `user_file`: `None` = no client.json, `Some(Err)` = the file exists but is unusable. The built-in client counts
+/// only when there is no file at all (a bad file is never masked, see `auth::pick_client`).
+pub(super) fn client_fields(user_file: Option<Result<crate::auth::Client, String>>, builtin: bool) -> Value {
+    let file = user_file.is_some();
+    let ok = user_file.as_ref().and_then(|r| r.as_ref().ok());
+    let hint = ok.map(|c| c.id.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+    let err = user_file.as_ref().and_then(|r| r.as_ref().err()).map(|e| e.chars().take(200).collect::<String>());
+    let builtin_used = builtin && !file;
+    json!({"client": ok.is_some() || builtin_used, "client_builtin": builtin_used, "client_hint": hint,
+           "client_file": file, "client_error": err})
 }
 
 pub(super) fn api_google(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let conn = db(ctx)?;
-    let user = std::fs::read_to_string(ctx.dir.join("client.json")).ok().and_then(|t| crate::auth::load_client(&t).ok());
+    let user = match std::fs::read_to_string(ctx.dir.join("client.json")) {
+        Ok(t) => Some(crate::auth::load_client(&t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(Err(format!("cannot read client.json: {e}"))),
+    };
     let mut out = client_fields(user, crate::auth::builtin_client().is_some());
     let email: Option<String> = conn.query_row("SELECT email FROM accounts ORDER BY id LIMIT 1", [], |r| r.get(0)).ok().filter(|e: &String| e.contains('@'));
     out["ok"] = json!(true);
@@ -141,11 +152,17 @@ mod client_tests {
     fn client_fields_resolution() {
         let none = client_fields(None, false);
         assert_eq!((none["client"].as_bool(), none["client_builtin"].as_bool(), none["client_hint"].is_null()), (Some(false), Some(false), true));
+        assert_eq!((none["client_file"].as_bool(), none["client_error"].is_null()), (Some(false), true));
         let b = client_fields(None, true);
         assert_eq!((b["client"].as_bool(), b["client_builtin"].as_bool(), b["client_hint"].is_null()), (Some(true), Some(true), true), "hint only from the user's file");
-        let u = client_fields(Some(user()), true);
-        assert_eq!((u["client"].as_bool(), u["client_builtin"].as_bool()), (Some(true), Some(true)));
+        let u = client_fields(Some(Ok(user())), true);
+        assert_eq!((u["client"].as_bool(), u["client_builtin"].as_bool(), u["client_file"].as_bool()), (Some(true), Some(false), Some(true)), "a valid file replaces the built-in client");
         assert!(u["client_hint"].as_str().unwrap().ends_with("content.com"));
-        assert_eq!(client_fields(Some(user()), false)["client_builtin"], false);
+        assert_eq!(client_fields(Some(Ok(user())), false)["client_builtin"], false);
+        // corrupt file with a built-in client present: not masked, not reported as built-in
+        let bad = client_fields(Some(Err("expected value".into())), true);
+        assert_eq!((bad["client"].as_bool(), bad["client_builtin"].as_bool(), bad["client_file"].as_bool()), (Some(false), Some(false), Some(true)));
+        assert_eq!(bad["client_error"], "expected value");
+        assert!(bad["client_hint"].is_null());
     }
 }

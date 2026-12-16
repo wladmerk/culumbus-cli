@@ -11,6 +11,8 @@ pub struct GoogleInfo {
     pub client_hint: String,
     /// The application ships its own keys (`client_builtin` of the API).
     pub client_builtin: bool,
+    /// `client.json` exists but cannot be used (`client_error` of the API); empty when fine.
+    pub client_error: String,
     pub signed_in: bool,
     pub email: String,
     pub redirect: String,
@@ -33,6 +35,7 @@ pub fn parse_google(v: &Value) -> GoogleInfo {
         client: v.get("client").and_then(|x| x.as_bool()).unwrap_or(false),
         client_hint: text(v, "client_hint"),
         client_builtin: v.get("client_builtin").and_then(|x| x.as_bool()).unwrap_or(false),
+        client_error: text(v, "client_error"),
         signed_in: v.get("signed_in").and_then(|x| x.as_bool()).unwrap_or(false),
         email: text(v, "email"),
         redirect: text(v, "redirect"),
@@ -110,6 +113,11 @@ mod tests {
         assert!(c.builtin_only());
         let d = parse_google(&json!({"client": true, "client_builtin": true, "client_hint": "x.com"}));
         assert!(!d.builtin_only(), "a user file wins over the built-in client");
+        // corrupt client.json with a built-in client in the binary: the daemon says client=false, builtin=false + error
+        let e = parse_google(&json!({"client": false, "client_builtin": false, "client_hint": null, "client_file": true, "client_error": "expected value"}));
+        assert!(!e.builtin_only() && !e.client);
+        assert_eq!(e.client_error, "expected value");
+        assert!(parse_google(&json!({"client": true, "client_error": null})).client_error.is_empty());
     }
 
     #[test]

@@ -36,6 +36,7 @@ export component LoginPage inherits Rectangle {
     in property <bool> has-client: false;
     in property <bool> builtin: false;     // keys come only from the application itself (no user file)
     in property <string> client-hint;      // last characters of the saved client id
+    in property <string> client-error;     // non-empty: client.json exists but is unusable
     in property <bool> signed-in: false;
     in property <string> email;
     in property <string> redirect;         // redirect address shown at the bottom
@@ -94,6 +95,10 @@ export component LoginPage inherits Rectangle {
             if !root.builtin || root.editing: Card {
                 title: "1. Ключи приложения Google";
                 hint: "Ключи берутся из консоли Google Cloud (OAuth, тип «Приложение для ПК»)";
+                if root.client-error != "": Text {
+                    text: "Файл ключей client.json не читается: " + root.client-error + ". Введите ключи заново: они заменят файл.";
+                    color: T.warn; font-size: 13px; wrap: word-wrap;
+                }
                 if root.has-client && !root.builtin: HorizontalLayout {
                     spacing: 8px; alignment: start;
                     Rectangle {

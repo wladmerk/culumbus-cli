@@ -265,7 +265,7 @@ fn run_cycle_inner(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live
         }
         Err(e) => {
             failed = true;
-            state_now = if e.contains("invalid_grant") { "needs_reauth" } else { "error" };
+            state_now = if crate::auth::is_reauth_error(&e) { "needs_reauth" } else { "error" };
             log(&format!("pass failed ({state_now}): {e}"));
         }
     }

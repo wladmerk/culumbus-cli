@@ -219,7 +219,7 @@ pub fn has_client_in(dir: &Path) -> bool {
     dir.join("client.json").exists() || auth::builtin_client().is_some()
 }
 
-/// access token по сохранённому refresh token аккаунта Google. Ошибка с "invalid_grant": нужен `culumbus login`.
+/// access token по сохранённому refresh token аккаунта Google. Ошибка из `auth::is_reauth_error` (invalid_grant, invalid_client): нужен `culumbus login`.
 pub fn access_token_in(dir: &Path, id: i64) -> Result<String, String> {
     let rd = |p: PathBuf, what: &str| {
         std::fs::read_to_string(&p).map_err(|e| format!("{what} ({}): {e}; run `culumbus login`", p.display()))

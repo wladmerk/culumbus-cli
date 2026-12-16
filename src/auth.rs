@@ -59,8 +59,9 @@ pub fn builtin_client() -> Option<Client> {
 }
 
 /// Resolution order: the user's `client.json` text (if the file exists, it wins and must be valid), else the built-in client.
-/// Limit: a refresh token is bound to the client that issued it. If `client.json` appears later, refresh uses it and may
-/// fail with `invalid_client`/`invalid_grant`; that error is surfaced as is (no silent fallback, no retry loop).
+/// Limit: a refresh token is bound to the client that issued it. If the client changes after sign-in (own `client.json`
+/// saved over the built-in one, or the reverse), Google answers `invalid_client`/`unauthorized_client`/`invalid_grant`;
+/// all three count as "sign in again" (`is_reauth_error`), there is no silent fallback to the other client.
 pub fn pick_client(user_json: Option<&str>, builtin: Option<Client>) -> Result<Client, String> {
     match user_json {
         Some(t) => load_client(t),
@@ -236,12 +237,19 @@ pub fn finish(c: &Client, code: &str, redirect: &str, verifier: &str) -> Result<
     tokens(&j)
 }
 
+/// Does this refresh error mean the stored refresh token is unusable and the user must sign in again?
+/// `invalid_grant`: token revoked or expired. `invalid_client`/`unauthorized_client`: the token belongs to another OAuth client
+/// (the keys were switched between the built-in and the user's own after sign-in).
+pub fn is_reauth_error(err: &str) -> bool {
+    ["invalid_grant", "invalid_client", "unauthorized_client"].iter().any(|k| err.contains(k))
+}
+
 /// Временная ошибка (стоит повторить): сбой сервера 5xx, 429 или сеть. 4xx вроде `invalid_grant` не повторяем.
 pub fn retryable(err: &str) -> bool {
     err.starts_with('5') || err.starts_with("429") || !err.chars().next().map_or(false, |c| c.is_ascii_digit())
 }
 
-/// Новый access token по refresh token. Ошибка с "invalid_grant" = нужен повторный вход.
+/// Новый access token по refresh token. Ошибка, для которой `is_reauth_error` истинно, = нужен повторный вход.
 /// Временные сбои Google повторяются с нарастающей паузой (1, 2, 4, 8 с).
 pub fn refresh(c: &Client, refresh_token: &str) -> Result<String, String> {
     let form = [
@@ -284,6 +292,7 @@ mod tests {
         assert!(retryable("429: slow down"));
         assert!(retryable("Network Error: Connection refused"));
         assert!(!retryable("400: {\"error\": \"invalid_grant\"}"));
+        assert!(!retryable("401: {\"error\": \"invalid_client\"}"));
         assert!(!retryable("401: unauthorized"));
         assert!(!retryable("403: forbidden"));
     }
@@ -309,6 +318,16 @@ mod tests {
             parse_callback("GET /favicon.ico HTTP/1.1", "S").unwrap_err(),
             "no code"
         );
+    }
+
+    #[test]
+    fn reauth_errors() {
+        for e in ["400: {\"error\": \"invalid_grant\"}", "401: {\"error\":\"invalid_client\"}", "400: unauthorized_client: x"] {
+            assert!(is_reauth_error(e), "{e}");
+        }
+        for e in ["503: backend error", "network is unreachable", "429: rate limit", "400: invalid_request"] {
+            assert!(!is_reauth_error(e), "{e}");
+        }
     }
 
     #[test]

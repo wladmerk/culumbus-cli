@@ -555,10 +555,20 @@ fn google_keys_and_login_api() {
     let _ = std::fs::remove_dir_all(&d);
     let (c, _rx) = ctx(&d);
     let (_, v) = call(&c, "GET", "/api/google", "");
-    assert_eq!((v["client"].as_bool(), v["signed_in"].as_bool()), (Some(false), Some(false)));
-    assert_eq!(v["client_builtin"].as_bool(), Some(crate::auth::builtin_client().is_some()));
-    // без ключей войти нельзя
+    let builtin = crate::auth::builtin_client().is_some();
+    assert_eq!((v["client"].as_bool(), v["signed_in"].as_bool()), (Some(builtin), Some(false)));
+    assert_eq!(v["client_builtin"].as_bool(), Some(builtin));
+    assert_eq!(v["client_file"].as_bool(), Some(false));
+    // без ключей войти нельзя (со встроенным клиентом можно)
+    assert_eq!(call(&c, "POST", "/api/google/login/start", "").0, if builtin { 200 } else { 400 });
+    // битый client.json: не маскируется встроенным клиентом, показывается ошибка
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("client.json"), "{ not json").unwrap();
+    let (_, v) = call(&c, "GET", "/api/google", "");
+    assert_eq!((v["client"].as_bool(), v["client_builtin"].as_bool(), v["client_file"].as_bool()), (Some(false), Some(false), Some(true)), "{v}");
+    assert!(v["client_error"].as_str().is_some_and(|e| !e.is_empty()) && v["client_hint"].is_null(), "{v}");
     assert_eq!(call(&c, "POST", "/api/google/login/start", "").0, 400);
+    std::fs::remove_file(d.join("client.json")).unwrap();
     // клиент не того типа: понятное объяснение
     let (st, v) = call(&c, "POST", "/api/google/client", &json!({"json": r#"{"web":{"client_id":"a","client_secret":"b"}}"#}).to_string());
     assert_eq!(st, 400);

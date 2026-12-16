@@ -99,6 +99,7 @@ export component MainWindow inherits Window {
     in property <bool> lg-has-client;
     in property <bool> lg-builtin;
     in property <string> lg-hint;
+    in property <string> lg-error;
     in property <bool> lg-signed;
     in property <string> lg-email;
     in property <string> lg-redirect;
@@ -294,6 +295,7 @@ export component MainWindow inherits Window {
                 has-client: root.lg-has-client;
                 builtin: root.lg-builtin;
                 client-hint: root.lg-hint;
+                client-error: root.lg-error;
                 signed-in: root.lg-signed;
                 email: root.lg-email;
                 redirect: root.lg-redirect;
