@@ -792,3 +792,39 @@ fn every_interface_string_is_translated() {
     }
 }
 
+
+#[test]
+fn link_local_dir_is_normalized_and_checked_against_other_roots() {
+    let d = std::env::temp_dir().join(format!("culumbus-web21-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    fixture(&c);
+    let base = "/tmp/culumbus-web21-x";
+    let _ = std::fs::remove_dir_all(base);
+    let second = {
+        let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+        let s = config::ensure_account(&conn, "second@x.test").unwrap();
+        config::put_raw(&conn, "root.1", &format!("{base}/R1")).unwrap();
+        config::put_raw(&conn, &format!("root.{s}"), &format!("{base}/R2")).unwrap();
+        s
+    };
+    let add = |local: &str| call(&c, "POST", "/api/links", &format!(r#"{{"drive_path":"c folder","account":1,"local_dir":"{local}"}}"#));
+    // inside the root of another account, and equal to it: refused, nothing created
+    let (st, v) = add(&format!("{base}/R2/C"));
+    assert_eq!(st, 400);
+    assert!(v["error"].as_str().unwrap().contains(&format!("overlaps the root of account {second}")), "{v}");
+    assert_eq!(add(&format!("{base}/R2")).0, 400);
+    assert!(!std::path::Path::new(&format!("{base}/R2")).exists());
+    // `..` leading into the other root is caught after normalization
+    assert_eq!(add(&format!("{base}/R1/Docs/../../R2/C")).0, 400);
+    assert!(!std::path::Path::new(&format!("{base}/R2")).exists());
+    // relative path: refused
+    assert_eq!(add("rel/dir").0, 400);
+    // `..`, `.` and `//` are normalized; no stray folder is created
+    let (st, v) = add(&format!("{base}/R1//Docs/../C/."));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["link"]["local_dir"], format!("{base}/R1/C"));
+    assert!(std::path::Path::new(&format!("{base}/R1/C")).is_dir());
+    assert!(!std::path::Path::new(&format!("{base}/R1/Docs")).exists());
+    let _ = std::fs::remove_dir_all(base);
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -21,6 +21,8 @@ pub(super) fn api_link_add(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)>
             format!("{}/{dp}", root.trim_end_matches('/'))
         }
     };
+    let local = config::normalize_local_dir(&local).map_err(|e| (400, e))?;
+    config::check_local_vs_other_roots(&conn, &local, acc).map_err(|e| (400, e))?;
     let mut rels: Vec<String> = vec![];
     for x in b["exclude"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
         let n = config::normalize_drive_path(x.as_str().unwrap_or("")).map_err(|e| (400, e))?;

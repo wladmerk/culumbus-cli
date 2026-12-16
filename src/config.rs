@@ -501,6 +501,23 @@ fn check_root_overlap(conn: &Connection, v: &str, skip: Option<i64>) -> Result<(
     Ok(())
 }
 
+/// Normalizes a link's local folder (absolute path required, `.`/`..`/`//` resolved lexically).
+pub fn normalize_local_dir(value: &str) -> Result<String, String> {
+    if !Path::new(value).is_absolute() {
+        return Err(format!("{value}: the local folder must be an absolute path"));
+    }
+    let v = normalize_lexical(Path::new(value));
+    if v.is_empty() {
+        return Err("`/` cannot be a local folder".into());
+    }
+    Ok(v)
+}
+
+/// A local folder must not equal or nest with the root of any account other than `acc`.
+pub fn check_local_vs_other_roots(conn: &Connection, local: &str, acc: i64) -> Result<(), String> {
+    check_root_overlap(conn, local, Some(acc))
+}
+
 fn set_normalized_root(value: &str) -> Result<String, String> {
     let p = Path::new(value);
     let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map_err(|x| x.to_string())?.join(p) };
