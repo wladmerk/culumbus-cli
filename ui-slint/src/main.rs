@@ -137,7 +137,7 @@ fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>
         .collect();
     model.set_vec(rows);
     let ops = st.ops();
-    changes.set_vec(summary(&ops, &st.tree).into_iter().map(|l| ChangeRow { kind: l.kind, text: l.text.into() }).collect::<Vec<_>>());
+    changes.set_vec(summary(&ops, &st.tree, &st.pending).into_iter().map(|l| ChangeRow { kind: l.kind, text: l.text.into(), path: l.path.into(), local: l.local.into(), can_pick: l.can_pick }).collect::<Vec<_>>());
     let bytes = download_bytes(&ops, &st.tree);
     ui.set_folders_download(if bytes > 0 { fmt_size(bytes) } else { String::new() }.into());
     let (note, kind) = match space_warning(bytes, st.disk_free) {
@@ -585,6 +585,15 @@ fn main() {
     {
         let (ui_w, folders, tree_model) = (ui.as_weak(), folders.clone(), tree_model.clone());
         let (changes_model, result) = (changes_model.clone(), result.clone());
+        ui.on_folders_reset_local(move |path| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            folders.borrow_mut().pending.clear_local(path.as_str());
+            refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+        });
+    }
+    {
+        let (ui_w, folders, tree_model) = (ui.as_weak(), folders.clone(), tree_model.clone());
+        let (changes_model, result) = (changes_model.clone(), result.clone());
         ui.on_folders_cancel(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             folders.borrow_mut().cancel();
@@ -750,7 +759,11 @@ fn main() {
     // CULUMBUS_CHECK=path1,path2: tick these tree paths once the root is loaded; CULUMBUS_APPLY=1: then press Apply
     let debug_checks: Vec<String> = std::env::var("CULUMBUS_CHECK").map(|v| v.split(',').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default();
     let debug_apply = std::env::var("CULUMBUS_APPLY").is_ok();
-    let debug_done = Cell::new(false);
+    // CULUMBUS_PICK=<drive path>: after the ticks open the folder dialog for it; CULUMBUS_PICK_CHOOSE=<abs path>: after its first listing choose that folder (then APPLY runs)
+    let debug_pick = std::env::var("CULUMBUS_PICK").ok().filter(|p| !p.is_empty());
+    let debug_choose = std::env::var("CULUMBUS_PICK_CHOOSE").ok().filter(|p| !p.is_empty());
+    let (dbg_picker, dbg_dirs) = (picker.clone(), dirs_model.clone());
+    let debug_done = Cell::new(0u8);
     let timer = slint::Timer::default();
     {
         let (ui_w, selected, last, eff_sel) = (ui.as_weak(), selected.clone(), last.clone(), eff_sel.clone());
@@ -934,13 +947,29 @@ fn main() {
                 }
             }
             // debug hooks (see above): run the same callbacks once, after the root has loaded
-            if !debug_done.get() && !debug_checks.is_empty() && !folders.borrow().rows().is_empty() {
-                debug_done.set(true);
+            if debug_done.get() == 0 && (!debug_checks.is_empty() || debug_pick.is_some()) && !folders.borrow().rows().is_empty() {
+                debug_done.set(1);
                 for p in &debug_checks {
                     ui.invoke_folders_toggle_check(p.as_str().into());
                 }
-                if debug_apply {
+                if let Some(p) = &debug_pick {
+                    ui.invoke_folders_pick_local(p.as_str().into());
+                } else if debug_apply {
                     ui.invoke_folders_apply();
+                }
+            }
+            if debug_done.get() == 1 && debug_pick.is_some() {
+                let ready = { let st = dbg_picker.borrow(); st.open && !st.busy && !st.listing.path.is_empty() };
+                if ready {
+                    debug_done.set(2);
+                    if let Some(c) = &debug_choose {
+                        let target = dbg_picker.borrow().target.clone();
+                        folders.borrow_mut().pending.set_local(&target, c);
+                        dbg_picker.borrow_mut().close();
+                        refresh_picker(&ui, &dbg_picker.borrow(), &dbg_dirs);
+                        refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+                        if debug_apply { ui.invoke_folders_apply(); }
+                    }
                 }
             }
         });

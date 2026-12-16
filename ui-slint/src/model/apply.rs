@@ -34,15 +34,19 @@ pub fn plan_requests(ops: &Ops, pending: &Pending, account: i64) -> Result<Vec<R
 
 /// kind: 0 add, 1 remove, 2 exclude, 3 include.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SummaryLine { pub kind: i32, pub text: String }
+pub struct SummaryLine { pub kind: i32, pub text: String, pub path: String, pub local: String, pub can_pick: bool }
 
 /// One line per action; wording as in the web panel (the path is shown, as there).
-pub fn summary(ops: &Ops, tree: &TreeState) -> Vec<SummaryLine> {
+pub fn summary(ops: &Ops, tree: &TreeState, pending: &Pending) -> Vec<SummaryLine> {
     let name = |p: &String| tree.nodes.get(p).map_or(p.clone(), |n| n.path.clone());
     let mut out = Vec::new();
+    let local = |p: &String| pending.changes.get(p).filter(|c| c.mode == Mode::Custom).map(|c| c.local.clone()).unwrap_or_default();
     for (kind, label, list) in [(0, "Добавить", &ops.add), (1, "Убрать", &ops.remove),
                                 (2, "Исключить", &ops.exclude), (3, "Включить", &ops.include)] {
-        out.extend(list.iter().map(|p| SummaryLine { kind, text: format!("{label} «{}»", name(p)) }));
+        out.extend(list.iter().map(|p| SummaryLine {
+            kind, text: format!("{label} «{}»", name(p)), path: p.clone(),
+            local: if kind == 0 { local(p) } else { String::new() }, can_pick: kind == 0,
+        }));
     }
     out
 }
@@ -105,11 +109,20 @@ mod tests {
         let mut tree = TreeState::default();
         tree.nodes.insert(s("A"), Node { path: s("A"), name: s("A"), ..Node::default() });
         let ops = Ops { remove: vec![s("R")], exclude: vec![s("E")], add: vec![s("A")], include: vec![s("I")] };
-        let l = summary(&ops, &tree);
+        let l = summary(&ops, &tree, &Pending::default());
         assert_eq!(total(&ops), 4);
         assert_eq!(l.iter().map(|x| x.kind).collect::<Vec<_>>(), [0, 1, 2, 3]);
         assert_eq!(l[0].text, "Добавить «A»");
         assert_eq!(l[1].text, "Убрать «R»");
+    }
+
+    #[test]
+    fn summary_local_only_for_custom_add() {
+        let tree = TreeState::default();
+        let ops = ops_add("A");
+        let l = summary(&ops, &tree, &pend("A", Mode::Custom, "/home/u/X"));
+        assert_eq!((l[0].path.as_str(), l[0].local.as_str(), l[0].can_pick), ("A", "/home/u/X", true));
+        assert_eq!(summary(&ops, &tree, &pend("A", Mode::Root, "/ignored"))[0].local, "");
     }
 }
 

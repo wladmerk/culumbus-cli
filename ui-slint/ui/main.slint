@@ -122,6 +122,7 @@ export component MainWindow inherits Window {
     callback picker-choose();
     callback picker-cancel();
     callback folders-pick-local(string);
+    callback folders-reset-local(string);
 
     VerticalLayout {
         // account strip
@@ -237,6 +238,8 @@ export component MainWindow inherits Window {
                 result-text: root.folders-result;
                 apply() => { root.folders-apply(); }
                 cancel() => { root.folders-cancel(); }
+                pick-local(p) => { root.folders-pick-local(p); }
+                reset-local(p) => { root.folders-reset-local(p); }
                 toggle-check(p) => { root.folders-toggle-check(p); }
             }
         }

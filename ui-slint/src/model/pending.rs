@@ -74,6 +74,11 @@ impl Pending {
         }
     }
 
+    /// Back to the account root: Root mode with no local folder.
+    pub fn clear_local(&mut self, path: &str) {
+        if let Some(c) = self.changes.get_mut(path) { c.mode = Mode::Root; c.local.clear(); }
+    }
+
     pub fn classify(&self, tree: &TreeState) -> Ops {
         let mut ops = Ops::default();
         for (path, p) in &self.changes {
@@ -249,5 +254,13 @@ mod tests {
     #[test]
     fn parent_of_paths() {
         assert_eq!((parent_of("A"), parent_of("A/b"), parent_of("A/b/c")), ("", "A", "A/b"));
+    }
+
+    #[test]
+    fn clear_local_returns_to_root() {
+        let mut p = Pending::default();
+        p.changes.insert("A".into(), Change { want: true, mode: Mode::Custom, local: "/x".into() });
+        p.clear_local("A");
+        assert_eq!(p.changes["A"], Change { want: true, mode: Mode::Root, local: String::new() });
     }
 }
