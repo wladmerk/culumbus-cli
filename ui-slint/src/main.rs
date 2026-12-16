@@ -9,6 +9,7 @@ use pages::settings::{lang_code, SettingsState};
 use model::settings::conflict_value;
 use model::apply::Request;
 use model::google::{client_request, finish_request, open_url_request, parse_google, parse_start, start_request, GoogleInfo};
+use model::conflicts::parse_conflicts;
 use model::log::{parse_events, Page};
 use serde_json::{json, Value};
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::{mpsc::{channel, Sender}, Arc}, time::Duration};
@@ -24,6 +25,8 @@ use model::tree::Children;
 type Loaded = (i64, String, Result<Children, String>);
 /// Result of a journal load: (account, append to the list, page or error text).
 type LogLoaded = (i64, bool, Result<Page, String>);
+/// Messages from conflict workers to the UI thread.
+enum ConfMsg { Conflicts(Result<Value, String>), Note(String) }
 /// Result of an apply run: (account, done labels, error labels).
 type Applied = (i64, Vec<String>, Vec<String>);
 
@@ -129,9 +132,12 @@ fn spawn_load(api: &Arc<Api>, tx: &Sender<Loaded>, account: i64, path: String) {
     });
 }
 
-fn refresh_journal(ui: &MainWindow, st: &JournalState, model: &VecModel<EventRow>) {
+fn refresh_journal(ui: &MainWindow, st: &JournalState, model: &VecModel<EventRow>, cm: &VecModel<ConflictRow>, pm: &VecModel<CopyRow>) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     model.set_vec(st.rows(now).into_iter().map(|r| EventRow { text: r.text.into(), detail: r.detail.into(), who: r.who.into(), ago: r.ago.into(), level: r.level }).collect::<Vec<_>>());
+    cm.set_vec(st.conflict_rows().into_iter().map(|c| ConflictRow { path: c.path.into(), info: c.info.into() }).collect::<Vec<_>>());
+    pm.set_vec(st.copy_rows(now).into_iter().map(|c| CopyRow { when: c.when.into(), path: c.path.into(), side: c.side.into(), size: c.size.into(), restorable: c.restorable }).collect::<Vec<_>>());
+    ui.set_journal_conflict_note(st.conflict_note.clone().into());
     ui.set_journal_notice(st.notice.clone().into());
     ui.set_journal_problems(st.problems_only);
     ui.set_journal_has_more(st.has_more());
@@ -143,6 +149,29 @@ fn spawn_log(api: &Arc<Api>, tx: &Sender<LogLoaded>, account: i64, query: String
     std::thread::spawn(move || {
         let res = api.get(&query).map(|v| parse_events(&v));
         let _ = tx.send((account, append, res));
+    });
+}
+
+/// Loads conflicts and saved copies in a worker thread.
+fn spawn_conflicts(api: &Arc<Api>, tx: &Sender<ConfMsg>) {
+    let (api, tx) = (api.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(ConfMsg::Conflicts(api.get(JournalState::conflicts_query())));
+    });
+}
+
+/// Posts a conflict action, then reloads conflicts and the journal; `ok_note` is shown on success.
+fn spawn_conflict_post(api: &Arc<Api>, ctx: &Sender<ConfMsg>, jtx: &Sender<LogLoaded>, account: i64, req: Request, ok_note: Option<&'static str>, log_q: String) {
+    let (api, ctx, jtx) = (api.clone(), ctx.clone(), jtx.clone());
+    std::thread::spawn(move || {
+        if let Err(e) = api.post_json(&req.path, &req.body) {
+            let _ = ctx.send(ConfMsg::Note(e));
+            return;
+        }
+        let _ = ctx.send(ConfMsg::Conflicts(api.get(JournalState::conflicts_query())));
+        if let Some(n) = ok_note { let _ = ctx.send(ConfMsg::Note(n.into())); }
+        let res = api.get(&log_q).map(|v| parse_events(&v));
+        let _ = jtx.send((account, false, res));
     });
 }
 
@@ -232,13 +261,19 @@ fn main() {
     let journal = Rc::new(RefCell::new(JournalState::default()));
     let journal_model = Rc::new(VecModel::<EventRow>::default());
     ui.set_journal_rows(ModelRc::from(journal_model.clone()));
+    let conflicts_model = Rc::new(VecModel::<ConflictRow>::default());
+    ui.set_journal_conflicts(ModelRc::from(conflicts_model.clone()));
+    let copies_model = Rc::new(VecModel::<CopyRow>::default());
+    ui.set_journal_copies(ModelRc::from(copies_model.clone()));
     let (jtx, jrx) = channel::<LogLoaded>();
+    let (ctx, crx) = channel::<ConfMsg>();
     {
         let (api, ui_w, journal, jm, jtx) = (api.clone(), ui.as_weak(), journal.clone(), journal_model.clone(), jtx.clone());
+        let (cm, pm) = (conflicts_model.clone(), copies_model.clone());
         ui.on_journal_toggle_problems(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let q = journal.borrow_mut().toggle_problems();
-            refresh_journal(&ui, &journal.borrow(), &jm);
+            refresh_journal(&ui, &journal.borrow(), &jm, &cm, &pm);
             spawn_log(&api, &jtx, journal.borrow().account, q, false);
         });
     }
@@ -261,6 +296,30 @@ fn main() {
                 let res = api.post_json("/api/log/clear", &json!({})).and_then(|_| api.get(&q)).map(|v| parse_events(&v));
                 let _ = jtx.send((account, false, res));
             });
+        });
+    }
+    {
+        let (api, ui_w, journal, jm, jtx, ctx) = (api.clone(), ui.as_weak(), journal.clone(), journal_model.clone(), jtx.clone(), ctx.clone());
+        let (cm, pm) = (conflicts_model.clone(), copies_model.clone());
+        ui.on_journal_resolve(move |path, choice| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let req = journal.borrow().resolve_request(&path, &choice);
+            match req {
+                Err(e) => { journal.borrow_mut().set_note(&e); refresh_journal(&ui, &journal.borrow(), &jm, &cm, &pm); }
+                Ok(req) => { let (acc, q) = { let st = journal.borrow(); (st.account, st.log_query(None)) }; spawn_conflict_post(&api, &ctx, &jtx, acc, req, None, q); }
+            }
+        });
+    }
+    {
+        let (api, ui_w, journal, jm, jtx, ctx) = (api.clone(), ui.as_weak(), journal.clone(), journal_model.clone(), jtx.clone(), ctx.clone());
+        let (cm, pm) = (conflicts_model.clone(), copies_model.clone());
+        ui.on_journal_restore(move |index| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let req = journal.borrow().restore_request(index.max(0) as usize);
+            match req {
+                Err(e) => { journal.borrow_mut().set_note(&e); refresh_journal(&ui, &journal.borrow(), &jm, &cm, &pm); }
+                Ok(req) => { let (acc, q) = { let st = journal.borrow(); (st.account, st.log_query(None)) }; spawn_conflict_post(&api, &ctx, &jtx, acc, req, Some("Копия восстановлена"), q); }
+            }
         });
     }
     let settings = Rc::new(RefCell::new(SettingsState::default()));
@@ -483,6 +542,7 @@ fn main() {
         let (api, folders, tree_model) = (api.clone(), folders.clone(), tree_model.clone());
         let (changes_model, result) = (changes_model.clone(), result.clone());
         let (journal, journal_model, jtx) = (journal.clone(), journal_model.clone(), jtx.clone());
+        let (conflicts_model, copies_model, ctx) = (conflicts_model.clone(), copies_model.clone(), ctx.clone());
         let mut ticks = 0u32;
         let (settings, stx) = (settings.clone(), stx.clone());
         let (login, gtx) = (login.clone(), gtx.clone());
@@ -527,12 +587,14 @@ fn main() {
                 ticks += 1;
                 if journal.borrow().account != sel {
                     journal.borrow_mut().reset(sel);
-                    refresh_journal(&ui, &journal.borrow(), &journal_model);
+                    refresh_journal(&ui, &journal.borrow(), &journal_model, &conflicts_model, &copies_model);
                     spawn_log(&api, &jtx, sel, journal.borrow().log_query(None), false);
+                    spawn_conflicts(&api, &ctx);
                     ticks = 0;
                 } else if ticks >= 40 {
                     ticks = 0;
                     spawn_log(&api, &jtx, sel, journal.borrow().log_query(None), false);
+                    spawn_conflicts(&api, &ctx);
                 }
             } else {
                 ticks = 0;
@@ -543,8 +605,15 @@ fn main() {
                         Ok(page) => journal.borrow_mut().apply_page(page, append),
                         Err(e) => journal.borrow_mut().notice = format!("Не удалось загрузить журнал: {e}"),
                     }
-                    refresh_journal(&ui, &journal.borrow(), &journal_model);
+                    refresh_journal(&ui, &journal.borrow(), &journal_model, &conflicts_model, &copies_model);
                 }
+            }
+            while let Ok(msg) = crx.try_recv() {
+                match msg {
+                    ConfMsg::Conflicts(Ok(v)) => journal.borrow_mut().apply_conflicts(parse_conflicts(&v)),
+                    ConfMsg::Conflicts(Err(e)) | ConfMsg::Note(e) => journal.borrow_mut().set_note(&e),
+                }
+                refresh_journal(&ui, &journal.borrow(), &journal_model, &conflicts_model, &copies_model);
             }
             // settings: load on first open, then every 10 s while open (the interval field is only reset by load/save)
             if ui.get_page() == "settings" {
@@ -671,4 +740,33 @@ fn main() {
         });
     }
     ui.run().expect("run");
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use i_slint_backend_testing::ElementHandle;
+
+    #[test]
+    fn journal_blocks_have_height() {
+        // Element lookup needs debug info (enabled in build.rs).
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = MainWindow::new().unwrap();
+        ui.set_page("journal".into());
+        ui.set_journal_conflicts(ModelRc::new(VecModel::from(vec![ConflictRow { path: "a/Plan.xlsx".into(), info: "x".into() }])));
+        ui.set_journal_copies(ModelRc::new(VecModel::from(vec![
+            CopyRow { when: "1".into(), path: "r".into(), side: "компьютер".into(), size: "1".into(), restorable: true },
+            CopyRow { when: "1".into(), path: "n".into(), side: "облако".into(), size: "0".into(), restorable: false },
+        ])));
+        // the size of the real window in the snapshots
+        ui.window().set_size(slint::LogicalSize::new(750.0, 480.0));
+        ui.show().unwrap();
+        for id in ["JournalPage::conflicts-box", "JournalPage::copies-box"] {
+            let found: Vec<_> = ElementHandle::find_by_element_id(&ui, id).collect();
+            assert_eq!(found.len(), 1, "{id} must exist when its model is non-empty");
+            let (pos, size) = (found[0].absolute_position(), found[0].size());
+            assert!(size.height > 40.0, "{id} has no height: {size:?}");
+            assert!(pos.y + size.height <= 480.0, "{id} is pushed out of the window: {pos:?} {size:?}");
+        }
+    }
 }

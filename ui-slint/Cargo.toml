@@ -21,3 +21,6 @@ path = "src/main.rs"
 opt-level = "s"
 lto = true
 strip = true
+
+[dev-dependencies]
+i-slint-backend-testing = "1.19"

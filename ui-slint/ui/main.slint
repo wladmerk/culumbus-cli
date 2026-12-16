@@ -3,7 +3,7 @@
 import { ListView } from "std-widgets.slint";
 import { T } from "theme.slint";
 import { RailItem } from "components.slint";
-import { Acc, LinkRow, TreeRow, ChangeRow, EventRow } from "types.slint";
+import { Acc, LinkRow, TreeRow, ChangeRow, EventRow, ConflictRow, CopyRow } from "types.slint";
 import { AccountStrip } from "account-strip.slint";
 import { StatusPage } from "pages/status.slint";
 import { JournalPage } from "pages/journal.slint";
@@ -12,7 +12,7 @@ import { HelpPage } from "pages/help.slint";
 import { FoldersPage } from "pages/folders.slint";
 import { LoginPage } from "pages/login.slint";
 
-export { Acc, LinkRow, ChangeRow, EventRow }
+export { Acc, LinkRow, ChangeRow, EventRow, ConflictRow, CopyRow }
 
 export component MainWindow inherits Window {
     title: "Culumbus";
@@ -47,6 +47,9 @@ export component MainWindow inherits Window {
     in property <string> journal-notice;
     in property <bool> journal-problems;
     in property <bool> journal-has-more;
+    in property <[ConflictRow]> journal-conflicts;
+    in property <[CopyRow]> journal-copies;
+    in property <string> journal-conflict-note;
     // Settings page
     in property <int> s-conflict;
     in property <string> s-poll;
@@ -75,6 +78,8 @@ export component MainWindow inherits Window {
     callback journal-toggle-problems();
     callback journal-clear();
     callback journal-more();
+    callback journal-resolve(string, string);
+    callback journal-restore(int);
     callback folders-apply();
     callback folders-cancel();
     callback folders-toggle-open(string);
@@ -121,6 +126,11 @@ export component MainWindow inherits Window {
                 notice: root.journal-notice;
                 problems-only: root.journal-problems;
                 has-more: root.journal-has-more;
+                conflicts: root.journal-conflicts;
+                copies: root.journal-copies;
+                conflict-note: root.journal-conflict-note;
+                resolve(p, c) => { root.journal-resolve(p, c); }
+                restore(i) => { root.journal-restore(i); }
                 toggle-problems() => { root.journal-toggle-problems(); }
                 clear-log() => { root.journal-clear(); }
                 load-more() => { root.journal-more(); }

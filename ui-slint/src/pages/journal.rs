@@ -208,6 +208,26 @@ mod tests {
     }
 
     #[test]
+    fn real_daemon_reply_gives_rows() {
+        use crate::model::conflicts::parse_conflicts;
+        // Trimmed copy of a real `GET /api/conflicts` reply (extra keys included on purpose).
+        let v: serde_json::Value = serde_json::from_str(r#"{"copies":[
+            {"dir":"/x/local","path":"Report.docx","restorable":true,"side":"local","size":1400,"ts":1797378722},
+            {"dir":"/x/cloud","path":"Notes.txt","restorable":true,"side":"cloud","size":0,"ts":1797378722}],
+            "dir":"/x","ok":true,"pending":[{"choice":null,"cloud_modified":1797380522,"cloud_size":14336,
+            "detected_at":1797379922,"drive_path":"2.Thema/Plan.xlsx","kind":"both_changed","link":"2.Thema",
+            "local_mtime":1797380522,"local_size":12288,"path":"Plan.xlsx"}]}"#).unwrap();
+        let c = parse_conflicts(&v);
+        assert_eq!((c.pending.len(), c.copies.len()), (1, 2));
+        let mut s = JournalState::default();
+        s.apply_conflicts(c);
+        assert_eq!(s.conflict_rows().len(), 1);
+        let r = s.copy_rows(1_797_379_000);
+        assert_eq!(r.len(), 2);
+        assert!(r[0].restorable && !r[1].restorable, "0 B copy is not restorable");
+    }
+
+    #[test]
     fn resolve_and_restore_requests() {
         let s = sample();
         let r = s.resolve_request("a.txt", "local").unwrap();

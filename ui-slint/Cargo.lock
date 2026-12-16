@@ -909,6 +909,7 @@ dependencies = [
 name = "culumbus-ui-slint"
 version = "0.0.1"
 dependencies = [
+ "i-slint-backend-testing",
  "serde_json",
  "slint",
  "slint-build",

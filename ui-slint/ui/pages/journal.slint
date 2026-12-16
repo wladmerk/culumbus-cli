@@ -121,7 +121,7 @@ export component JournalPage inherits Rectangle {
             }
         }
         // saved losing versions: fixed height, scrolls past 220px
-        if root.copies.length > 0: VerticalLayout {
+        if root.copies.length > 0: copies-box := VerticalLayout {
             spacing: 6px; vertical-stretch: 0;
             Text {
                 text: "Сохранённые копии (\{root.copies.length})";
