@@ -7,7 +7,11 @@ use super::tree::parse_node;
 use serde_json::{json, Value};
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct FileRow { pub name: String, pub path: String, pub size: i64, pub checked: bool, pub disabled: bool }
+pub struct FileRow {
+    pub name: String, pub path: String, pub size: i64, pub checked: bool, pub disabled: bool,
+    /// Node state (none | synced | excluded ...) and whether the file itself is the exclusion root.
+    pub state: String, pub exclusion_root: bool,
+}
 
 /// Keeps `folder == false` elements. checked = state "synced" (web: `cb.checked = n.state === 'synced'`: the
 /// folder's link covers it, or it is picked). disabled = excluded by a rule above the file (web: `excluded &&
@@ -16,7 +20,8 @@ pub fn parse_files(v: &Value) -> Vec<FileRow> {
     let Some(a) = v["children"].as_array() else { return vec![] };
     a.iter().map(parse_node).filter(|n| !n.folder).map(|n| {
         let disabled = (n.state == "excluded" && !n.exclusion_root) || (n.state == "none" && !n.path.contains('/'));
-        FileRow { checked: n.state == "synced", disabled, name: n.name, path: n.path, size: n.size }
+        FileRow { checked: n.state == "synced", disabled, name: n.name, path: n.path, size: n.size,
+            state: n.state, exclusion_root: n.exclusion_root }
     }).collect()
 }
 
@@ -61,7 +66,8 @@ mod tests {
     #[test]
     fn picked_and_unpicked() {
         let f = parse_files(&answer());
-        assert_eq!(f[0], FileRow { name: "a.txt".into(), path: "Docs/a.txt".into(), size: 10, checked: true, disabled: false });
+        assert_eq!(f[0], FileRow { name: "a.txt".into(), path: "Docs/a.txt".into(), size: 10, checked: true, disabled: false,
+            state: "synced".into(), exclusion_root: false });
         assert!(!f[1].checked && !f[1].disabled);
     }
     #[test]

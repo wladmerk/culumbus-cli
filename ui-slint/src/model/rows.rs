@@ -9,6 +9,8 @@ pub struct UiRow {
     pub path: String, pub name: String, pub depth: i32,
     pub has_children: bool, pub open: bool, pub checked: bool, pub disabled: bool,
     pub chip: String, pub chip_kind: i32,
+    /// 0 folder, 1 file, 2 files header, 3 "show more" (see `tree::Row`).
+    pub kind: i32, pub size: i64, pub files_total: i64, pub files_picked: i64, pub show_actions: bool, pub more: i64,
 }
 
 /// Chip text and kind, a port of `nodeChip` (pending and state branches).
@@ -34,6 +36,12 @@ pub fn chip_for(n: &Node, change: Option<&Change>) -> (String, i32) {
 /// Every visible folder row in `flatten()` order; rows without a node are skipped.
 pub fn build_rows(tree: &TreeState, pending: &Pending, busy: bool) -> Vec<UiRow> {
     tree.flatten().into_iter().filter_map(|row| {
+        if row.kind != 0 {
+            return Some(UiRow { path: row.path, name: row.name, depth: row.depth, checked: row.checked,
+                disabled: row.disabled || busy, chip_kind: 3, chip: row.chip, kind: row.kind, size: row.size,
+                files_total: row.files_total, files_picked: row.files_picked, show_actions: row.show_actions && !busy,
+                more: row.more, ..UiRow::default() });
+        }
         let node = tree.nodes.get(&row.path)?;
         let change = pending.changes.get(&row.path);
         // Same order as JS: own pending change first, then what an ancestor implies.
@@ -44,7 +52,7 @@ pub fn build_rows(tree: &TreeState, pending: &Pending, busy: bool) -> Vec<UiRow>
         };
         let (checked, disabled) = (pending.cur_checked(tree, node), pending.is_disabled(tree, node, busy));
         Some(UiRow { path: row.path, name: row.name, depth: row.depth, has_children: row.has_children,
-            open: row.open, checked, disabled, chip, chip_kind })
+            open: row.open, checked, disabled, chip, chip_kind, ..UiRow::default() })
     }).collect()
 }
 #[cfg(test)]

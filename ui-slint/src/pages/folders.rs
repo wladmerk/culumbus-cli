@@ -167,6 +167,8 @@ impl FoldersState {
     pub fn refresh_all(&mut self) -> Vec<String> {
         self.tree.nodes.clear();
         self.tree.kids.clear();
+        self.tree.files.clear();
+        self.tree.file_limit.clear();
         self.pending.changes.clear();
         self.notice = "Загрузка…".into();
         self.busy = false;

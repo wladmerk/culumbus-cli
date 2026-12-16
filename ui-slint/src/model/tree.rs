@@ -1,5 +1,6 @@
 //! Parsing of the daemon's `GET /api/tree` answer (see src/web/drive_tree.rs).
 
+use super::files::FileRow;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -156,17 +157,36 @@ pub struct TreeState {
     /// Parent path ("" for the root) -> paths of its child folders, in answer order.
     pub kids: HashMap<String, Vec<String>>,
     pub open: HashSet<String>,
+    /// Folder path -> its loaded files (kept apart from `nodes`, so they never reach the "Изменения" summary).
+    pub files: HashMap<String, Vec<FileRow>>,
+    /// Folder path -> shown file count; absent means `FILE_LIMIT`.
+    pub file_limit: HashMap<String, usize>,
 }
 
-/// One visible line of the folder tree.
-#[derive(Clone, Debug, PartialEq)]
+pub const FILE_LIMIT: usize = 100;
+pub const FILE_STEP: usize = 200;
+
+/// One visible line of the folder tree. kind: 0 folder, 1 file, 2 files header, 3 "show more".
+/// Folder rows use `has_children`/`open`/`state`; file rows `checked`/`disabled`/`size`/`chip`;
+/// header rows `files_total`/`files_picked`/`show_actions` (path = folder); "show more" rows `more` (path = folder).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
+    pub kind: i32,
     pub path: String,
     pub name: String,
     pub depth: i32,
     pub has_children: bool,
     pub open: bool,
     pub state: String,
+    pub checked: bool,
+    pub disabled: bool,
+    pub size: i64,
+    /// File chip text ("" for none) and kind (3 idle).
+    pub chip: String,
+    pub files_total: i64,
+    pub files_picked: i64,
+    pub show_actions: bool,
+    pub more: i64,
 }
 
 impl TreeState {
@@ -177,6 +197,22 @@ impl TreeState {
         }
         let folders = c.nodes.iter().filter(|n| n.folder).map(|n| n.path.clone()).collect();
         self.kids.insert(parent.to_string(), folders);
+    }
+
+    /// Stores the files of folder `parent` (replaces earlier ones).
+    pub fn apply_files(&mut self, parent: &str, files: Vec<FileRow>) {
+        self.files.insert(parent.to_string(), files);
+    }
+
+    /// True when `path` is open, has files and they are not loaded yet.
+    pub fn needs_files(&self, path: &str) -> bool {
+        self.open.contains(path) && self.nodes.get(path).is_some_and(|n| n.has_files) && !self.files.contains_key(path)
+    }
+
+    /// "Показать ещё": raises the shown file count of `path` by `FILE_STEP`.
+    pub fn show_more_files(&mut self, path: &str) {
+        let lim = self.file_limit.get(path).copied().unwrap_or(FILE_LIMIT);
+        self.file_limit.insert(path.to_string(), lim + FILE_STEP);
     }
 
     /// Flips the expanded state of `path`; returns true when it is now open.
@@ -208,11 +244,39 @@ impl TreeState {
             let open = self.open.contains(path);
             out.push(Row {
                 path: path.clone(), name: n.name, depth, has_children: n.has_children,
-                open, state: n.state,
+                open, state: n.state, ..Row::default()
             });
             if open {
                 self.push_rows(path, depth + 1, out);
+                self.push_files(path, depth + 1, out);
             }
+        }
+    }
+
+    /// Header, file rows and "show more" of one open folder (port of `fileRows`).
+    fn push_files(&self, path: &str, depth: i32, out: &mut Vec<Row>) {
+        let Some(all) = self.files.get(path).filter(|f| !f.is_empty()) else { return };
+        let n = self.nodes.get(path).cloned().unwrap_or_default();
+        // A folder connected as a whole: files are excluded one by one, "select all" makes no sense.
+        let whole = n.state == "synced" || n.state == "excluded" || (n.state == "partial" && !n.contains_links);
+        if !whole {
+            let picked = all.iter().filter(|f| f.checked).count() as i64;
+            out.push(Row { kind: 2, path: path.into(), depth, files_total: all.len() as i64, files_picked: picked,
+                show_actions: true, ..Row::default() });
+        }
+        let lim = self.file_limit.get(path).copied().unwrap_or(FILE_LIMIT);
+        for f in all.iter().take(lim) {
+            let chip = match (f.state.as_str(), f.exclusion_root) {
+                ("excluded", true) => "Исключён",
+                ("excluded", false) => "Исключён выше",
+                ("none", _) => "не синхронизируется",
+                _ => "",
+            };
+            out.push(Row { kind: 1, path: f.path.clone(), name: f.name.clone(), depth, checked: f.checked,
+                disabled: f.disabled, size: f.size, chip: chip.into(), ..Row::default() });
+        }
+        if all.len() > lim {
+            out.push(Row { kind: 3, path: path.into(), depth, more: (all.len() - lim) as i64, ..Row::default() });
         }
     }
 }
@@ -237,7 +301,7 @@ mod state_tests {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.depth == 0));
         assert_eq!(rows[1], Row { path: "B".into(), name: "B".into(), depth: 0, has_children: true,
-            open: false, state: "synced".into() });
+            open: false, state: "synced".into(), ..Row::default() });
         assert!(t.nodes.contains_key("f.txt"));
     }
 
@@ -255,5 +319,80 @@ mod state_tests {
         assert!(!t.needs_load("A"));
         assert!(!t.toggle_open("A"));
         assert_eq!(t.flatten().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fr(name: &str, checked: bool) -> FileRow {
+        FileRow { name: name.into(), path: format!("A/{name}"), size: 5, checked, state: if checked { "synced" } else { "none" }.into(), ..FileRow::default() }
+    }
+    fn tree(state: &str, contains_links: bool, files: Vec<FileRow>) -> TreeState {
+        let mut t = TreeState::default();
+        t.apply_children("", &parse_children(&json!({"children": [{"name": "A", "path": "A", "folder": true,
+            "has_files": true, "has_children": true, "state": state, "contains_links": contains_links}]})));
+        t.apply_children("A", &parse_children(&json!({"children": [{"name": "S", "path": "A/S", "folder": true}]})));
+        t.open.insert("A".into());
+        t.apply_files("A", files);
+        t
+    }
+    fn kinds(t: &TreeState) -> Vec<i32> { t.flatten().iter().map(|r| r.kind).collect() }
+
+    #[test]
+    fn subfolders_then_header_then_files() {
+        let t = tree("none", false, vec![fr("a", true), fr("b", false)]);
+        assert_eq!(kinds(&t), vec![0, 0, 2, 1, 1]);
+        let rows = t.flatten();
+        assert_eq!((rows[2].files_total, rows[2].files_picked, rows[2].show_actions, rows[2].depth), (2, 1, true, 1));
+        assert_eq!((rows[3].path.as_str(), rows[3].checked, rows[3].chip.as_str()), ("A/a", true, ""));
+        assert_eq!(rows[4].chip, "не синхронизируется");
+    }
+    #[test]
+    fn limit_and_show_more() {
+        let files = (0..150).map(|i| fr(&format!("f{i}"), false)).collect();
+        let mut t = tree("none", false, files);
+        let rows = t.flatten();
+        assert_eq!(rows.iter().filter(|r| r.kind == 1).count(), 100);
+        assert_eq!((rows.last().unwrap().kind, rows.last().unwrap().more), (3, 50));
+        t.show_more_files("A");
+        assert_eq!(t.flatten().iter().filter(|r| r.kind == 1).count(), 150);
+        assert!(!kinds(&t).contains(&3));
+    }
+    #[test]
+    fn whole_folder_hides_header() {
+        for (st, cl) in [("synced", false), ("excluded", false), ("partial", false)] {
+            assert_eq!(kinds(&tree(st, cl, vec![fr("a", true)])), vec![0, 0, 1], "{st}");
+        }
+        assert_eq!(kinds(&tree("partial", true, vec![fr("a", true)])), vec![0, 0, 2, 1]);
+    }
+    #[test]
+    fn picked_counter() {
+        let t = tree("none", false, vec![fr("a", true), fr("b", true), fr("c", false)]);
+        let h = &t.flatten()[2];
+        assert_eq!((h.files_total, h.files_picked), (3, 2));
+    }
+    #[test]
+    fn closed_folder_shows_no_files() {
+        let mut t = tree("none", false, vec![fr("a", true)]);
+        t.open.clear();
+        assert_eq!(kinds(&t), vec![0]);
+    }
+    #[test]
+    fn needs_files_lazy() {
+        let mut t = tree("none", false, vec![]);
+        t.files.clear();
+        assert!(t.needs_files("A"));
+        t.apply_files("A", vec![]);
+        assert!(!t.needs_files("A"));
+        assert!(!t.needs_files("A/S")); // not open, no has_files
+        assert_eq!(kinds(&t), vec![0, 0]); // loaded but empty: no header
+    }
+    #[test]
+    fn files_stay_out_of_nodes() {
+        let t = tree("none", false, vec![fr("a", true)]);
+        assert!(!t.nodes.contains_key("A/a"));
     }
 }
