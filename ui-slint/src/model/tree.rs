@@ -1,6 +1,6 @@
 //! Parsing of the daemon's `GET /api/tree` answer (see src/web/drive_tree.rs).
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// One Drive row. Missing answer fields become "", 0 or false.
@@ -56,6 +56,30 @@ pub fn parse_children(v: &Value) -> Children {
     Children { nodes, root: text(v, "root"), disk_free: v["disk_free"].as_i64() }
 }
 
+/// Loose files of the Drive root (`root_files` in the root answer) and their sync link.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RootFiles {
+    pub enabled: bool,
+    pub local_dir: String,
+    pub count: i64,
+    pub size: i64,
+}
+
+/// Reads `root_files` from a whole `/api/tree` answer; None when the key is absent.
+pub fn parse_root_files(v: &Value) -> Option<RootFiles> {
+    let r = v.get("root_files")?;
+    Some(RootFiles { enabled: flag(r, "enabled"), local_dir: text(r, "local_dir"), count: int(r, "count"), size: int(r, "size") })
+}
+
+/// Request that switches syncing of the loose root files on or off for `account`.
+pub fn root_files_request(account: i64, enabled: bool) -> super::apply::Request {
+    super::apply::Request {
+        path: "/api/rootfiles".into(),
+        body: json!({"account": account, "enabled": enabled}),
+        label: "root-files".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +120,31 @@ mod tests {
         let c = parse_children(&json!({"ok": true, "path": "A", "disk_free": null}));
         assert!(c.nodes.is_empty());
         assert_eq!((c.root.as_str(), c.disk_free), ("", None));
+    }
+
+    #[test]
+    fn root_files_block_is_read_from_the_whole_answer() {
+        let v = json!({"ok": true, "path": "", "children": [], "root_files":
+            {"enabled": true, "local_dir": "/h/x", "count": 3, "size": 40, "files": []}});
+        assert_eq!(parse_root_files(&v), Some(RootFiles { enabled: true, local_dir: "/h/x".into(), count: 3, size: 40 }));
+    }
+
+    #[test]
+    fn answer_without_root_files_gives_none() {
+        assert_eq!(parse_root_files(&json!({"ok": true, "children": []})), None);
+    }
+
+    #[test]
+    fn null_local_dir_becomes_empty() {
+        let v = json!({"root_files": {"enabled": false, "local_dir": null, "count": 0, "size": 0}});
+        assert_eq!(parse_root_files(&v).unwrap().local_dir, "");
+    }
+
+    #[test]
+    fn root_files_request_body() {
+        let r = root_files_request(2, true);
+        assert_eq!((r.path.as_str(), r.label.as_str()), ("/api/rootfiles", "root-files"));
+        assert_eq!(r.body, json!({"account": 2, "enabled": true}));
     }
 }
 
