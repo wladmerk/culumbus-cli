@@ -8,7 +8,7 @@ use pages::journal::JournalState;
 use pages::settings::{lang_code, SettingsState};
 use model::settings::conflict_value;
 use model::apply::Request;
-use model::google::{client_request, finish_request, open_url_request, parse_google, parse_start, start_request, GoogleInfo};
+use model::google::{logout_request, pause_request, client_request, finish_request, open_url_request, parse_google, parse_start, start_request, GoogleInfo};
 use model::conflicts::parse_conflicts;
 use model::log::{parse_events, Page};
 use serde_json::{json, Value};
@@ -70,6 +70,28 @@ slint::include_modules!();
 
 const COLORS: [u32; 6] = [0x4B50D6, 0xC2571A, 0x17794F, 0x8A3FB5, 0x1B7FA8, 0xB5334F];
 
+fn mail_of(s: &Snap, id: i64) -> String {
+    s.accounts.iter().find(|a| a.0 == id).map(|a| a.2.clone()).unwrap_or_default()
+}
+
+/// Runs an account request in a worker thread; busy flag on while it runs, error text into the notice.
+fn account_action(ui: &MainWindow, api: &Arc<Api>, req: Request, clear_notice: bool) {
+    ui.set_account_busy(true);
+    let (api, ui_w) = (api.clone(), ui.as_weak());
+    std::thread::spawn(move || {
+        let result = api.post_json(&req.path, &req.body);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            ui.set_account_busy(false);
+            match result {
+                Err(e) => ui.set_account_notice(e.into()),
+                Ok(_) if clear_notice => ui.set_account_notice("".into()),
+                Ok(_) => {}
+            }
+        });
+    });
+}
+
 /// Shows the snapshot and returns the account that is really selected.
 fn apply(ui: &MainWindow, s: &Snap, selected: i64) -> i64 {
     let sel = if s.accounts.iter().any(|a| a.0 == selected) { selected } else { s.accounts.first().map_or(0, |a| a.0) };
@@ -88,6 +110,12 @@ fn apply(ui: &MainWindow, s: &Snap, selected: i64) -> i64 {
     ui.set_version(SharedString::from(format!("culumbus {}", s.version)));
     ui.set_paused(s.paused);
     let bad = s.accounts.iter().find(|a| a.0 == sel).map_or(false, |a| a.3 == 2);
+    let info = s.acc_info.iter().find(|i| i.id == sel);
+    ui.set_account_mail(SharedString::from(mail_of(s, sel)));
+    ui.set_account_root(SharedString::from(info.map(|i| i.root.clone()).unwrap_or_default()));
+    ui.set_account_links(info.map_or(0, |i| i.links as i32));
+    ui.set_account_signed_in(info.map_or(true, |i| i.signed_in));
+    ui.set_account_paused(info.map_or(false, |i| i.paused));
     ui.set_account_problem(SharedString::from(if bad { "Нужно войти в этот аккаунт заново" } else { "" }));
     ui.set_connected(s.connected);
     // Status tiles: totals over all links, not per account
@@ -508,6 +536,21 @@ fn main() {
             std::thread::spawn(move || {
                 let _ = api.post(if paused { "/api/resume" } else { "/api/pause" });
             });
+        });
+    }
+    {
+        let (api, ui_w, eff_sel) = (api.clone(), ui.as_weak(), eff_sel.clone());
+        ui.on_account_toggle_pause(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let req = pause_request(eff_sel.get(), !ui.get_account_paused());
+            account_action(&ui, &api, req, false);
+        });
+    }
+    {
+        let (api, ui_w, eff_sel) = (api.clone(), ui.as_weak(), eff_sel.clone());
+        ui.on_account_logout(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            account_action(&ui, &api, logout_request(eff_sel.get()), true);
         });
     }
     {

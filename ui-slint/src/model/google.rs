@@ -61,6 +61,15 @@ pub fn logout_request(account: i64) -> Request {
     req("/api/google/logout", json!({ "account": account }), "google-logout")
 }
 
+/// `POST /api/pause` or `/api/resume` for one account id.
+pub fn pause_request(account: i64, pause: bool) -> Request {
+    if pause {
+        req("/api/pause", json!({ "account": account }), "account-pause")
+    } else {
+        req("/api/resume", json!({ "account": account }), "account-resume")
+    }
+}
+
 /// `POST /api/open-url`: the daemon opens the address in the desktop browser.
 pub fn open_url_request(url: &str) -> Request {
     req("/api/open-url", json!({ "url": url }), "open-url")
@@ -115,6 +124,9 @@ mod tests {
     #[test]
     fn simple_requests() {
         assert_eq!(logout_request(2).body, json!({"account": 2}));
+        let (p, r) = (pause_request(3, true), pause_request(3, false));
+        assert_eq!((p.path.as_str(), p.body, p.label.as_str()), ("/api/pause", json!({"account": 3}), "account-pause"));
+        assert_eq!((r.path.as_str(), r.body, r.label.as_str()), ("/api/resume", json!({"account": 3}), "account-resume"));
         let o = open_url_request("https://x");
         assert_eq!((o.path.as_str(), o.body), ("/api/open-url", json!({"url": "https://x"})));
         assert_eq!(start_request().path, "/api/google/login/start");
