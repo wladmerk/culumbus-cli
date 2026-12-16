@@ -232,7 +232,7 @@ fn migrate_v11(c: &Connection) -> Result<(), String> {
                 c.execute("DELETE FROM drive_cache WHERE account_id=?1", [id])?;
             }
             c.execute("DELETE FROM events WHERE account_id=?1", [id])?;
-            c.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [format!("root.{id}"), format!("drive_root.{id}")])?;
+            c.execute("DELETE FROM settings WHERE key IN (?1, ?2, ?3)", [format!("root.{id}"), format!("drive_root.{id}"), format!("paused.{id}")])?;
             c.execute("DELETE FROM accounts WHERE id=?1", [id])?;
         }
         c.execute("DELETE FROM settings WHERE key='dropbox-key'", [])?;

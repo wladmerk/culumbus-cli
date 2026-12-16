@@ -39,12 +39,24 @@ pub(crate) fn root_files_cmd(json: bool, action: String, account: Option<String>
     Ok(0)
 }
 
+/// Whether `root set/show` addresses a per-account root (otherwise the shared `root` key).
+fn use_per_account(account_given: bool, n_accounts: usize, has_own: bool) -> bool {
+    account_given || n_accounts > 1 || has_own
+}
+
+/// True when the default account has its own `root.<id>`: the shared `root` key would be shadowed and ignored.
+fn has_own_root(conn: &rusqlite::Connection) -> Result<bool, String> {
+    // No accounts yet (root is set before sign-in): the shared key applies.
+    let Ok(acc) = config::default_account(conn) else { return Ok(false) };
+    Ok(config::get_raw(conn, &format!("root.{acc}"))?.is_some_and(|v| !v.is_empty()))
+}
+
 pub(crate) fn root_cmd(json: bool, action: RootCmd) -> Result<u8, String> {
     let conn = db()?;
     match action {
         RootCmd::Set { dir, account } => {
             // Per-account root when the flag is given or several accounts exist; otherwise the shared key.
-            let per_account = account.is_some() || config::accounts(&conn)?.len() > 1;
+            let per_account = use_per_account(account.is_some(), config::accounts(&conn)?.len(), has_own_root(&conn)?);
             let value = abs(&dir)?.to_string_lossy().into_owned();
             let v = if per_account {
                 let acc = config::resolve_account(&conn, account.as_deref())?;
@@ -56,7 +68,7 @@ pub(crate) fn root_cmd(json: bool, action: RootCmd) -> Result<u8, String> {
             out(json, || format!("root: {v}"), || json!({"root": v}));
         }
         RootCmd::Show { account } => {
-            let per_account = account.is_some() || config::accounts(&conn)?.len() > 1;
+            let per_account = use_per_account(account.is_some(), config::accounts(&conn)?.len(), has_own_root(&conn)?);
             let v = if per_account {
                 let acc = config::resolve_account(&conn, account.as_deref())?;
                 config::root_for(&conn, acc)?
@@ -245,4 +257,25 @@ pub(crate) fn list_cmd(json: bool) -> Result<u8, String> {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+
+    #[test]
+    fn per_account_decision() {
+        assert!(!use_per_account(false, 0, false));
+        assert!(!use_per_account(false, 1, false));
+        assert!(use_per_account(false, 1, true));
+        assert!(use_per_account(false, 2, false));
+        assert!(use_per_account(true, 0, false));
+    }
+
+    #[test]
+    fn no_accounts_means_no_own_root() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(culumbus::db::SCHEMA).unwrap();
+        assert_eq!(has_own_root(&c), Ok(false));
+    }
 }

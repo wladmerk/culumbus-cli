@@ -351,6 +351,7 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
             if v.is_empty() {
                 return Err("root: `/` cannot be a root".into());
             }
+            check_not_app_dir(&v)?;
             Ok(v)
         }
         _ => Err(format!("unknown key `{key}`; known: {}", KEYS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
@@ -460,7 +461,9 @@ pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, 
         return root_for(conn, acc);
     }
     let v = set_normalized_root(value)?;
+    check_not_app_dir(&v)?;
     check_root_overlap(conn, &v, Some(acc))?;
+    check_root_vs_foreign_links(conn, &v, acc)?;
     // The new root must not lie inside (or equal) the local folder of this account's own links
     // (all kinds: folder, root-files and picks). A root that contains a link folder stays allowed.
     let mut st = conn.prepare("SELECT local_dir,drive_path FROM links WHERE account_id=?1").map_err(e)?;
@@ -487,6 +490,28 @@ pub fn set_root_for(conn: &Connection, acc: i64, value: &str) -> Result<String, 
     }
     put_raw(conn, &format!("root.{acc}"), &v)?;
     Ok(v)
+}
+
+/// A root must not equal, contain or lie inside the local folder of any link of another account.
+fn check_root_vs_foreign_links(conn: &Connection, v: &str, acc: i64) -> Result<(), String> {
+    let mut st = conn.prepare("SELECT local_dir,drive_path FROM links WHERE account_id<>?1").map_err(e)?;
+    let rows = st.query_map([acc], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(e)?.collect::<Result<Vec<_>, _>>().map_err(e)?;
+    for (ld, dp) in rows {
+        let n = if Path::new(&ld).is_absolute() { normalize_lexical(Path::new(&ld)) } else { ld.trim_end_matches('/').to_string() };
+        if !n.is_empty() && overlaps(v, &n) {
+            return Err(format!("root {v} overlaps the local folder of a link of another account ({dp} -> {ld})"));
+        }
+    }
+    Ok(())
+}
+
+/// Removes the per-account settings (`root.<id>`, `drive_root.<id>`, `paused.<id>`) of a deleted account,
+/// so a later account that reuses the id starts clean.
+pub fn forget_account_settings(conn: &Connection, id: i64) -> Result<(), String> {
+    for k in ["root", "drive_root", "paused"] {
+        conn.execute("DELETE FROM settings WHERE key=?1", [format!("{k}.{id}")]).map_err(e)?;
+    }
+    Ok(())
 }
 
 /// A root must not equal or nest with the root of any account other than `skip`.
@@ -860,6 +885,9 @@ pub fn set_root_files(conn: &Connection, acc: i64, enable: bool) -> Result<(), S
             if root.is_empty() || !Path::new(&root).is_absolute() {
                 return Err("set the root folder first: `culumbus root set <dir>` (files of the Drive root are kept there)".into());
             }
+            check_not_app_dir(&root)?;
+            check_root_overlap(conn, &root, Some(acc))?;
+            check_root_vs_foreign_links(conn, &root, acc)?;
             if links(conn)?.iter().any(|l| l.local_dir == root) || root_files_links(conn)?.iter().any(|l| l.local_dir == root) {
                 return Err(format!("`{root}` is already the local folder of a link"));
             }
@@ -1385,7 +1413,6 @@ mod tests {
             .unwrap();
         };
         ins(1, "Docs", "/tmp/culumbus-lk/a/Docs");
-        ins(second, "Other", "/tmp/culumbus-lk/a/Docs/Foreign");
         // (1) inside or equal to own link folder: refused
         for bad in ["/tmp/culumbus-lk/a/Docs", "/tmp/culumbus-lk/a/Docs/sub"] {
             let err = set_root_for(&c, 1, bad).unwrap_err();
@@ -1395,9 +1422,12 @@ mod tests {
         assert_eq!(set_root_for(&c, 1, "/tmp/culumbus-lk/a/Docs2").unwrap(), "/tmp/culumbus-lk/a/Docs2");
         // (3) root enclosing the link folder: fine
         assert_eq!(set_root_for(&c, 1, "/tmp/culumbus-lk/a").unwrap(), "/tmp/culumbus-lk/a");
-        // (4) another account's link inside the new root does not trip this rule
+        // (4) another account's link folder: root inside it, equal to it, or enclosing it is refused
         ins(second, "Z", "/tmp/culumbus-lk/z/F");
-        assert!(set_root_for(&c, 1, "/tmp/culumbus-lk/z/F/x").is_ok());
+        for bad in ["/tmp/culumbus-lk/z/F/x", "/tmp/culumbus-lk/z/F", "/tmp/culumbus-lk/z"] {
+            let err = set_root_for(&c, 1, bad).unwrap_err();
+            assert!(err.contains("link of another account"), "{err}");
+        }
         // root-files link ('/') sits in the root itself: same root again is fine, a subfolder is not
         ins(second, "/", "/tmp/culumbus-lk/rf");
         assert_eq!(set_root_for(&c, second, "/tmp/culumbus-lk/rf").unwrap(), "/tmp/culumbus-lk/rf");
@@ -1419,6 +1449,35 @@ mod tests {
         assert_eq!(set_root_for(&c, third, "/tmp/culumbus-lk/live").unwrap(), "/tmp/culumbus-lk/live");
         // empty value (reset) is not checked
         assert!(set_root_for(&c, 1, "").is_ok());
+    }
+
+    #[test]
+    fn root_cannot_be_program_folder_or_home() {
+        let c = mem();
+        let cfg = dir().unwrap();
+        for bad in [cfg.to_string_lossy().into_owned(), cfg.join("sub").to_string_lossy().into_owned(), home().unwrap().to_string_lossy().into_owned()] {
+            assert!(set_root_for(&c, 1, &bad).is_err(), "{bad}");
+            assert!(set(&c, "root", &bad).is_err(), "{bad}");
+        }
+        // root-files link: a root saved in the settings table by other means is still refused
+        let second = ensure_account(&c, "b@x.test").unwrap();
+        put_raw(&c, &format!("root.{second}"), &cfg.to_string_lossy()).unwrap();
+        assert!(set_root_files(&c, second, true).is_err());
+        assert!(root_files_link(&c, second).unwrap().is_none());
+    }
+
+    #[test]
+    fn forgetting_account_clears_pause_and_roots() {
+        let c = mem();
+        let two = ensure_account(&c, "b@x.test").unwrap();
+        set_account_paused(&c, two, true).unwrap();
+        put_raw(&c, &format!("drive_root.{two}"), "x").unwrap();
+        c.execute("DELETE FROM accounts WHERE id=?1", [two]).unwrap();
+        forget_account_settings(&c, two).unwrap();
+        let again = ensure_account(&c, "b@x.test").unwrap();
+        assert_eq!(again, two);
+        assert!(!is_account_paused(&c, again));
+        assert_eq!(get_raw(&c, &format!("drive_root.{two}")).unwrap(), None);
     }
 
     #[test]
