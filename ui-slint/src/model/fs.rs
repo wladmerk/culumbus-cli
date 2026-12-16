@@ -27,7 +27,7 @@ pub fn parse_listing(v: &Value) -> Listing {
 }
 
 // Percent-encode all bytes except ASCII alphanumerics and `-_.~/`.
-fn pct(s: &str) -> String {
+pub(crate) fn pct(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
