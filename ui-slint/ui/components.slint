@@ -75,6 +75,7 @@ export component Btn inherits Rectangle {
     // Natural width follows the label, so the button is visible inside layouts too.
     preferred-width: lbl.preferred-width + 32px;
     min-width: lbl.preferred-width + 32px;
+    horizontal-stretch: 0;
     lbl := Text {
         // Centred inside the button; width comes from the text, not from the parent.
         width: self.preferred-width;
