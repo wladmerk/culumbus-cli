@@ -97,7 +97,7 @@ export component AccountPage inherits Rectangle {
                     ActBtn { text: root.paused ? "Продолжить" : "Поставить на паузу"; busy: root.busy; clicked => { root.toggle-pause(); } }
                 }
             }
-            Card {
+            if root.signed-in: Card {
                 title: "Выход";
                 hint: "Файлы на компьютере и в Drive не удаляются";
                 HorizontalLayout {
