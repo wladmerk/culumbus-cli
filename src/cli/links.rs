@@ -84,6 +84,10 @@ pub(crate) fn add_cmd(json: bool, drive_path: String, to: Option<PathBuf>, exclu
             Path::new(&root).join(&dp)
         }
     };
+    // те же проверки, что в веб-API: нормализация пути и запрет пересечения с корнями других аккаунтов
+    let local_s = config::normalize_local_dir(&local.to_string_lossy())?;
+    config::check_local_vs_other_roots(&conn, &local_s, acc)?;
+    let local = PathBuf::from(&local_s);
     check_drive_path(&mut conn, acc, &dp, true)?;
     // исключения проверяем до создания связи (опечатка не должна оставить половину сделанного)
     let mut rels: Vec<String> = vec![];

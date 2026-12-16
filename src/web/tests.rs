@@ -798,7 +798,8 @@ fn link_local_dir_is_normalized_and_checked_against_other_roots() {
     let d = std::env::temp_dir().join(format!("culumbus-web21-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     fixture(&c);
-    let base = "/tmp/culumbus-web21-x";
+    let base_s = d.join("x").to_string_lossy().into_owned();
+    let base = base_s.as_str();
     let _ = std::fs::remove_dir_all(base);
     let second = {
         let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
