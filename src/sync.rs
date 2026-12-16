@@ -121,6 +121,8 @@ pub struct Opts {
 #[derive(Default, Debug, Clone)]
 pub struct Report {
     pub link: String,
+    /// Аккаунт связи (0 у отчётов без аккаунта).
+    pub account: i64,
     pub counts: BTreeMap<String, usize>,
     pub lines: Vec<String>,
     pub moves: usize,
@@ -150,7 +152,7 @@ pub struct Report {
 impl Report {
     pub fn to_json(&self) -> Value {
         json!({
-            "link": self.link, "counts": self.counts, "lines": self.lines, "moves": self.moves,
+            "link": self.link, "account": self.account, "counts": self.counts, "lines": self.lines, "moves": self.moves,
             "applied": self.applied, "recorded": self.recorded, "deleted": self.deleted,
             "skipped": self.skipped, "errors": self.errors, "conflicts": self.conflicts, "pending": self.pending,
             "unsupported": self.unsupported, "hot": self.hot, "adopted": self.adopted, "ignored": self.ignored, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
@@ -429,7 +431,7 @@ pub fn run_link(
     o: &Opts,
     live: &Live,
 ) -> Result<Report, String> {
-    let mut rep = Report { link: link.drive_path.clone(), applied: o.apply, ..Default::default() };
+    let mut rep = Report { link: link.drive_path.clone(), account: link.account_id, applied: o.apply, ..Default::default() };
     let mut evs: Vec<Ev> = vec![];
     let cx = Pass { p, link, o, live, t_now: now() as i64, mode: o.doc_mode.as_str() };
     live.phase("scanning", &link.drive_path);
@@ -1056,7 +1058,7 @@ fn cycle_in(conn: &mut Connection, c: &CycleOpts, live: &Live, dir: &std::path::
             events::log_problem(conn, acc.id, &acc.label, &e);
         }
         for l in links {
-            out.push(Report { link: l.drive_path.clone(), error: Some(e.clone()), ..Default::default() });
+            out.push(Report { link: l.drive_path.clone(), account: l.account_id, error: Some(e.clone()), ..Default::default() });
         }
     }
     Ok(out)
@@ -1097,7 +1099,7 @@ fn run_account(
                 if o.apply {
                     events::log_problem(conn, l.account_id, &l.drive_path, &e);
                 }
-                Report { link: l.drive_path.clone(), error: Some(e), ..Default::default() }
+                Report { link: l.drive_path.clone(), account: l.account_id, error: Some(e), ..Default::default() }
             }
         });
     }

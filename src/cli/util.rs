@@ -211,6 +211,7 @@ pub(crate) fn report_from_json(v: &Value) -> Report {
     };
     Report {
         link: v["link"].as_str().unwrap_or("").into(),
+        account: v["account"].as_i64().unwrap_or(0),
         counts: v["counts"]
             .as_object()
             .map(|o| o.iter().map(|(k, n)| (k.clone(), n.as_u64().unwrap_or(0) as usize)).collect())

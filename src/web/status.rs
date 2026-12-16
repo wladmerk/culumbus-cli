@@ -31,7 +31,7 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
         items_total += items;
         size_total += size;
         let excluded = config::exclusions(&conn, l.id).unwrap_or_default();
-        let report = reports.iter().find(|r| r["link"] == l.drive_path.as_str()).cloned();
+        let report = find_report(&reports, &l.drive_path, l.account_id);
         let picked = if l.pick { config::picks(&conn, l.id).map(|p| p.len() as i64).ok() } else { None };
         rows.push(json!({"id": l.id, "account": l.account_id, "drive_path": l.drive_path, "local_dir": l.local_dir, "items": items, "size": size,
                          "excluded": excluded, "last": report, "files_only": l.pick, "picked": picked}));
@@ -132,3 +132,21 @@ pub(super) fn api_settings(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)>
     Ok(json!({"ok": true, "settings": m}))
 }
 
+
+/// Report of a link: same path and same account (reports without `account` match by path only).
+fn find_report(reports: &[Value], path: &str, account: i64) -> Option<Value> {
+    reports.iter().find(|r| r["link"] == path && r["account"].as_i64().map_or(true, |a| a == account)).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reports_match_by_account_too() {
+        let rs = vec![json!({"link": "Docs", "account": 1, "n": 1}), json!({"link": "Docs", "account": 2, "n": 2}), json!({"link": "Old", "n": 3})];
+        assert_eq!(find_report(&rs, "Docs", 2).unwrap()["n"], 2);
+        assert_eq!(find_report(&rs, "Docs", 1).unwrap()["n"], 1);
+        assert_eq!(find_report(&rs, "Old", 5).unwrap()["n"], 3);
+        assert!(find_report(&rs, "Docs", 3).is_none());
+    }
+}
