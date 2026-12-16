@@ -48,6 +48,7 @@ size="$(du -sk "$d/usr" | cut -f1)"
   echo "Priority: optional"
   echo "Architecture: $deb_arch"
   echo "Depends: $deb_deps"
+  if [ -n "$ui" ]; then echo "Replaces: culumbus-ui"; echo "Conflicts: culumbus-ui"; fi
   echo "Installed-Size: $size"
   echo "Maintainer: Wlad Merk <263447476+wladmerk@users.noreply.github.com>"
   echo "Homepage: https://github.com/wladmerk/culumbus"
@@ -69,7 +70,8 @@ if [ -n "$ui" ]; then
 Requires:       fontconfig
 Requires:       freetype
 Requires:       libxkbcommon
-Requires:       libwayland-client"
+Requires:       libwayland-client
+Obsoletes:      culumbus-ui"
   ui_install='install -Dm755 %{_sourcedir}/culumbus-ui %{buildroot}%{_bindir}/culumbus-ui
 install -Dm644 %{_sourcedir}/culumbus-ui.desktop %{buildroot}%{_datadir}/applications/culumbus-ui.desktop
 install -Dm644 %{_sourcedir}/culumbus-ui-512.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/culumbus-ui.png'

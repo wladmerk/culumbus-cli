@@ -54,20 +54,28 @@ culumbus status                                   # проверить, что �
 
 ## Установка
 
-### Окно приложения (AppImage), для рабочего стола
+### Установка пакетом (deb и rpm), для рабочего стола
 
-В Releases есть `culumbus-vX.Y.Z-x86_64.AppImage` (только x86_64): окно с интерфейсом, внутри демон и команда `culumbus`. Скачайте, `chmod +x`, запустите. Если демон уже работает как служба, окно подключится к нему; если нет, запустит свой и остановит при закрытии. Для синхронизации в фоне без окна в «Настройках» включите «Запускать при входе» (службу создаст сама программа) или выполните `culumbus service install`. Без FUSE: `APPIMAGE_EXTRACT_AND_RUN=1 ./culumbus-….AppImage`. Менеджеры AppImage (Gear Lever) поддерживаются: второй ярлык не создаётся.
-
-### Пакеты `.deb` и `.rpm` (Debian, Ubuntu, Fedora)
-
-В Releases лежат `culumbus_X.Y.Z_amd64.deb`, `culumbus_X.Y.Z_arm64.deb`, `culumbus-X.Y.Z-1.x86_64.rpm` и `culumbus-X.Y.Z-1.aarch64.rpm` (и `.sha256` к каждому). В пакете только программа (`/usr/bin/culumbus`: демон, команда, веб-интерфейс, значок в трее) и README; окно это AppImage. Службы пакет не создаёт: после установки выполните `culumbus service install`. Обновляется пакет новой версией того же пакета (своего репозитория apt и dnf пока нет, `culumbus self-update` к пакетам не относится).
+В Releases лежат `culumbus_X.Y.Z_amd64.deb`, `culumbus_X.Y.Z_arm64.deb`, `culumbus-X.Y.Z-1.x86_64.rpm` и `culumbus-X.Y.Z-1.aarch64.rpm` (и `.sha256` к каждому). Пакет ставит `culumbus` и `culumbus-ui` в `/usr/bin`, ярлык «Culumbus» в меню и пользовательскую службу `culumbus.service`. Обновление: установить новый пакет тем же способом (своего репозитория apt и dnf пока нет).
 
 ```bash
 gh release download vX.Y.Z --repo wladmerk/culumbus -p 'culumbus_*_amd64.deb'    # или -p 'culumbus-*.x86_64.rpm'
 sudo apt install ./culumbus_X.Y.Z_amd64.deb                                       # Debian, Ubuntu
 sudo dnf install ./culumbus-X.Y.Z-1.x86_64.rpm                                    # Fedora
-culumbus service install
+systemctl --user enable --now culumbus.service                                    # демон; или culumbus service install (ещё и значок в трее)
 ```
+
+Окно запускается ярлыком «Culumbus» в меню или командой `culumbus-ui`; повторный запуск поднимает уже открытое окно.
+
+**Переход с AppImage:** перед удалением AppImage выполните `culumbus service install` (служба станет указывать на `/usr/bin/culumbus`) и удалите файл `~/.config/culumbus/window-cmd`, иначе значок в трее продолжит открывать окно AppImage. В меню может остаться второй пункт «Culumbus» от AppImage или Gear Lever, его можно удалить.
+
+**Серверы без окна:** `install.sh` или архив `culumbus-vX.Y.Z-x86_64-linux.tar.gz` (в нём только `culumbus`), либо пакет без `culumbus-ui`. Пакеты aarch64 пока без окна.
+
+**Зависимости окна:** только системные библиотеки (fontconfig, freetype, xkbcommon, Wayland или X11). GTK и WebKit не нужны.
+
+### Окно приложения (AppImage), для рабочего стола
+
+В Releases есть `culumbus-vX.Y.Z-x86_64.AppImage` (только x86_64): окно с интерфейсом, внутри демон и команда `culumbus`. Скачайте, `chmod +x`, запустите. Если демон уже работает как служба, окно подключится к нему; если нет, запустит свой и остановит при закрытии. Для синхронизации в фоне без окна в «Настройках» включите «Запускать при входе» (службу создаст сама программа) или выполните `culumbus service install`. Без FUSE: `APPIMAGE_EXTRACT_AND_RUN=1 ./culumbus-….AppImage`. Менеджеры AppImage (Gear Lever) поддерживаются: второй ярлык не создаётся.
 
 ### Терминал и серверы (`install.sh`)
 

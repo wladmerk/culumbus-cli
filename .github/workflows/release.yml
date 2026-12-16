@@ -37,6 +37,7 @@ jobs:
         # Только x86_64 (aarch64 без окна). Ошибка окна не ломает выпуск демона.
         continue-on-error: true
         run: |
+          rustup update stable --no-self-update && rustc --version
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxkbcommon-dev pkg-config cmake
           cd ui-slint

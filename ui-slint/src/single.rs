@@ -12,34 +12,85 @@ pub fn socket_path_in(dir: &Path) -> PathBuf {
     dir.join("culumbus-ui.sock")
 }
 
+/// Owner uid of the home directory (stand-in for our own uid without libc).
+fn owner_uid() -> Option<u32> {
+    let home = std::env::var_os("HOME")?;
+    std::fs::metadata(home).ok().map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+}
+
+/// Per-user fallback directory used when XDG_RUNTIME_DIR is unset.
+fn fallback_dir() -> PathBuf {
+    let id = owner_uid()
+        .map(|u| u.to_string())
+        .unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "user".into()));
+    std::env::temp_dir().join(format!("culumbus-ui-{id}"))
+}
+
 pub fn default_socket_path() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(d) if !d.is_empty() => socket_path_in(Path::new(&d)),
-        _ => {
-            let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-            std::env::temp_dir().join(format!("culumbus-ui-{user}.sock"))
-        }
+        _ => socket_path_in(&fallback_dir()),
     }
 }
 
-/// Try to reach a running instance; otherwise take over the (possibly stale) socket.
-pub fn claim(path: &Path) -> std::io::Result<Role> {
-    if let Ok(mut s) = UnixStream::connect(path) {
-        s.write_all(b"raise\n")?;
-        return Ok(Role::Second);
-    }
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+/// Create `dir` with mode 0700, or verify an existing one is ours and not group/world accessible.
+pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::PermissionDenied, m.to_string());
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
-    Ok(Role::First(UnixListener::bind(path)?))
+    let m = std::fs::symlink_metadata(dir)?;
+    if !m.is_dir() {
+        return Err(bad("not a directory"));
+    }
+    if owner_uid().is_some_and(|u| u != m.uid()) {
+        return Err(bad("directory owned by someone else"));
+    }
+    if m.mode() & 0o077 != 0 {
+        return Err(bad("directory permissions wider than 0700"));
+    }
+    Ok(())
+}
+
+/// Become the first instance (bind first), or ask the running one to raise its window.
+pub fn claim(path: &Path) -> std::io::Result<Role> {
+    use std::io::ErrorKind::{AddrInUse, ConnectionRefused, NotFound};
+    if let Some(parent) = path.parent() {
+        if parent == fallback_dir() {
+            ensure_private_dir(parent)?;
+        }
+    }
+    match UnixListener::bind(path) {
+        Ok(l) => return Ok(Role::First(l)),
+        Err(e) if e.kind() == AddrInUse => {}
+        Err(e) => return Err(e),
+    }
+    match UnixStream::connect(path) {
+        Ok(mut s) => {
+            s.write_all(b"raise\n")?;
+            return Ok(Role::Second);
+        }
+        Err(e) if e.kind() == ConnectionRefused || e.kind() == NotFound => {}
+        Err(e) => return Err(e),
+    }
+    // Dead socket: remove it and retry bind exactly once.
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == NotFound => {}
+        Err(e) => return Err(e),
+    }
+    UnixListener::bind(path).map(Role::First)
 }
 
 /// Accept connections in a thread; call `on_raise` for every `raise` line.
 pub fn serve<F: Fn() + Send + 'static>(listener: UnixListener, on_raise: F) {
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
+            // A silent client must not block the accept loop.
+            let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(1)));
             let mut line = String::new();
             if BufReader::new(conn).read_line(&mut line).is_ok() && line.trim() == "raise" {
                 on_raise();
@@ -86,5 +137,57 @@ mod tests {
         assert!(p.exists());
         assert!(matches!(claim(&p).unwrap(), Role::First(_)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_claims_give_one_first() {
+        for i in 0..20 {
+            let p = socket_path_in(&tmp(&format!("race{i}")));
+            let bar = Arc::new(std::sync::Barrier::new(2));
+            let hs: Vec<_> = (0..2)
+                .map(|_| {
+                    let (p, bar) = (p.clone(), bar.clone());
+                    std::thread::spawn(move || {
+                        bar.wait();
+                        claim(&p).unwrap()
+                    })
+                })
+                .collect();
+            let roles: Vec<Role> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+            let firsts = roles.iter().filter(|r| matches!(r, Role::First(_))).count();
+            assert_eq!(firsts, 1, "iteration {i}");
+        }
+    }
+
+    #[test]
+    fn silent_client_does_not_block() {
+        let dir = tmp("silent");
+        let p = socket_path_in(&dir);
+        let Role::First(l) = claim(&p).unwrap() else { panic!("expected First") };
+        let flag = Arc::new(AtomicBool::new(false));
+        let f = flag.clone();
+        serve(l, move || f.store(true, Ordering::SeqCst));
+        let _silent = UnixStream::connect(&p).unwrap(); // connects, never writes
+        assert!(matches!(claim(&p).unwrap(), Role::Second));
+        let t = Instant::now();
+        while !flag.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(flag.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_dir_created_0700_and_wide_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tmp("priv");
+        let d = base.join("sub");
+        ensure_private_dir(&d).unwrap();
+        let mode = std::fs::metadata(&d).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        ensure_private_dir(&d).unwrap(); // existing and fine
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(ensure_private_dir(&d).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
