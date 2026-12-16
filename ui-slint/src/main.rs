@@ -6,7 +6,7 @@ use model::ignore;
 use model::apply::{download_bytes, plan_requests, space_warning, summary, SpaceWarning};
 use pages::folders::{result_text, run_requests, FoldersState};
 use pages::fs::{can_up, dir_rows, PickerState};
-use pages::journal::JournalState;
+use pages::journal::{JournalState, LogMode};
 use pages::settings::{ignore_error_text, lang_code, SettingsState};
 use model::settings::conflict_value;
 use model::apply::Request;
@@ -25,8 +25,8 @@ use model::status::{fmt_size, snapshot, Snap};
 use model::tree::Children;
 
 type Loaded = (i64, String, Result<Children, String>);
-/// Result of a journal load: (account, append to the list, page or error text).
-type LogLoaded = (i64, bool, Result<Page, String>);
+/// Result of a journal load: (account, generation, mode, page or error text).
+type LogLoaded = (i64, u64, LogMode, Result<Page, String>);
 /// Messages from conflict workers to the UI thread.
 enum ConfMsg { Conflicts(Result<Value, String>), Note(String) }
 /// Result of an apply run: (account, done labels, error labels).
@@ -196,14 +196,16 @@ fn refresh_journal(ui: &MainWindow, st: &JournalState, model: &VecModel<EventRow
     ui.set_journal_notice(st.notice.clone().into());
     ui.set_journal_problems(st.problems_only);
     ui.set_journal_has_more(st.has_more());
+    ui.set_journal_more_busy(st.loading_more);
+    ui.set_journal_has_new(st.has_new);
 }
 
-/// Loads one journal page in a worker thread; `append` adds to the list instead of replacing it.
-fn spawn_log(api: &Arc<Api>, tx: &Sender<LogLoaded>, account: i64, query: String, append: bool) {
+/// Loads one journal page in a worker thread; `mode` says how the reply is applied.
+fn spawn_log(api: &Arc<Api>, tx: &Sender<LogLoaded>, account: i64, gen: u64, query: String, mode: LogMode) {
     let (api, tx) = (api.clone(), tx.clone());
     std::thread::spawn(move || {
         let res = api.get(&query).map(|v| parse_events(&v));
-        let _ = tx.send((account, append, res));
+        let _ = tx.send((account, gen, mode, res));
     });
 }
 
@@ -216,7 +218,7 @@ fn spawn_conflicts(api: &Arc<Api>, tx: &Sender<ConfMsg>) {
 }
 
 /// Posts a conflict action, then reloads conflicts and the journal; `ok_note` is shown on success.
-fn spawn_conflict_post(api: &Arc<Api>, ctx: &Sender<ConfMsg>, jtx: &Sender<LogLoaded>, account: i64, req: Request, ok_note: Option<&'static str>, log_q: String) {
+fn spawn_conflict_post(api: &Arc<Api>, ctx: &Sender<ConfMsg>, jtx: &Sender<LogLoaded>, account: i64, gen: u64, req: Request, ok_note: Option<&'static str>, log_q: String) {
     let (api, ctx, jtx) = (api.clone(), ctx.clone(), jtx.clone());
     std::thread::spawn(move || {
         if let Err(e) = api.post_json(&req.path, &req.body) {
@@ -226,7 +228,7 @@ fn spawn_conflict_post(api: &Arc<Api>, ctx: &Sender<ConfMsg>, jtx: &Sender<LogLo
         let _ = ctx.send(ConfMsg::Conflicts(api.get(JournalState::conflicts_query())));
         if let Some(n) = ok_note { let _ = ctx.send(ConfMsg::Note(n.into())); }
         let res = api.get(&log_q).map(|v| parse_events(&v));
-        let _ = jtx.send((account, false, res));
+        let _ = jtx.send((account, gen, LogMode::Replace, res));
     });
 }
 
@@ -392,27 +394,34 @@ fn main() {
             let Some(ui) = ui_w.upgrade() else { return };
             let q = journal.borrow_mut().toggle_problems();
             refresh_journal(&ui, &journal.borrow(), &jm, &cm, &pm);
-            spawn_log(&api, &jtx, journal.borrow().account, q, false);
+            spawn_log(&api, &jtx, journal.borrow().account, journal.borrow().gen, q, LogMode::Replace);
+        });
+    }
+    {
+        let (api, ui_w, journal, jtx) = (api.clone(), ui.as_weak(), journal.clone(), jtx.clone());
+        ui.on_journal_more(move || {
+            let (q, acc, gen) = { let mut st = journal.borrow_mut(); (st.begin_more(), st.account, st.gen) };
+            let Some(q) = q else { return };
+            if let Some(ui) = ui_w.upgrade() { ui.set_journal_more_busy(true); }
+            spawn_log(&api, &jtx, acc, gen, q, LogMode::Append);
         });
     }
     {
         let (api, journal, jtx) = (api.clone(), journal.clone(), jtx.clone());
-        ui.on_journal_more(move || {
-            let st = journal.borrow();
-            if st.next.is_some() {
-                spawn_log(&api, &jtx, st.account, st.log_query(st.next), true);
-            }
+        ui.on_journal_refresh(move || {
+            let (acc, gen, q) = { let st = journal.borrow(); (st.account, st.gen, st.log_query(None)) };
+            spawn_log(&api, &jtx, acc, gen, q, LogMode::Replace);
         });
     }
     {
         let (api, journal, jtx) = (api.clone(), journal.clone(), jtx.clone());
         ui.on_journal_clear(move || {
-            let (account, q) = { let st = journal.borrow(); (st.account, st.log_query(None)) };
+            let (account, gen, q) = { let mut st = journal.borrow_mut(); st.invalidate(); (st.account, st.gen, st.log_query(None)) };
             let (api, jtx) = (api.clone(), jtx.clone());
             std::thread::spawn(move || {
                 // clear everything, then reload the first page in the same thread
                 let res = api.post_json("/api/log/clear", &json!({})).and_then(|_| api.get(&q)).map(|v| parse_events(&v));
-                let _ = jtx.send((account, false, res));
+                let _ = jtx.send((account, gen, LogMode::Replace, res));
             });
         });
     }
@@ -424,7 +433,7 @@ fn main() {
             let req = journal.borrow().resolve_request(&path, &choice);
             match req {
                 Err(e) => { journal.borrow_mut().set_note(&e); refresh_journal(&ui, &journal.borrow(), &jm, &cm, &pm); }
-                Ok(req) => { let (acc, q) = { let st = journal.borrow(); (st.account, st.log_query(None)) }; spawn_conflict_post(&api, &ctx, &jtx, acc, req, None, q); }
+                Ok(req) => { let (acc, gen, q) = { let st = journal.borrow(); (st.account, st.gen, st.log_query(None)) }; spawn_conflict_post(&api, &ctx, &jtx, acc, gen, req, None, q); }
             }
         });
     }
@@ -436,7 +445,7 @@ fn main() {
             let req = journal.borrow().restore_request(&key);
             match req {
                 Err(e) => { journal.borrow_mut().set_note(&e); refresh_journal(&ui, &journal.borrow(), &jm, &cm, &pm); }
-                Ok(req) => { let (acc, q) = { let st = journal.borrow(); (st.account, st.log_query(None)) }; spawn_conflict_post(&api, &ctx, &jtx, acc, req, Some("Копия восстановлена"), q); }
+                Ok(req) => { let (acc, gen, q) = { let st = journal.borrow(); (st.account, st.gen, st.log_query(None)) }; spawn_conflict_post(&api, &ctx, &jtx, acc, gen, req, Some("Копия восстановлена"), q); }
             }
         });
     }
@@ -915,23 +924,22 @@ fn main() {
                 if journal.borrow().account != sel {
                     journal.borrow_mut().reset(sel);
                     refresh_journal(&ui, &journal.borrow(), &journal_model, &conflicts_model, &copies_model);
-                    spawn_log(&api, &jtx, sel, journal.borrow().log_query(None), false);
+                    spawn_log(&api, &jtx, sel, journal.borrow().gen, journal.borrow().log_query(None), LogMode::Replace);
                     spawn_conflicts(&api, &ctx);
                     ticks = 0;
                 } else if ticks >= 40 {
                     ticks = 0;
-                    spawn_log(&api, &jtx, sel, journal.borrow().log_query(None), false);
+                    spawn_log(&api, &jtx, sel, journal.borrow().gen, journal.borrow().log_query(None), LogMode::Auto);
                     spawn_conflicts(&api, &ctx);
                 }
             } else {
                 ticks = 0;
             }
-            while let Ok((acc, append, res)) = jrx.try_recv() {
-                if acc == journal.borrow().account {
-                    match res {
-                        Ok(page) => journal.borrow_mut().apply_page(page, append),
-                        Err(e) => journal.borrow_mut().notice = format!("Не удалось загрузить журнал: {e}"),
-                    }
+            if journal.borrow_mut().tick_note() {
+                refresh_journal(&ui, &journal.borrow(), &journal_model, &conflicts_model, &copies_model);
+            }
+            while let Ok((acc, gen, mode, res)) = jrx.try_recv() {
+                if journal.borrow_mut().apply_reply(acc, gen, mode, res) {
                     refresh_journal(&ui, &journal.borrow(), &journal_model, &conflicts_model, &copies_model);
                 }
             }

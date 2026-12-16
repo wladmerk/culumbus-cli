@@ -51,6 +51,8 @@ export component MainWindow inherits Window {
     in property <string> journal-notice;
     in property <bool> journal-problems;
     in property <bool> journal-has-more;
+    in property <bool> journal-more-busy;
+    in property <bool> journal-has-new;
     in property <[ConflictRow]> journal-conflicts;
     in property <[CopyRow]> journal-copies;
     in property <string> journal-conflict-note;
@@ -104,6 +106,7 @@ export component MainWindow inherits Window {
     callback journal-toggle-problems();
     callback journal-clear();
     callback journal-more();
+    callback journal-refresh();
     callback journal-resolve(string, string);
     callback journal-restore(string);
     in property <bool> folders-rf-visible;
@@ -185,6 +188,8 @@ export component MainWindow inherits Window {
                 notice: root.journal-notice;
                 problems-only: root.journal-problems;
                 has-more: root.journal-has-more;
+                more-busy: root.journal-more-busy;
+                has-new: root.journal-has-new;
                 conflicts: root.journal-conflicts;
                 copies: root.journal-copies;
                 conflict-note: root.journal-conflict-note;
@@ -193,6 +198,7 @@ export component MainWindow inherits Window {
                 toggle-problems() => { root.journal-toggle-problems(); }
                 clear-log() => { root.journal-clear(); }
                 load-more() => { root.journal-more(); }
+                refresh() => { root.journal-refresh(); }
             }
             if root.page == "settings": SettingsPage {
                 conflict-index: root.s-conflict;

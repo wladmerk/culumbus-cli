@@ -17,7 +17,24 @@ pub struct JournalState {
     pub conflicts: Conflicts,
     pub result: String,
     pub conflict_note: String,
+    /// A "load more" request is in flight (guards against double clicks).
+    pub loading_more: bool,
+    /// Request generation: bumped on filter/account/clear, replies of older generations are dropped.
+    pub gen: u64,
+    /// The user has appended older pages; auto refresh must not replace the list then.
+    pub loaded_more: bool,
+    /// Auto refresh saw newer events than the list shows (only set while `loaded_more`).
+    pub has_new: bool,
+    /// Ticks (250 ms) left until `conflict_note` is cleared.
+    pub note_ticks: u32,
 }
+
+/// How a log reply is applied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LogMode { Replace, Append, Auto }
+
+/// Ticks (250 ms) a conflict note stays visible (~8 s).
+const NOTE_TICKS: u32 = 32;
 
 /// One display row. `level`: 0 ok, 1 warning, 2 error.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +69,54 @@ impl JournalState {
         self.next = None;
         self.account = account;
         self.notice = "Загрузка…".into();
+        self.invalidate();
+        self.conflict_note.clear();
+    }
+
+    /// Drops in-flight replies and the "loaded more" state (new generation).
+    pub fn invalidate(&mut self) {
+        self.gen += 1;
+        self.loading_more = false;
+        self.loaded_more = false;
+        self.has_new = false;
+    }
+
+    /// Is a reply for (`account`, `gen`) still wanted?
+    pub fn is_current(&self, account: i64, gen: u64) -> bool { self.account == account && self.gen == gen }
+
+    /// Starts "load more": returns the query, or None when there is no cursor or a request is already running.
+    pub fn begin_more(&mut self) -> Option<String> {
+        if self.loading_more || self.next.is_none() { return None; }
+        self.loading_more = true;
+        Some(self.log_query(self.next))
+    }
+
+    /// Applies a log reply; returns false (nothing changed) when it is stale.
+    pub fn apply_reply(&mut self, account: i64, gen: u64, mode: LogMode, res: Result<Page, String>) -> bool {
+        if !self.is_current(account, gen) { return false; }
+        // an auto refresh must not race a running "more": it would replace the list under the cursor
+        if mode == LogMode::Auto && self.loading_more { return false; }
+        if mode == LogMode::Append { self.loading_more = false; }
+        match res {
+            Err(e) => self.notice = format!("Не удалось загрузить журнал: {e}"),
+            Ok(page) => match mode {
+                LogMode::Append => { self.apply_page(page, true); self.loaded_more = true; }
+                LogMode::Auto if self.loaded_more => {
+                    let newest = page.events.first().map_or(0, |e| e.id);
+                    self.has_new = newest > self.events.first().map_or(0, |e| e.id);
+                }
+                _ => { self.apply_page(page, false); self.loaded_more = false; self.has_new = false; }
+            },
+        }
+        true
+    }
+
+    /// One 250 ms tick; true when the conflict note has just expired.
+    pub fn tick_note(&mut self) -> bool {
+        if self.note_ticks == 0 { return false; }
+        self.note_ticks -= 1;
+        if self.note_ticks == 0 && !self.conflict_note.is_empty() { self.conflict_note.clear(); return true; }
+        false
     }
 
     /// Query for `/api/log`. Like the web UI, `account` is sent only when non-zero (0 = all accounts).
@@ -72,6 +137,7 @@ impl JournalState {
     /// Flips the problems filter, drops the list and returns the query for the reload.
     pub fn toggle_problems(&mut self) -> String {
         self.problems_only = !self.problems_only;
+        self.invalidate();
         self.events.clear();
         self.next = None;
         self.log_query(None)
@@ -90,7 +156,7 @@ impl JournalState {
 
     pub fn conflicts_query() -> &'static str { "/api/conflicts" }
 
-    pub fn set_note(&mut self, s: &str) { self.conflict_note = s.to_string(); }
+    pub fn set_note(&mut self, s: &str) { self.conflict_note = s.to_string(); self.note_ticks = NOTE_TICKS; }
 
     pub fn conflict_rows(&self) -> Vec<UiConflict> {
         self.conflicts.pending.iter().map(|p| {
@@ -183,6 +249,62 @@ mod tests {
         s.reset(4);
         assert!(s.problems_only && s.events.is_empty() && s.next.is_none());
         assert_eq!((s.account, s.notice.as_str()), (4, "Загрузка…"));
+    }
+
+    fn page(ids: &[i64], next: Option<i64>) -> Page {
+        Page { events: ids.iter().map(|&i| ev(i, 0, "download", "a", "ok")).collect(), next }
+    }
+
+    #[test]
+    fn more_is_guarded_and_stale_replies_dropped() {
+        let mut s = JournalState::default();
+        s.reset(1);
+        assert!(s.begin_more().is_none(), "no cursor");
+        let g = s.gen;
+        assert!(s.apply_reply(1, g, LogMode::Replace, Ok(page(&[9, 8], Some(8)))));
+        assert!(s.begin_more().is_some());
+        assert!(s.begin_more().is_none(), "second click while loading");
+        assert!(s.apply_reply(1, g, LogMode::Append, Err("x".into())));
+        assert!(s.begin_more().is_some(), "flag cleared after an error");
+        // filter change: the old reply is stale and the flag is reset
+        s.toggle_problems();
+        assert!(!s.is_current(1, g) && !s.loading_more);
+        assert!(!s.apply_reply(1, g, LogMode::Replace, Ok(page(&[1], None))));
+        assert!(s.events.is_empty());
+        assert!(!s.is_current(2, s.gen));
+    }
+
+    #[test]
+    fn auto_refresh_keeps_loaded_rows() {
+        let mut s = JournalState::default();
+        s.reset(1);
+        let g = s.gen;
+        s.apply_reply(1, g, LogMode::Replace, Ok(page(&[9, 8], Some(8))));
+        // not loaded more yet: auto replaces
+        s.apply_reply(1, g, LogMode::Auto, Ok(page(&[10, 9], Some(9))));
+        assert_eq!(s.events[0].id, 10);
+        s.begin_more();
+        assert!(!s.apply_reply(1, g, LogMode::Auto, Ok(page(&[11], None))), "auto ignored while more runs");
+        s.apply_reply(1, g, LogMode::Append, Ok(page(&[8, 7], None)));
+        assert_eq!(s.events.len(), 4);
+        s.apply_reply(1, g, LogMode::Auto, Ok(page(&[10, 9], Some(9))));
+        assert!(!s.has_new && s.events.len() == 4);
+        s.apply_reply(1, g, LogMode::Auto, Ok(page(&[11, 10], Some(10))));
+        assert!(s.has_new && s.events.len() == 4);
+        s.apply_reply(1, g, LogMode::Replace, Ok(page(&[11, 10], Some(10))));
+        assert!(!s.has_new && !s.loaded_more && s.events.len() == 2);
+    }
+
+    #[test]
+    fn note_expires_and_resets() {
+        let mut s = JournalState::default();
+        s.set_note("ok");
+        for _ in 0..NOTE_TICKS - 1 { assert!(!s.tick_note()); }
+        assert!(s.tick_note() && s.conflict_note.is_empty());
+        assert!(!s.tick_note());
+        s.set_note("again");
+        s.reset(3);
+        assert!(s.conflict_note.is_empty());
     }
 
     fn sample() -> JournalState {

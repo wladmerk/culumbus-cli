@@ -9,12 +9,15 @@ export component JournalPage inherits Rectangle {
     in property <string> notice: "";       // non-empty: shown instead of the list (loading / error)
     in property <bool> problems-only: false;
     in property <bool> has-more: false;
+    in property <bool> more-busy: false;   // a "more" request is running
+    in property <bool> has-new: false;     // newer events exist, the loaded list was kept
     in property <[ConflictRow]> conflicts: [];
     in property <[CopyRow]> copies: [];
     in property <string> conflict-note: ""; // non-empty: a short note shown under the header
     callback toggle-problems();
     callback clear-log();
     callback load-more();
+    callback refresh();
     callback resolve(string, string);      // (path, "local" or "cloud")
     callback restore(string);              // key of the copy (not an index: the list refreshes)
     // private: true while the "Очистить журнал?" confirmation is shown
@@ -164,7 +167,11 @@ export component JournalPage inherits Rectangle {
         }
         if root.has-more: HorizontalLayout {
             alignment: center;
-            Btn { text: "Ещё"; primary: false; width: 140px; clicked => { root.load-more(); } }
+            Btn { text: "Ещё"; primary: false; width: 140px; opacity: root.more-busy ? 0.45 : 1.0; clicked => { if !root.more-busy { root.load-more(); } } }
+        }
+        if root.has-new: HorizontalLayout {
+            alignment: center;
+            Btn { text: "Есть новые события — обновить"; primary: false; width: 260px; clicked => { root.refresh(); } }
         }
     }
 }
