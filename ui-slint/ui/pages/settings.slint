@@ -213,10 +213,10 @@ export component SettingsPage inherits Rectangle {
                     for rule in root.ign-rules: HorizontalLayout {
                         height: 32px;
                         spacing: 10px;
-                        padding-right: 14px;
+                        padding-right: 0px;
                         Text { text: rule; color: T.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                         Btn {
-                            text: "Удалить"; primary: false;
+                            text: "Удалить"; primary: false; height: 26px;
                             opacity: root.ign-busy ? 0.45 : 1;
                             clicked => { if !root.ign-busy { root.ign-remove(rule); } }
                         }

@@ -155,6 +155,13 @@ impl FoldersState {
         !self.busy && !self.root_busy && self.pending_count() > 0 && adds_ready(&self.ops(), &self.pending, &self.root)
     }
 
+    /// True when Apply is blocked only because the account folder is not set and some added folder needs it.
+    pub fn needs_root(&self) -> bool {
+        use crate::model::pending::Mode;
+        !self.busy && !self.root_busy && self.root.is_empty()
+            && self.ops().add.iter().any(|p| !matches!(self.pending.changes.get(p), Some(c) if c.mode == Mode::Custom))
+    }
+
     /// Prepares a reload after applying: drops loaded nodes and pending changes, keeps expansion.
     /// Returns the paths to load: the root ("") first, then every open folder (sorted).
     pub fn refresh_all(&mut self) -> Vec<String> {

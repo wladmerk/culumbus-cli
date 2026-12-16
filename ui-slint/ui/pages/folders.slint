@@ -15,6 +15,7 @@ export component FoldersPage inherits Rectangle {
     in property <string> space-note;
     in property <int> space-kind; // 0 none, 1 warning, 2 not enough space
     in property <bool> can-apply;
+    in property <bool> needs-root;
     in property <bool> busy;
     in property <string> result-text;
     in property <bool> rf-visible;
@@ -161,7 +162,7 @@ export component FoldersPage inherits Rectangle {
                             }
                             if c.can-pick && c.local != "": Text { text: "→ " + c.local; color: T.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; max-width: 260px; }
                             if c.can-pick && c.local != "": Btn {
-                                text: "×"; primary: false; height: 22px;
+                                text: "×"; primary: false; height: 22px; font-size: 18px;
                                 opacity: (root.busy || root.root-busy) ? 0.45 : 1.0;
                                 clicked => { if (!(root.busy || root.root-busy)) { root.reset-local(c.path); } }
                             }
@@ -188,6 +189,10 @@ export component FoldersPage inherits Rectangle {
                         clicked => { if (root.can-apply) { root.apply(); } }
                     }
                     Btn { text: "Отменить"; primary: false; clicked => { if (!root.busy) { root.cancel(); } } }
+                }
+                if root.needs-root: Text {
+                    text: "Сначала задайте папку аккаунта на компьютере (поле выше) или выберите для каждой папки «В другую папку…»";
+                    color: T.muted; font-size: 12px; wrap: word-wrap;
                 }
             }
         }

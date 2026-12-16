@@ -45,6 +45,7 @@ export component MainWindow inherits Window {
     in property <string> folders-space-note;
     in property <int> folders-space-kind;
     in property <bool> folders-can-apply;
+    in property <bool> folders-needs-root;
     in property <bool> folders-busy;
     in property <string> folders-result;
     in property <[EventRow]> journal-rows;
@@ -172,6 +173,7 @@ export component MainWindow inherits Window {
 
             // main area
             if root.page == "status": StatusPage {
+                connected: root.connected;
                 subtitle: root.subtitle;
                 links-text: root.st-links;
                 items-text: root.st-items;
@@ -184,6 +186,8 @@ export component MainWindow inherits Window {
                 relogin() => { root.page = "login"; }
             }
             if root.page == "journal": JournalPage {
+                win-h: root.height;
+                connected: root.connected;
                 rows: root.journal-rows;
                 notice: root.journal-notice;
                 problems-only: root.journal-problems;
@@ -275,6 +279,7 @@ export component MainWindow inherits Window {
                 space-note: root.folders-space-note;
                 space-kind: root.folders-space-kind;
                 can-apply: root.folders-can-apply;
+                needs-root: root.folders-needs-root;
                 busy: root.folders-busy;
                 result-text: root.folders-result;
                 apply() => { root.folders-apply(); }
@@ -294,8 +299,9 @@ export component MainWindow inherits Window {
                     width: 200px;
                     Rectangle { x: 0; width: 26px; height: 26px; border-radius: 13px; background: T.soft; y: (parent.height - self.height) / 2;
                         Text { text: root.paused ? "▶" : "II"; color: T.muted; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; } }
+                    opacity: root.connected ? 1.0 : 0.45;
                     Text { x: 36px; text: root.paused ? "Возобновить" : "Пауза для всех"; color: T.muted; font-weight: 700; vertical-alignment: center; }
-                    TouchArea { clicked => { root.toggle-pause(); } }
+                    TouchArea { clicked => { if root.connected { root.toggle-pause(); } } }
                 }
                 Text { text: root.version; color: T.muted; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; horizontal-stretch: 1; }
             }

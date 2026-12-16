@@ -163,6 +163,7 @@ fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>
     ui.set_folders_space_note(note.into());
     ui.set_folders_space_kind(kind);
     ui.set_folders_can_apply(st.can_apply());
+    ui.set_folders_needs_root(st.needs_root());
     ui.set_folders_busy(st.busy);
     ui.set_folders_rbusy(st.root_busy);
     ui.set_folders_result(result.into());
@@ -1140,15 +1141,15 @@ mod layout_tests {
             CopyRow { key: "k1".into(), when: "1".into(), path: "r".into(), side: "компьютер".into(), size: "1".into(), restorable: true },
             CopyRow { key: "k2".into(), when: "1".into(), path: "n".into(), side: "облако".into(), size: "0".into(), restorable: false },
         ])));
-        // the size of the real window in the snapshots
-        ui.window().set_size(slint::LogicalSize::new(750.0, 480.0));
+        // the size of the real window in the snapshots (1000x640)
+        ui.window().set_size(slint::LogicalSize::new(1000.0, 640.0));
         ui.show().unwrap();
         for id in ["JournalPage::conflicts-box", "JournalPage::copies-box"] {
             let found: Vec<_> = ElementHandle::find_by_element_id(&ui, id).collect();
             assert_eq!(found.len(), 1, "{id} must exist when its model is non-empty");
             let (pos, size) = (found[0].absolute_position(), found[0].size());
             assert!(size.height > 40.0, "{id} has no height: {size:?}");
-            assert!(pos.y + size.height <= 480.0, "{id} is pushed out of the window: {pos:?} {size:?}");
+            assert!(pos.y + size.height <= 640.0, "{id} is pushed out of the window: {pos:?} {size:?}");
         }
     }
 }

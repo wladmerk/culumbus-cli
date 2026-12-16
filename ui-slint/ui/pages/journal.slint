@@ -5,7 +5,9 @@ import { Btn, Pill } from "../components.slint";
 import { EventRow, ConflictRow, CopyRow } from "../types.slint";
 
 export component JournalPage inherits Rectangle {
+    in property <length> win-h: 640px; // window height: caps for the conflict and copy blocks (root.height would make a layout loop)
     in property <[EventRow]> rows: [];
+    in property <bool> connected: true;
     in property <string> notice: "";       // non-empty: shown instead of the list (loading / error)
     in property <bool> problems-only: false;
     in property <bool> has-more: false;
@@ -67,8 +69,13 @@ export component JournalPage inherits Rectangle {
         // pending conflicts: own natural height, one row per file with two choice buttons
         if root.conflicts.length > 0: Rectangle {
             background: T.warn.with-alpha(0.10); border-radius: 14px;
-            height: conflicts-box.preferred-height;
+            height: min(conflicts-box.preferred-height, root.win-h * 0.26);
+            clip: true;
+            Flickable {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                viewport-width: self.width; viewport-height: conflicts-box.preferred-height;
             conflicts-box := VerticalLayout {
+                x: 0; y: 0; width: parent.width; height: self.preferred-height;
                 padding: 14px; spacing: 6px;
                 Text {
                     text: "Ждут вашего решения (\{root.conflicts.length})";
@@ -98,16 +105,17 @@ export component JournalPage inherits Rectangle {
                     }
                 }
             }
+            }
         }
         // list card: takes the free height, never smaller than 100px
         Rectangle {
-            vertical-stretch: 1; min-height: 100px;
+            vertical-stretch: 1; min-height: 160px;
             background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
             if root.notice != "": Text {
                 text: root.notice; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
             }
             if root.notice == "" && root.rows.length == 0: Text {
-                text: "Событий нет"; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
+                text: root.connected ? "Событий нет" : "Нет данных: нет связи с демоном"; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
             }
             if root.notice == "": ListView {
                 for r in root.rows: Rectangle {
@@ -146,7 +154,7 @@ export component JournalPage inherits Rectangle {
                 color: T.text; font-size: 16px; font-weight: 800; vertical-stretch: 0;
             }
             Rectangle {
-                height: min(40px * root.copies.length, 220px);
+                height: min(40px * root.copies.length, max(root.win-h * 0.14, 56px));
                 background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
                 ListView {
                     width: parent.width; height: parent.height;
@@ -154,7 +162,7 @@ export component JournalPage inherits Rectangle {
                         height: 40px; padding-left: 14px; padding-right: 14px; spacing: 10px;
                         Text { text: c.when; color: T.faint; font-size: 12px; width: 90px; vertical-alignment: center; }
                         Text { text: c.path; color: T.text; font-size: 13px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                        Pill { text: c.side; kind: 3; }
+                        VerticalLayout { alignment: center; Pill { text: c.side; kind: 3; } }
                         Text { text: c.size; color: T.muted; font-size: 12px; vertical-alignment: center; }
                         if c.restorable && root.ask-copy != c.key: Btn { text: "Восстановить"; primary: false; clicked => { root.ask-copy = c.key; } }
                         if c.restorable && root.ask-copy == c.key: Text { text: "Восстановить копию? Текущий файл будет заменён, его версия сохранится в копиях"; color: T.text; font-size: 12px; vertical-alignment: center; overflow: elide; }

@@ -22,6 +22,7 @@ component StatTile inherits Rectangle {
 }
 
 export component StatusPage inherits Rectangle {
+    in property <bool> connected: true;
     in property <string> subtitle;   // e-mail of the selected account
     in property <string> links-text;
     in property <string> items-text;
@@ -49,7 +50,7 @@ export component StatusPage inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
-                Btn { text: "Синхронизировать сейчас"; primary: false; width: 210px; clicked => { root.sync-now(); } }
+                Btn { text: "Синхронизировать сейчас"; primary: false; width: 210px; opacity: root.connected ? 1.0 : 0.45; clicked => { if root.connected { root.sync-now(); } } }
             }
         }
         Rectangle { height: 8px; }
@@ -78,7 +79,7 @@ export component StatusPage inherits Rectangle {
             vertical-stretch: 1;
             background: T.card; border-radius: 14px; border-width: 1px; border-color: T.line; clip: true;
             if root.links.length == 0: Text {
-                text: "Папок пока нет"; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
+                text: root.connected ? "Папок пока нет" : "Нет данных: нет связи с демоном"; color: T.muted; horizontal-alignment: center; vertical-alignment: center;
             }
             ListView {
                 for r in root.links: Rectangle {

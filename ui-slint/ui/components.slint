@@ -66,6 +66,7 @@ export component Pill inherits Rectangle {
 export component Btn inherits Rectangle {
     in property <string> text;
     in property <bool> primary: true;
+    in property <length> font-size: 14px;
     callback clicked();
     height: 34px;
     border-radius: 12px;
@@ -83,7 +84,7 @@ export component Btn inherits Rectangle {
         x: (parent.width - self.width) / 2;
         height: parent.height;
         text: root.text;
-        font-size: 14px;
+        font-size: root.font-size;
         font-weight: 800;
         horizontal-alignment: center;
         vertical-alignment: center;
