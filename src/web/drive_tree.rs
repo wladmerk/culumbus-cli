@@ -179,6 +179,12 @@ pub(super) fn api_tree(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
         .collect();
     let free = links.first().and_then(|l| disk_free(&l.local)).or_else(|| config::root_for(&conn, acc).ok().and_then(|r| disk_free(&r)));
     let mut out = json!({"ok": true, "path": path, "children": rows, "disk_free": free, "root": config::root_for(&conn, acc).unwrap_or_default()});
+    // the first Drive listing is still pending or running: an empty tree then means "not loaded yet", not "no folders"
+    let listed = cache::listing_progress(acc);
+    out["loading"] = json!(listed.is_some() || cache::never_listed(&conn, acc));
+    if let Some(n) = listed {
+        out["listed"] = json!(n);
+    }
     if path.is_empty() {
         // файлы прямо в корне Drive синхронизируются отдельной галочкой
         let (count, size) = t.nodes.iter().filter(|n| !n.folder && !n.path.contains('/')).fold((0i64, 0i64), |a, n| (a.0 + 1, a.1 + n.size));

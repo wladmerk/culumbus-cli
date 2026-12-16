@@ -215,7 +215,7 @@ fn refresh_folders(ui: &MainWindow, st: &FoldersState, model: &VecModel<TreeRow>
         ui.set_folders_root_edit(st.root.clone().into());
     }
     ui.set_folders_root(st.root.clone().into());
-    ui.set_folders_rf_visible(st.root_files.is_some());
+    ui.set_folders_rf_visible(st.root_files_visible());
     if let Some(r) = &st.root_files {
         ui.set_folders_rf_text(pages::folders::root_files_label(r).into());
         ui.set_folders_rf_enabled(r.enabled);
@@ -1107,6 +1107,7 @@ fn main() {
         let (journal, journal_model, jtx) = (journal.clone(), journal_model.clone(), jtx.clone());
         let (conflicts_model, copies_model, ctx) = (conflicts_model.clone(), copies_model.clone(), ctx.clone());
         let mut ticks = 0u32;
+        let mut poll_ticks = 0u32;
         let (settings, stx) = (settings.clone(), stx.clone());
         let (login, gtx) = (login.clone(), gtx.clone());
         let (report, rptx) = (report.clone(), rptx.clone());
@@ -1139,6 +1140,10 @@ fn main() {
                 folders.borrow_mut().reset(sel);
                 result.replace(String::new());
                 refresh_folders(&ui, &folders.borrow(), &tree_model, &changes_model, &result.borrow());
+                spawn_load(&api, &ltx, sel, String::new());
+            }
+            // first Drive listing still running: ask for the root again every 3 s until it is done
+            if folders.borrow_mut().poll_due(ui.get_page() == "folders", &mut poll_ticks) {
                 spawn_load(&api, &ltx, sel, String::new());
             }
             while let Ok((acc, path, res)) = lrx.try_recv() {

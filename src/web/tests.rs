@@ -308,6 +308,7 @@ fn tree_and_link_api() {
     }
     fixture(&c);
     let (st, v) = call(&c, "GET", "/api/tree", "");
+    assert_eq!(v["loading"], false, "кеш загружен: дерево окончательное");
     assert_eq!(st, 200);
     let kids = v["children"].as_array().unwrap();
     assert_eq!(kids.iter().map(|k| k["name"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "c folder"], "только папки, по имени");
@@ -407,6 +408,25 @@ fn tree_and_link_api() {
     let (st, v) = call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#);
     assert_eq!((st, v["removed"].as_str()), (200, Some("c folder")));
     assert_eq!(call(&c, "POST", "/api/links/remove", r#"{"drive_path":"c folder"}"#).0, 404);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn tree_reports_first_listing_in_progress() {
+    let d = std::env::temp_dir().join(format!("culumbus-web9-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (c, _rx) = ctx(&d);
+    let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    config::ensure_account(&conn, "t@example.com").unwrap();
+    // drive_root is known (set at the start of a pass) but the list is not loaded yet: empty AND loading
+    config::put_raw(&conn, "drive_root.1", "R").unwrap();
+    let (st, v) = call(&c, "GET", "/api/tree?account=1", "");
+    assert_eq!(st, 200, "{v}");
+    assert_eq!((v["children"].as_array().map(|a| a.len()), v["loading"].as_bool()), (Some(0), Some(true)), "{v}");
+    // a token means the list was loaded once: an empty root is final now
+    conn.execute("UPDATE accounts SET page_token='5' WHERE id=1", []).unwrap();
+    let (_, v) = call(&c, "GET", "/api/tree?account=1", "");
+    assert_eq!(v["loading"], false, "{v}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

@@ -33,6 +33,10 @@ pub struct Children {
     pub root: String,
     pub disk_free: Option<i64>,
     pub root_files: Option<RootFiles>,
+    /// The daemon has not finished the first Drive listing: an empty answer means "not loaded yet".
+    pub loading: bool,
+    /// Items received so far by the running listing, when the daemon knows it.
+    pub listed: Option<i64>,
 }
 
 fn text(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or("").to_string() }
@@ -55,7 +59,7 @@ pub fn parse_node(v: &Value) -> Node {
 /// Reads a whole answer. No `children` gives an empty list.
 pub fn parse_children(v: &Value) -> Children {
     let nodes = v["children"].as_array().map(|a| a.iter().map(parse_node).collect()).unwrap_or_default();
-    Children { nodes, root: text(v, "root"), disk_free: v["disk_free"].as_i64(), root_files: parse_root_files(v) }
+    Children { nodes, root: text(v, "root"), disk_free: v["disk_free"].as_i64(), root_files: parse_root_files(v), loading: flag(v, "loading"), listed: v["listed"].as_i64() }
 }
 
 /// Loose files of the Drive root (`root_files` in the root answer) and their sync link.

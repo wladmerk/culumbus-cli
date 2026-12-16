@@ -170,7 +170,39 @@ pub fn load(conn: &Connection, acc: i64) -> Result<Vec<Item>, String> {
     rows.collect::<Result<_, _>>().map_err(e)
 }
 
+/// Accounts whose full listing is running now -> items received so far (read by the web API for the window).
+static LISTING: std::sync::Mutex<Vec<(i64, usize)>> = std::sync::Mutex::new(Vec::new());
+
+fn listing_set(acc: i64, n: Option<usize>) {
+    let mut v = LISTING.lock().unwrap_or_else(|x| x.into_inner());
+    v.retain(|(a, _)| *a != acc);
+    if let Some(n) = n {
+        v.push((acc, n));
+    }
+}
+
+/// Removes the account from `LISTING` on every exit path of `full` (also on errors).
+struct ListingGuard(i64);
+impl Drop for ListingGuard {
+    fn drop(&mut self) {
+        listing_set(self.0, None);
+    }
+}
+
+/// Items received so far while the full listing of `acc` is running; None when none is running.
+pub fn listing_progress(acc: i64) -> Option<usize> {
+    LISTING.lock().unwrap_or_else(|x| x.into_inner()).iter().find(|(a, _)| *a == acc).map(|(_, n)| *n)
+}
+
+/// The Drive list of `acc` was never loaded (empty cache and no change token): the first listing is pending or running.
+pub fn never_listed(conn: &Connection, acc: i64) -> bool {
+    let n: i64 = conn.query_row("SELECT count(*) FROM drive_cache WHERE account_id=?1", [acc], |r| r.get(0)).unwrap_or(0);
+    n == 0 && token_get(conn, acc).ok().flatten().is_none()
+}
+
 fn full(conn: &mut Connection, p: &dyn Provider, acc: i64) -> Result<(), String> {
+    let _guard = ListingGuard(acc);
+    listing_set(acc, Some(0));
     // токен берём ДО листинга: правки, сделанные во время него, придут в changes и применятся повторно без вреда
     let start = p.start_token()?;
     let (mut all, mut page) = (vec![], None::<String>);
@@ -178,6 +210,7 @@ fn full(conn: &mut Connection, p: &dyn Provider, acc: i64) -> Result<(), String>
         let (v, next) = p.list_page(page.as_deref())?;
         all.extend(v);
         eprintln!("listed {}", all.len());
+        listing_set(acc, Some(all.len()));
         match next {
             Some(n) => page = Some(n),
             None => break,
@@ -251,6 +284,24 @@ mod tests {
     }
     fn up(i: Item) -> Change {
         Change { id: i.id.clone(), removed: false, item: Some(i) }
+    }
+
+    #[test]
+    fn never_listed_and_progress() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::db::SCHEMA).unwrap();
+        ensure(&c).unwrap();
+        c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,'a','/r',0)", []).unwrap();
+        assert!(never_listed(&c, 1), "fresh account: nothing listed yet");
+        assert_eq!(listing_progress(901), None);
+        listing_set(901, Some(7));
+        assert_eq!(listing_progress(901), Some(7));
+        {
+            let _g = ListingGuard(901);
+        }
+        assert_eq!(listing_progress(901), None, "the guard clears the progress");
+        token_set(&c, 1, "5").unwrap();
+        assert!(!never_listed(&c, 1), "a change token means the list was loaded once");
     }
 
     #[test]

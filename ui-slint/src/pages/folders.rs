@@ -114,6 +114,70 @@ mod tests {
     }
 
     #[test]
+    fn loading_answer_shows_text_not_empty_page() {
+        let mut s = FoldersState::default();
+        s.reset(1);
+        s.apply_loaded("", Ok(Children { loading: true, listed: Some(23000), ..Default::default() }));
+        assert!(s.loading && !s.notice_err);
+        assert!(s.notice.starts_with("Загружаю список папок Google Drive…") && s.notice.contains("23000 элементов"), "{}", s.notice);
+        assert!(!s.root_files_visible() || s.root_files.is_none());
+        // no number known: no brackets
+        s.apply_loaded("", Ok(Children { loading: true, ..Default::default() }));
+        assert_eq!(s.notice, "Загружаю список папок Google Drive…");
+        // finished: the notice is gone, the tree is final
+        s.apply_loaded("", Ok(Children { nodes: vec![], ..Default::default() }));
+        assert!(!s.loading && s.notice.is_empty());
+    }
+
+    #[test]
+    fn root_files_hidden_while_loading() {
+        let mut s = FoldersState::default();
+        s.reset(1);
+        s.apply_loaded("", Ok(Children { loading: true, root_files: Some(RootFiles::default()), ..Default::default() }));
+        assert!(!s.root_files_visible());
+        s.apply_loaded("", Ok(Children { root_files: Some(RootFiles::default()), ..Default::default() }));
+        assert!(s.root_files_visible());
+    }
+
+    #[test]
+    fn loading_503_becomes_loading_state() {
+        let mut s = FoldersState::default();
+        s.reset(1);
+        s.apply_loaded("", Err("503: the Drive list is loading".into()));
+        assert!(s.loading && !s.notice_err && s.notice.starts_with("Загружаю"));
+        s.apply_loaded("", Err("http status: 500".into()));
+        assert!(s.notice_err, "other errors stay errors");
+    }
+
+    #[test]
+    fn poll_every_three_seconds_once() {
+        let mut s = FoldersState::default();
+        s.reset(1);
+        s.apply_loaded("", Ok(Children { loading: true, ..Default::default() })); // answer arrived: nothing in flight
+        let mut t = 0;
+        let fired: Vec<bool> = (0..POLL_TICKS).map(|_| s.poll_due(true, &mut t)).collect();
+        assert_eq!(fired.iter().filter(|f| **f).count(), 1);
+        assert!(fired[POLL_TICKS as usize - 1]);
+        // the request is in flight: no second one however long it takes
+        assert!((0..50).all(|_| !s.poll_due(true, &mut t)));
+        s.apply_loaded("", Ok(Children { loading: true, ..Default::default() }));
+        assert!((0..POLL_TICKS).map(|_| s.poll_due(true, &mut t)).any(|f| f));
+    }
+
+    #[test]
+    fn no_poll_off_page_without_account_or_when_done() {
+        let mut s = FoldersState::default();
+        let mut t = 0;
+        assert!((0..40).all(|_| !s.poll_due(true, &mut t)), "no account");
+        s.reset(1);
+        s.apply_loaded("", Ok(Children { loading: true, ..Default::default() }));
+        assert!((0..40).all(|_| !s.poll_due(false, &mut t)), "page left");
+        assert_eq!(t, 0);
+        s.apply_loaded("", Ok(Children::default()));
+        assert!((0..40).all(|_| !s.poll_due(true, &mut t)), "listing done");
+    }
+
+    #[test]
     fn query_encodes_space_and_cyrillic_keeps_slash() {
         assert_eq!(tree_query(2, "A B/ф"), "/api/tree?files=1&account=2&path=A%20B/%D1%84");
     }
@@ -149,7 +213,24 @@ pub struct FoldersState {
     pub awaiting: Option<String>,
     /// Session generation: bumped by `reset` and `refresh_all`; answers of older generations are dropped.
     pub gen: u64,
+    /// The daemon is still loading the Drive list for the first time: the empty tree is not final.
+    pub loading: bool,
+    /// Items of the listing received so far (shown in the loading line).
+    pub listed: Option<i64>,
+    /// A root load is running (the first one or a poll): no second request meanwhile.
+    pub poll_inflight: bool,
 }
+
+/// Page text while the first Drive listing runs: "Загружаю список папок Google Drive… (23 000 элементов)".
+pub fn loading_text(listed: Option<i64>) -> String {
+    match listed {
+        Some(n) if n > 0 => format!("Загружаю список папок Google Drive… ({} {})", n, plural_ru(n, "элемент", "элемента", "элементов")),
+        _ => "Загружаю список папок Google Drive…".into(),
+    }
+}
+
+/// Window ticks (250 ms) between two polls of the root while the listing runs: 3 s.
+pub const POLL_TICKS: u32 = 12;
 
 /// What to do with an answer of a files load.
 #[derive(Debug, PartialEq)]
@@ -160,7 +241,8 @@ impl FoldersState {
     pub fn reset(&mut self, account: i64) {
         let limit = self.tree.default_limit; // debug override survives the account switch
         // root_token moves on, so answers of requests sent before the switch can never match again
-        *self = FoldersState { account, gen: self.gen + 1, root_token: self.root_token + 1, notice: "Загрузка…".into(), ..Default::default() };
+        // the caller starts the first root load, so a poll must not start a second one
+        *self = FoldersState { account, gen: self.gen + 1, root_token: self.root_token + 1, notice: "Загрузка…".into(), poll_inflight: true, ..Default::default() };
         self.tree.default_limit = limit;
     }
 
@@ -190,16 +272,43 @@ impl FoldersState {
     /// replacing the tree with a notice. A first load error of the root becomes the page notice (with retry),
     /// of a nested folder a retry row inside that folder.
     pub fn apply_loaded(&mut self, parent: &str, result: Result<Children, String>) -> Option<String> {
+        if parent.is_empty() { self.poll_inflight = false; }
         match result {
             Ok(c) => {
                 self.tree.apply_children(parent, &c);
-                if parent.is_empty() { self.root = c.root.clone(); self.disk_free = c.disk_free; self.root_files = c.root_files.clone(); self.notice.clear(); self.notice_err = false; }
+                if parent.is_empty() {
+                    self.root = c.root.clone(); self.disk_free = c.disk_free; self.root_files = c.root_files.clone();
+                    self.loading = c.loading && c.nodes.is_empty();
+                    self.listed = c.listed;
+                    self.notice = if self.loading { loading_text(self.listed) } else { String::new() };
+                    self.notice_err = false;
+                }
             }
             Err(e) if self.tree.kids.contains_key(parent) => return Some(load_error_text(&e)),
+            // the daemon has no list yet (503 "loading"): wait and ask again instead of showing an error
+            Err(e) if parent.is_empty() && is_loading_error(&e) => { self.loading = true; self.listed = None; self.notice = loading_text(None); self.notice_err = false; }
             Err(e) if parent.is_empty() => { self.notice = load_error_text(&e); self.notice_err = true; }
             Err(e) => { self.tree.kids_err.insert(parent.to_string(), load_error_text(&e)); }
         }
         None
+    }
+
+    /// One window tick: true when the root must be requested again now (listing still running, page open,
+    /// 3 s since the last poll, no root load in flight). `ticks` is the caller's counter; it restarts when idle.
+    pub fn poll_due(&mut self, on_page: bool, ticks: &mut u32) -> bool {
+        if !(on_page && self.account != 0 && self.loading) { *ticks = 0; return false; }
+        *ticks += 1;
+        if *ticks >= POLL_TICKS && !self.poll_inflight {
+            *ticks = 0;
+            self.poll_inflight = true;
+            return true;
+        }
+        false
+    }
+
+    /// The root-files card shows a count only when it is final.
+    pub fn root_files_visible(&self) -> bool {
+        self.root_files.is_some() && !self.loading
     }
 
     /// Retry of a failed children load: clears the error (the row shows "Загрузка…" again); true = start the load.
