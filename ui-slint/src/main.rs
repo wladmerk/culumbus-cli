@@ -51,7 +51,7 @@ enum SettingsMsg {
 
 /// Login page state shown in the window.
 #[derive(Default)]
-struct LoginUi { info: GoogleInfo, notice: String, step: String, busy: bool, loaded: bool }
+struct LoginUi { info: GoogleInfo, notice: String, step: String, busy: bool, loaded: bool, saved_tick: i32 }
 
 /// Messages from login worker threads to the UI thread.
 enum LoginMsg {
@@ -68,6 +68,7 @@ fn refresh_login(ui: &MainWindow, st: &LoginUi) {
     ui.set_lg_notice(st.notice.clone().into());
     ui.set_lg_step(st.step.clone().into());
     ui.set_lg_busy(st.busy);
+    ui.set_lg_keys_saved(st.saved_tick);
 }
 
 /// Messages from report worker threads to the UI thread.
@@ -432,6 +433,10 @@ fn main() {
     let debug_env = std::env::var("CULUMBUS_DEBUG").is_ok_and(|v| v == "1");
     if let Some(h) = std::env::var("CULUMBUS_WIN_H").ok().and_then(|v| v.parse::<f32>().ok()).filter(|h| debug_env && *h >= 380.0 && *h <= 4000.0) {
         ui.window().set_size(slint::LogicalSize::new(1000.0, h));
+    }
+    // debug only: open the replace-keys form at start (for snapshots)
+    if debug_env && std::env::var("CULUMBUS_LOGIN_EDIT").is_ok_and(|v| v == "1") {
+        ui.set_lg_editing(true);
     }
     let selected = Rc::new(Cell::new(0i64));
     let last = Rc::new(RefCell::new(Snap::default()));
@@ -1356,7 +1361,10 @@ fn main() {
                             st.busy = false;
                             match (what, result) {
                                 (_, Err(e)) => st.notice = e,
-                                ("client", Ok(_)) => st.notice.clear(),
+                                ("client", Ok(_)) => {
+                                    st.notice.clear();
+                                    st.saved_tick += 1; // closes the replace-keys form
+                                }
                                 ("start", Ok(_)) => st.step = "Откройте страницу входа в браузере и разрешите доступ".into(),
                                 ("finish", Ok(_)) => st.step = "Проверяю вход…".into(),
                                 _ => {}

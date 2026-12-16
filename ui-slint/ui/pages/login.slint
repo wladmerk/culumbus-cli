@@ -32,10 +32,14 @@ export component LoginPage inherits Rectangle {
     in property <string> notice;           // non-empty: warning banner under the title
     in property <string> step-text: "Откройте страницу входа и разрешите доступ";
     in property <bool> busy: false;
+    in property <int> keys-saved-tick: 0;  // bumped after every successful key save: closes the replace form
+    in-out property <bool> editing: false; // replace-keys form open while keys are already saved
     callback save-client(string, string);  // client id, client secret
     callback start-login();
     callback finish-login(string);         // redirect address pasted by the user
     callback back();
+
+    changed keys-saved-tick => { root.editing = false; }
 
     ScrollView {
         width: root.width;
@@ -79,13 +83,22 @@ export component LoginPage inherits Rectangle {
                         color: T.text; font-size: 13px; vertical-alignment: center;
                     }
                 }
-                if !root.has-client: VerticalLayout {
+                if root.has-client && !root.editing: HorizontalLayout {
+                    alignment: start;
+                    Btn { text: "Заменить ключи"; primary: false; font-size: 13px; clicked => { root.editing = true; } }
+                }
+                if !root.has-client || root.editing: VerticalLayout {
                     spacing: 8px;
                     id-in := LineEdit { placeholder-text: "ID клиента"; }
                     secret-in := LineEdit { placeholder-text: "Секрет клиента"; input-type: password; }
+                    if root.has-client: Text {
+                        text: "После смены ключей войдите заново, если вход не удаётся.";
+                        color: T.muted; font-size: 12px; wrap: word-wrap;
+                    }
                     HorizontalLayout {
-                        alignment: start;
+                        alignment: start; spacing: 8px;
                         Btn { text: "Сохранить ключи"; clicked => { root.save-client(id-in.text, secret-in.text); } }
+                        if root.has-client: Btn { text: "Отмена"; primary: false; clicked => { root.editing = false; } }
                     }
                 }
             }

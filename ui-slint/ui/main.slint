@@ -104,6 +104,8 @@ export component MainWindow inherits Window {
     in property <string> lg-notice;
     in property <string> lg-step;
     in property <bool> lg-busy;
+    in property <int> lg-keys-saved;
+    in-out property <bool> lg-editing: false;
     callback login-save-client(string, string);
     callback login-start();
     callback login-finish(string);
@@ -296,6 +298,8 @@ export component MainWindow inherits Window {
                 notice: root.lg-notice;
                 step-text: root.lg-step;
                 busy: root.lg-busy;
+                keys-saved-tick: root.lg-keys-saved;
+                editing <=> root.lg-editing;
                 save-client(i, s) => { root.login-save-client(i, s); }
                 start-login() => { root.login-start(); }
                 finish-login(a) => { root.login-finish(a); }
