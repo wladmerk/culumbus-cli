@@ -3,6 +3,7 @@ name = "culumbus-ui-slint"
 version = "0.0.1"
 edition = "2021"
 publish = false
+license = "GPL-3.0-only"
 
 [dependencies]
 slint = "1"

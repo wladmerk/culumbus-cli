@@ -258,3 +258,7 @@ cargo test --offline         # 80 тестов в lib и 2 в bin; проход 
 - `ui-slint/` — окно на Slint.
 
 Выпуск: поднять `version` в `Cargo.toml`, записать итог в `docs/ROADMAP.md` и `docs/CLI-SPEC.md`, закоммитить, затем отдельно `git tag vX.Y.Z` и `git push origin vX.Y.Z`. GitHub Actions соберёт архивы x86_64 и aarch64 и пакеты deb/rpm (около 20 минут) и опубликует их в Releases (архивы, пакеты и `.sha256` к каждому).
+
+## Лицензия
+
+GPL-3.0-or-later для демона и CLI (`Cargo.toml`), GPL-3.0-only для окна `ui-slint/` (его библиотека Slint распространяется под GPL-3.0-only). Полный текст: `LICENSE`.
