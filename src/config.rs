@@ -253,7 +253,7 @@ pub fn accounts(conn: &Connection) -> Result<Vec<Account>, String> {
 
 /// Аккаунт по облаку и почте; нет такого: добавляется. Возвращает id.
 pub fn find_or_add_account(conn: &Connection, provider: &str, email: &str) -> Result<i64, String> {
-    if let Some(id) = conn.query_row("SELECT id FROM accounts WHERE provider=?1 AND email=?2", params![provider, email], |r| r.get(0)).optional().map_err(e)? {
+    if let Some(id) = conn.query_row("SELECT id FROM accounts WHERE provider=?1 AND lower(email)=lower(?2)", params![provider, email], |r| r.get(0)).optional().map_err(e)? {
         return Ok(id);
     }
     conn.execute(
@@ -274,7 +274,7 @@ pub fn find_or_add_account(conn: &Connection, provider: &str, email: &str) -> Re
 
 /// Is there already an account row for this provider and email (pure DB read; false on any error).
 pub fn account_exists(conn: &Connection, provider: &str, email: &str) -> bool {
-    conn.query_row("SELECT 1 FROM accounts WHERE provider=?1 AND email=?2", params![provider, email], |_| Ok(())).optional().ok().flatten().is_some()
+    conn.query_row("SELECT 1 FROM accounts WHERE provider=?1 AND lower(email)=lower(?2)", params![provider, email], |_| Ok(())).optional().ok().flatten().is_some()
 }
 
 /// Есть ли вход хоть в один аккаунт (токен нового или прежнего места).
@@ -1096,6 +1096,18 @@ mod tests {
         c.execute_batch(crate::db::SCHEMA).unwrap();
         c.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(1,'a','',0)", []).unwrap();
         c
+    }
+
+    #[test]
+    fn account_email_match_ignores_case() {
+        let c = mem();
+        let id = ensure_account(&c, "a@gmail.com").unwrap();
+        assert!(account_exists(&c, "google", "A@Gmail.com"), "Google may return another case");
+        assert_eq!(find_or_add_account(&c, "google", "A@Gmail.com").unwrap(), id, "same account, no second row");
+        let rows: i64 = c.query_row("SELECT count(*) FROM accounts WHERE lower(email)='a@gmail.com'", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1);
+        let stored: String = c.query_row("SELECT email FROM accounts WHERE id=?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(stored, "a@gmail.com", "the email is stored as given the first time");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use pages::journal::{JournalState, LogMode};
 use pages::settings::{ignore_error_text, lang_code, SettingsState};
 use model::settings::conflict_value;
 use model::apply::Request;
-use model::google::{already_added_message, logout_request, new_account, page_mode, pause_request, client_request, finish_request, open_url_request, parse_google, parse_start, start_request, GoogleInfo, PageMode};
+use model::google::{already_added_message, logout_request, new_account, page_mode, pause_request, client_request, finish_request, is_current, open_url_request, parse_attempt, parse_google, parse_start, start_request, GoogleInfo, PageMode};
 use model::conflicts::parse_conflicts;
 use model::report::ReportState;
 use model::log::{parse_events, Page};
@@ -55,6 +55,8 @@ struct LoginUi {
     info: GoogleInfo, notice: String, step: String, busy: bool, loaded: bool, saved_tick: i32,
     /// Add mode, sign-in started: ids of the accounts that existed then (a new id in a later snapshot = success).
     watch_known: Option<Vec<i64>>,
+    /// Number of the sign-in attempt this window started (from the start answer); only its result is accepted.
+    attempt: Option<u64>,
 }
 
 /// Messages from login worker threads to the UI thread.
@@ -634,7 +636,12 @@ fn main() {
             let Some(ui) = ui_w.upgrade() else { return };
             let mode = page_mode(ui.get_no_account(), ui.get_lg_relogin());
             let relogin = (mode == PageMode::Relogin).then(|| eff_sel.get());
-            st.borrow_mut().watch_known = (mode == PageMode::Add).then(|| last.borrow().accounts.iter().map(|a| a.0).collect());
+            {
+                // a new attempt forgets the previous one: its watch and its attempt number no longer count
+                let mut s = st.borrow_mut();
+                s.watch_known = None;
+                s.attempt = None;
+            }
             if !st.borrow().info.client {
                 st.borrow_mut().notice = "Сначала сохраните ключи".into();
             } else {
@@ -642,18 +649,24 @@ fn main() {
                     let mut s = st.borrow_mut();
                     s.busy = true;
                     s.notice.clear();
+                    // add mode: remember the accounts that exist now; a new one later means this sign-in worked.
+                    // Set only now, after the keys check; if the start request fails, Done clears it again.
+                    if mode == PageMode::Add {
+                        s.watch_known = Some(last.borrow().accounts.iter().map(|a| a.0).collect());
+                    }
                 }
                 let (api, gtx) = (api.clone(), gtx.clone());
                 std::thread::spawn(move || {
                     let req = start_request(relogin);
-                    // start the flow, then ask the daemon to open the address in the desktop browser
-                    let result = api
-                        .post_json(&req.path, &req.body)
-                        .and_then(|v| parse_start(&v))
-                        .and_then(|url| {
-                            let o = open_url_request(&url);
-                            api.post_json(&o.path, &o.body)
-                        });
+                    // start the flow, then ask the daemon to open the address in the desktop browser;
+                    // the answer carries the attempt number, which Done stores
+                    let result = api.post_json(&req.path, &req.body).and_then(|v| {
+                        let url = parse_start(&v)?;
+                        let attempt = parse_attempt(&v)?;
+                        let o = open_url_request(&url);
+                        api.post_json(&o.path, &o.body)?;
+                        Ok(json!({ "attempt": attempt }))
+                    });
                     let _ = gtx.send(LoginMsg::Done { what: "start", result });
                 });
             }
@@ -1353,6 +1366,8 @@ fn main() {
                 }
             } else {
                 g_ticks = 0;
+                // left the login page: the add-mode watch ends, a later account added elsewhere must not switch the window
+                login.borrow_mut().watch_known = None;
             }
             while let Ok(msg) = grx.try_recv() {
                 match msg {
@@ -1366,7 +1381,8 @@ fn main() {
                                 if info.signed_in && !st.info.signed_in && !st.step.is_empty() {
                                     st.step = "Готово: вход выполнен".into();
                                 }
-                                if let Some(r) = info.result.clone().filter(|_| !st.step.is_empty() || st.watch_known.is_some()) {
+                                // only the result of the attempt this window started (a poll from before the button press is stale)
+                                if let Some(r) = info.result.clone().filter(|r| is_current(r, st.attempt)).filter(|_| !st.step.is_empty() || st.watch_known.is_some()) {
                                     if r.already_added && st.watch_known.is_some() {
                                         // add mode came back with an account we already have: not a success
                                         st.notice = already_added_message(&r.email);
@@ -1388,12 +1404,21 @@ fn main() {
                             let mut st = login.borrow_mut();
                             st.busy = false;
                             match (what, result) {
-                                (_, Err(e)) => st.notice = e,
+                                (_, Err(e)) => {
+                                // a failed start must not leave the add-mode watch behind
+                                if what == "start" {
+                                    st.watch_known = None;
+                                }
+                                st.notice = e
+                            }
                                 ("client", Ok(_)) => {
                                     st.notice.clear();
                                     st.saved_tick += 1; // closes the replace-keys form
                                 }
-                                ("start", Ok(_)) => st.step = "Откройте страницу входа в браузере и разрешите доступ".into(),
+                                ("start", Ok(v)) => {
+                                    st.attempt = parse_attempt(&v).ok();
+                                    st.step = "Откройте страницу входа в браузере и разрешите доступ".into();
+                                }
                                 ("finish", Ok(_)) => st.step = "Проверяю вход…".into(),
                                 _ => {}
                             }

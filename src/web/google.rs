@@ -33,6 +33,8 @@ pub(super) fn api_google(ctx: &Ctx) -> Result<Value, (u16, String)> {
     out["email"] = json!(email);
     out["redirect"] = json!(format!("http://127.0.0.1:{}", ctx.port));
     out["login_result"] = ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(Value::Null);
+    // number of the last started sign-in; the window takes login_result only when its attempt matches its own start
+    out["login_attempt"] = json!(*ctx.login_seq.lock().unwrap_or_else(|e| e.into_inner()));
     Ok(out)
 }
 
@@ -75,24 +77,41 @@ pub(super) fn api_google_start(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Stri
     // optional body: {"mode": "add" | "relogin", "account": id}; no body = "add"
     let body = body_json(req)?;
     let mode = login_mode(&body, &|acc| {
-        let conn = db(ctx).ok()?;
-        let id = acc_arg(&conn, Some(acc)).ok()?;
-        conn.query_row("SELECT email FROM accounts WHERE id=?1", [id], |r| r.get::<_, String>(0)).ok()
+        let conn = db(ctx).map_err(|e| e.1)?;
+        let id = acc_arg(&conn, Some(acc)).map_err(|e| e.1)?;
+        Ok(conn.query_row("SELECT email FROM accounts WHERE id=?1", [id], |r| r.get::<_, String>(0)).ok())
     })
     .map_err(|e| (400, e))?;
     let (url, verifier, state) = crate::auth::begin(&c, &redirect, &mode).map_err(|e| (500, e))?;
     *ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { verifier, state, redirect: redirect.clone(), add: mode == crate::auth::LoginMode::Add, at: std::time::Instant::now() });
-    Ok(json!({"ok": true, "url": url, "redirect": redirect}))
+    let attempt = next_attempt(&mut ctx.login_seq.lock().unwrap_or_else(|e| e.into_inner()));
+    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { verifier, state, redirect: redirect.clone(), add: mode == crate::auth::LoginMode::Add, attempt, at: std::time::Instant::now() });
+    Ok(json!({"ok": true, "url": url, "redirect": redirect, "attempt": attempt}))
 }
 
-/// Sign-in mode from the body of `login/start` (pure, tested). `email_of` finds the email of the `account` value
-/// (a missing or unreadable email only means no `login_hint`). Unknown mode is an error.
-pub(super) fn login_mode(body: &Value, email_of: &dyn Fn(&Value) -> Option<String>) -> Result<crate::auth::LoginMode, String> {
+/// Номер новой попытки входа: 1 для первой, затем на единицу больше (pure, tested).
+pub(super) fn next_attempt(seq: &mut u64) -> u64 {
+    *seq += 1;
+    *seq
+}
+
+/// Sign-in mode from the body of `login/start` (pure, tested). `resolve` gives the email of the `account` value:
+/// `Err` when the account cannot be resolved (that is a 400 for the caller), `Ok(None)` when it has no email
+/// (only means no `login_hint`). A missing mode is "add"; a non-string mode and an unknown string are errors.
+pub(super) fn login_mode(body: &Value, resolve: &dyn Fn(&Value) -> Result<Option<String>, String>) -> Result<crate::auth::LoginMode, String> {
     use crate::auth::LoginMode;
-    match body.get("mode").and_then(|m| m.as_str()).unwrap_or("add") {
+    let mode = match body.get("mode") {
+        None => "add",
+        Some(m) => m.as_str().ok_or_else(|| "mode: string \"add\" or \"relogin\"".to_string())?,
+    };
+    let account = body.get("account").filter(|a| !a.is_null());
+    let email = match account {
+        Some(acc) => resolve(acc)?,
+        None => None,
+    };
+    match mode {
         "add" => Ok(LoginMode::Add),
-        "relogin" => Ok(LoginMode::Relogin(body.get("account").filter(|a| !a.is_null()).and_then(email_of).filter(|e| e.contains('@')))),
+        "relogin" => Ok(LoginMode::Relogin(email.filter(|e| e.contains('@')))),
         other => Err(format!("unknown sign-in mode `{other}`: use add or relogin")),
     }
 }
@@ -161,7 +180,7 @@ pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str, keep_on_mismatch:
     config::save_token_in(&ctx.dir, id, &rt).map_err(|e| (500, e))?;
     let _ = queue_sync(ctx, None, false); // вход выполнен: проверить всё сразу
     let o = outcome(p.add, existed, email);
-    *ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(json!({"email": o.email, "already_added": o.already_added}));
+    *ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(json!({"email": o.email, "already_added": o.already_added, "attempt": p.attempt}));
     Ok(o)
 }
 
@@ -191,15 +210,44 @@ mod client_tests {
     #[test]
     fn login_mode_parsing() {
         use crate::auth::LoginMode::*;
-        let mail = |v: &Value| if v == &json!(2) { Some("x@y.z".to_string()) } else if v == &json!(3) { Some("legacy-label".to_string()) } else { None };
+        // 2 and 3 are known accounts (3 has a label instead of an email); anything else is unresolvable
+        let mail = |v: &Value| -> Result<Option<String>, String> {
+            if v == &json!(2) {
+                Ok(Some("x@y.z".to_string()))
+            } else if v == &json!(3) {
+                Ok(Some("legacy-label".to_string()))
+            } else {
+                Err(format!("account {v}: not found"))
+            }
+        };
         assert_eq!(login_mode(&Value::Null, &mail).unwrap(), Add, "no body = add");
         assert_eq!(login_mode(&json!({}), &mail).unwrap(), Add);
-        assert_eq!(login_mode(&json!({"mode": "add", "account": 2}), &mail).unwrap(), Add, "account is ignored in add mode");
+        assert_eq!(login_mode(&json!({"mode": "add", "account": 2}), &mail).unwrap(), Add, "a known account is accepted in add mode");
         assert_eq!(login_mode(&json!({"mode": "relogin", "account": 2}), &mail).unwrap(), Relogin(Some("x@y.z".into())));
         assert_eq!(login_mode(&json!({"mode": "relogin"}), &mail).unwrap(), Relogin(None));
-        assert_eq!(login_mode(&json!({"mode": "relogin", "account": 9}), &mail).unwrap(), Relogin(None));
+        assert_eq!(login_mode(&json!({"mode": "relogin", "account": null}), &mail).unwrap(), Relogin(None), "null account = none");
         assert_eq!(login_mode(&json!({"mode": "relogin", "account": 3}), &mail).unwrap(), Relogin(None), "a label that is no email gives no hint");
         assert!(login_mode(&json!({"mode": "nope"}), &mail).is_err());
+        // a mode that is not a string is an error, null included; it must not turn into "add"
+        for bad in [json!(5), json!(null), json!(true), json!(["add"])] {
+            let e = login_mode(&json!({"mode": bad}), &mail).unwrap_err();
+            assert_eq!(e, "mode: string \"add\" or \"relogin\"", "mode {bad}");
+        }
+        // an account that is present but not resolvable is an error in both modes, with the resolver's text
+        for acc in [json!(9), json!(-1), json!(1.5), json!({}), json!([2]), json!("nobody@x.y")] {
+            let e = login_mode(&json!({"mode": "relogin", "account": acc}), &mail).unwrap_err();
+            assert!(e.contains("not found"), "{acc}: {e}");
+            assert!(login_mode(&json!({"account": acc}), &mail).is_err(), "add mode too: {acc}");
+        }
+    }
+
+    #[test]
+    fn attempt_numbers_increase() {
+        let mut seq = 0u64;
+        let a = next_attempt(&mut seq);
+        let b = next_attempt(&mut seq);
+        assert_eq!((a, b), (1, 2), "first start is attempt 1, the next is 2");
+        assert!(b > a && seq == 2);
     }
 
     #[test]

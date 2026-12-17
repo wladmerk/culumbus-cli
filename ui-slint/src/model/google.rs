@@ -26,6 +26,14 @@ pub struct LoginResult {
     pub email: String,
     /// Add mode returned an account that is already connected: nothing new appeared.
     pub already_added: bool,
+    /// Number of the sign-in attempt it belongs to (`attempt` of the API; 0 when missing).
+    pub attempt: u64,
+}
+
+/// True when a finished sign-in belongs to the attempt this window started (pure). Before the start answer
+/// arrived (`attempt` is `None`) nothing is accepted, so an old result cannot show up as the new one.
+pub fn is_current(r: &LoginResult, attempt: Option<u64>) -> bool {
+    attempt == Some(r.attempt)
 }
 
 /// What the login page is for.
@@ -84,6 +92,7 @@ pub fn parse_google(v: &Value) -> GoogleInfo {
         result: v.get("login_result").filter(|r| r.is_object()).map(|r| LoginResult {
             email: text(r, "email"),
             already_added: r.get("already_added").and_then(|x| x.as_bool()).unwrap_or(false),
+            attempt: r.get("attempt").and_then(|x| x.as_u64()).unwrap_or(0),
         }),
     }
 }
@@ -147,6 +156,11 @@ pub fn parse_start(v: &Value) -> Result<String, String> {
     }
 }
 
+/// Attempt number from the `login/start` answer (`attempt` of the API).
+pub fn parse_attempt(v: &Value) -> Result<u64, String> {
+    v.get("attempt").and_then(|x| x.as_u64()).filter(|n| *n > 0).ok_or_else(|| "в ответе нет номера попытки входа".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +200,21 @@ mod tests {
         let r = finish_request(" http://127.0.0.1:1/?code=a&state=b ").unwrap();
         assert_eq!(r.path, "/api/google/login/finish");
         assert_eq!(r.body, json!({"redirect_url": "http://127.0.0.1:1/?code=a&state=b"}));
+    }
+
+    #[test]
+    fn attempt_matching() {
+        assert_eq!(parse_attempt(&json!({"ok": true, "attempt": 3})).unwrap(), 3);
+        assert!(parse_attempt(&json!({"ok": true})).is_err());
+        assert!(parse_attempt(&json!({"attempt": 0})).is_err());
+        // a poll sent before the button press carries the previous attempt: it must not match the new one
+        let old = parse_google(&json!({"login_result": {"email": "a@b.c", "already_added": false, "attempt": 2}})).result.unwrap();
+        assert!(!is_current(&old, Some(3)), "stale result of attempt 2 is ignored in attempt 3");
+        assert!(is_current(&old, Some(2)));
+        assert!(!is_current(&old, None), "no start answer yet: nothing accepted");
+        // a result without attempt number never matches a started attempt
+        let no_num = parse_google(&json!({"login_result": {"email": "a@b.c"}})).result.unwrap();
+        assert!(!is_current(&no_num, Some(1)));
     }
 
     #[test]

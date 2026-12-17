@@ -80,6 +80,8 @@ pub(crate) struct Ctx {
     /// Итог последнего завершённого входа (`email`, `already_added`); сбрасывается при начале нового входа.
     /// Окно узнаёт о входе, завершённом в браузере (Google вернул пользователя на порт демона), из `GET /api/google`.
     pub login_result: Mutex<Option<Value>>,
+    /// Номер последней попытки входа (увеличивается на каждом `login/start`, с 0). Окно принимает итог только своей попытки.
+    pub login_seq: Mutex<u64>,
 }
 
 pub(crate) struct Pending {
@@ -88,6 +90,8 @@ pub(crate) struct Pending {
     redirect: String,
     /// Вход начат как «добавить аккаунт» (тот же аккаунт в итоге = «уже подключён»).
     add: bool,
+    /// Номер попытки (см. `Ctx::login_seq`), попадает в `login_result`.
+    attempt: u64,
     at: std::time::Instant,
 }
 

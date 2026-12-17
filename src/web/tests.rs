@@ -18,6 +18,7 @@ fn ctx(dir: &std::path::Path) -> (Arc<Ctx>, mpsc::Receiver<Msg>) {
         port: 8484,
         oauth: Default::default(),
         login_result: Default::default(),
+        login_seq: Default::default(),
     }), rx)
 }
 
@@ -619,6 +620,16 @@ fn google_keys_and_login_api() {
     assert_eq!(st, 200);
     assert!(v["url"].as_str().unwrap().contains("prompt=consent") && !v["url"].as_str().unwrap().contains("select_account"), "{v}");
     assert_eq!(call(&c, "POST", "/api/google/login/start", &json!({"mode": "bogus"}).to_string()).0, 400);
+    // non-string mode and unresolvable account are rejected, not silently turned into "add"
+    let (st, v) = call(&c, "POST", "/api/google/login/start", &json!({"mode": 5}).to_string());
+    assert_eq!((st, v["error"].as_str()), (400, Some("mode: string \"add\" or \"relogin\"")), "{v}");
+    assert_eq!(call(&c, "POST", "/api/google/login/start", &json!({"mode": null}).to_string()).0, 400);
+    let (st, v) = call(&c, "POST", "/api/google/login/start", &json!({"mode": "relogin", "account": 9}).to_string());
+    assert_eq!(st, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("9"), "resolver text: {v}");
+    assert_eq!(call(&c, "POST", "/api/google/login/start", &json!({"account": -1}).to_string()).0, 400);
+    assert_eq!(call(&c, "POST", "/api/google/login/start", &json!({"account": {}}).to_string()).0, 400);
+    assert_eq!(call(&c, "POST", "/api/google/login/start", &json!({"account": null}).to_string()).0, 200, "null account = none");
     assert_eq!(call(&c, "GET", "/api/google", "").1["login_result"], Value::Null, "starting clears the previous result");
     // ответ с чужим state отвергается (даже с верным адресом возврата)
     let (st, v) = call(&c, "POST", "/api/google/login/finish", &json!({"redirect_url": "http://127.0.0.1:8484/?code=abc&state=WRONG"}).to_string());
@@ -681,7 +692,7 @@ fn real_socket_roundtrip() {
 fn foreign_login_answer_does_not_cancel_a_pending_sign_in() {
     let d = std::env::temp_dir().join(format!("culumbus-web-oauth-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
-    *c.oauth.lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:8484".into(), add: false, at: std::time::Instant::now() });
+    *c.oauth.lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:8484".into(), add: false, attempt: 0, at: std::time::Instant::now() });
     // без токена и cookie, как запрос со стороннего сайта
     let r = handle(&c, &req("GET", "/?code=x&state=wrong-state", &[])).0;
     assert_eq!(r.status, 302);
