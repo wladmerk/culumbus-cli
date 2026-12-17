@@ -24,7 +24,7 @@ pub fn load_error_text(e: &str) -> String {
         "Список Drive ещё загружается. Повторите через минуту.".into()
     } else if crate::api::is_auth_error(e) {
         "Служба не приняла окно. Закройте и откройте окно заново.".into()
-    } else if low.contains("connection") || low.contains("os error") || low.contains("transport") || low.contains("timed out") || low.contains("timeout") {
+    } else if low.contains("connection") || low.contains("os error") || low.contains("transport") || low.contains("timed out") || low.contains("timeout") || low.contains("not running") {
         "Нет связи с демоном culumbus. Запустите службу: systemctl --user start culumbus".into()
     } else if e.starts_with("http status:") {
         format!("Служба ответила ошибкой ({}). Повторите.", e.trim_start_matches("http status:").trim())

@@ -8,8 +8,9 @@ pub enum Role {
     Second,
 }
 
+/// Window single-instance socket; named apart from the daemon API socket (culumbus-ui.sock) so they never clash.
 pub fn socket_path_in(dir: &Path) -> PathBuf {
-    dir.join("culumbus-ui.sock")
+    dir.join("culumbus-window.sock")
 }
 
 /// Owner uid of the home directory (stand-in for our own uid without libc).

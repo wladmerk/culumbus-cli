@@ -1,5 +1,5 @@
-//! Trial Slint window for Culumbus: a thin client of the daemon's HTTP API (same one the web UI and Tauri window use).
-//! Env: CULUMBUS_UI_PORT (default 8484), CULUMBUS_DIR (default ~/.config/culumbus; the ui-token is read from there).
+//! Slint window for Culumbus: a thin client of the daemon's JSON API over its local unix socket.
+//! Env: CULUMBUS_UI_SOCK (socket path; default $XDG_RUNTIME_DIR/culumbus-ui.sock, else the config dir), CULUMBUS_DIR (config dir).
 use api::Api;
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use model::ignore;
