@@ -11,7 +11,7 @@ fn main() -> Result<(), String> {
     );
     let json = fs::read_to_string(format!("{dir}/client.json")).map_err(|e| e.to_string())?;
     let c = auth::load_client(&json)?;
-    let t = auth::login(&c)?;
+    let t = auth::login(&c, &culumbus::auth::LoginMode::Add)?;
     let rt = t
         .refresh
         .ok_or("no refresh_token (remove the app in your Google account permissions and retry)")?;

@@ -292,6 +292,7 @@ fn start_ui(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: 
         data: config::data_dir()?,
         port,
         oauth: Default::default(),
+        login_result: Default::default(),
     });
     web::start(ctx, listen, port)
 }

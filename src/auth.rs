@@ -122,16 +122,36 @@ fn dec(s: &str) -> String {
     String::from_utf8_lossy(&o).into_owned()
 }
 
-pub fn auth_url(c: &Client, redirect: &str, challenge: &str, state: &str) -> String {
-    // access_type=offline + prompt=consent: иначе Google может не выдать refresh token повторно.
+/// Why the sign-in is started: it decides what Google shows (the `prompt` parameter).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoginMode {
+    /// Add an account (or the very first sign-in): Google must show its account chooser, otherwise a single active
+    /// browser session silently signs in the account that is already connected.
+    Add,
+    /// Sign an existing account in again: no chooser, the known email (when there is one) goes in as `login_hint`.
+    Relogin(Option<String>),
+}
+
+/// `prompt` and the optional `login_hint` query part for a mode (pure, tested).
+/// `access_type=offline` plus a consent screen in every mode: otherwise Google may not return a refresh token again.
+pub fn prompt_params(mode: &LoginMode) -> String {
+    match mode {
+        LoginMode::Add => "&prompt=select_account%20consent".to_string(),
+        LoginMode::Relogin(Some(e)) if !e.trim().is_empty() => format!("&prompt=consent&login_hint={}", enc(e.trim())),
+        LoginMode::Relogin(_) => "&prompt=consent".to_string(),
+    }
+}
+
+pub fn auth_url(c: &Client, redirect: &str, challenge: &str, state: &str, mode: &LoginMode) -> String {
     format!(
-        "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&state={}&access_type=offline&prompt=consent",
+        "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&state={}&access_type=offline{}",
         c.auth_uri,
         enc(&c.id),
         enc(redirect),
         enc(SCOPE),
         challenge,
-        state
+        state,
+        prompt_params(mode)
     )
 }
 
@@ -201,11 +221,11 @@ fn tokens(j: &serde_json::Value) -> Result<Tokens, String> {
 }
 
 /// Полный вход: слушатель на случайном порту, браузер, обмен code на токены.
-pub fn login(c: &Client) -> Result<Tokens, String> {
+pub fn login(c: &Client, mode: &LoginMode) -> Result<Tokens, String> {
     let l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = l.local_addr().map_err(|e| e.to_string())?.port();
     let redirect = format!("http://127.0.0.1:{port}");
-    let (url, verifier, state) = begin(c, &redirect)?;
+    let (url, verifier, state) = begin(c, &redirect, mode)?;
     println!("Open in browser if it did not open:\n{url}");
     let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
     let code = wait_code(&l, &state)?;
@@ -214,10 +234,10 @@ pub fn login(c: &Client) -> Result<Tokens, String> {
 
 /// Начало входа: адрес страницы Google, секрет PKCE (`verifier`) и `state`. Их хранит вызывающий до возврата `code`.
 /// Так вход ведёт и браузерный интерфейс (демон принимает `code` на своём порту или по вставленному адресу).
-pub fn begin(c: &Client, redirect: &str) -> Result<(String, String, String), String> {
+pub fn begin(c: &Client, redirect: &str, mode: &LoginMode) -> Result<(String, String, String), String> {
     let verifier = random_b64()?;
     let state = random_b64()?;
-    let url = auth_url(c, redirect, &challenge(&verifier), &state);
+    let url = auth_url(c, redirect, &challenge(&verifier), &state, mode);
     Ok((url, verifier, state))
 }
 
@@ -347,8 +367,19 @@ mod tests {
         assert_eq!(pick_client(None, builtin_client_from(Some("bid"), Some("bsec"))).unwrap().id, "bid");
         assert!(pick_client(None, None).is_err());
         assert!(pick_client(Some("garbage"), builtin_client_from(Some("bid"), Some("bsec"))).is_err(), "bad user file is not masked");
-        let u = auth_url(&c, "http://127.0.0.1:1", "CH", "ST");
+        let u = auth_url(&c, "http://127.0.0.1:1", "CH", "ST", &LoginMode::Add);
         assert!(u.contains("code_challenge=CH&code_challenge_method=S256&state=ST"));
         assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A1"));
+        // add: account chooser + consent, offline access kept, no login_hint
+        assert!(u.contains("access_type=offline&prompt=select_account%20consent") && !u.contains("login_hint"), "{u}");
+        // relogin: consent only, the known email as a hint (URL-encoded)
+        let r = auth_url(&c, "http://127.0.0.1:1", "CH", "ST", &LoginMode::Relogin(Some("a+b@gmail.com".into())));
+        assert!(r.ends_with("access_type=offline&prompt=consent&login_hint=a%2Bb%40gmail.com"), "{r}");
+        assert!(!r.contains("select_account"));
+        // relogin without a usable email: no hint
+        for m in [LoginMode::Relogin(None), LoginMode::Relogin(Some("  ".into()))] {
+            let u = auth_url(&c, "http://127.0.0.1:1", "CH", "ST", &m);
+            assert!(u.ends_with("access_type=offline&prompt=consent"), "{u}");
+        }
     }
 }

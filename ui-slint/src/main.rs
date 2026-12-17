@@ -10,7 +10,7 @@ use pages::journal::{JournalState, LogMode};
 use pages::settings::{ignore_error_text, lang_code, SettingsState};
 use model::settings::conflict_value;
 use model::apply::Request;
-use model::google::{logout_request, pause_request, client_request, finish_request, open_url_request, parse_google, parse_start, start_request, GoogleInfo};
+use model::google::{already_added_message, logout_request, new_account, page_mode, pause_request, client_request, finish_request, open_url_request, parse_google, parse_start, start_request, GoogleInfo, PageMode};
 use model::conflicts::parse_conflicts;
 use model::report::ReportState;
 use model::log::{parse_events, Page};
@@ -51,7 +51,11 @@ enum SettingsMsg {
 
 /// Login page state shown in the window.
 #[derive(Default)]
-struct LoginUi { info: GoogleInfo, notice: String, step: String, busy: bool, loaded: bool, saved_tick: i32 }
+struct LoginUi {
+    info: GoogleInfo, notice: String, step: String, busy: bool, loaded: bool, saved_tick: i32,
+    /// Add mode, sign-in started: ids of the accounts that existed then (a new id in a later snapshot = success).
+    watch_known: Option<Vec<i64>>,
+}
 
 /// Messages from login worker threads to the UI thread.
 enum LoginMsg {
@@ -426,6 +430,10 @@ fn main() {
             .ok();
         });
     }
+    // debug only: CULUMBUS_RELOGIN=1 opens the login page in "sign in again" mode (for snapshots)
+    if std::env::var("CULUMBUS_DEBUG").is_ok_and(|v| v == "1") && std::env::var("CULUMBUS_RELOGIN").is_ok_and(|v| v == "1") {
+        ui.set_lg_relogin(true);
+    }
     // CULUMBUS_PAGE=status|folders|journal|settings: open that page at start (only for checking the look with snapshots)
     if let Ok(page) = std::env::var("CULUMBUS_PAGE") {
         ui.set_page(SharedString::from(page));
@@ -621,9 +629,12 @@ fn main() {
         });
     }
     {
-        let (api, ui_w, st, gtx) = (api.clone(), ui.as_weak(), login.clone(), gtx.clone());
+        let (api, ui_w, st, gtx, last, eff_sel) = (api.clone(), ui.as_weak(), login.clone(), gtx.clone(), last.clone(), eff_sel.clone());
         ui.on_login_start(move || {
             let Some(ui) = ui_w.upgrade() else { return };
+            let mode = page_mode(ui.get_no_account(), ui.get_lg_relogin());
+            let relogin = (mode == PageMode::Relogin).then(|| eff_sel.get());
+            st.borrow_mut().watch_known = (mode == PageMode::Add).then(|| last.borrow().accounts.iter().map(|a| a.0).collect());
             if !st.borrow().info.client {
                 st.borrow_mut().notice = "Сначала сохраните ключи".into();
             } else {
@@ -634,7 +645,7 @@ fn main() {
                 }
                 let (api, gtx) = (api.clone(), gtx.clone());
                 std::thread::spawn(move || {
-                    let req = start_request();
+                    let req = start_request(relogin);
                     // start the flow, then ask the daemon to open the address in the desktop browser
                     let result = api
                         .post_json(&req.path, &req.body)
@@ -1355,6 +1366,16 @@ fn main() {
                                 if info.signed_in && !st.info.signed_in && !st.step.is_empty() {
                                     st.step = "Готово: вход выполнен".into();
                                 }
+                                if let Some(r) = info.result.clone().filter(|_| !st.step.is_empty() || st.watch_known.is_some()) {
+                                    if r.already_added && st.watch_known.is_some() {
+                                        // add mode came back with an account we already have: not a success
+                                        st.notice = already_added_message(&r.email);
+                                        st.step.clear();
+                                        st.watch_known = None;
+                                    } else if st.watch_known.is_none() {
+                                        st.step = "Готово: вход выполнен".into(); // relogin / first sign-in
+                                    }
+                                }
                                 st.info = info;
                             }
                             Err(e) => st.notice = format!("Не удалось загрузить состояние входа: {e}"),
@@ -1382,6 +1403,23 @@ fn main() {
                         refresh_login(&ui, &login.borrow());
                     }
                 }
+            }
+            // add mode: a new account in the snapshot means the sign-in worked: select it and open its folders
+            let added = {
+                let st = login.borrow();
+                st.watch_known.as_ref().and_then(|k| new_account(k, &last.borrow().accounts.iter().map(|a| a.0).collect::<Vec<_>>()))
+            };
+            if let Some(id) = added {
+                {
+                    let mut st = login.borrow_mut();
+                    st.watch_known = None;
+                    st.step.clear();
+                    st.notice.clear();
+                }
+                selected.set(id);
+                eff_sel.set(apply(&ui, &last.borrow(), id));
+                ui.set_page("folders".into());
+                refresh_login(&ui, &login.borrow());
             }
             // report: a fresh build on every open and after every change of the inputs (one at a time; the tick is the debounce)
             if ui.get_page() == "report" {

@@ -272,6 +272,11 @@ pub fn find_or_add_account(conn: &Connection, provider: &str, email: &str) -> Re
     Ok(id)
 }
 
+/// Is there already an account row for this provider and email (pure DB read; false on any error).
+pub fn account_exists(conn: &Connection, provider: &str, email: &str) -> bool {
+    conn.query_row("SELECT 1 FROM accounts WHERE provider=?1 AND email=?2", params![provider, email], |_| Ok(())).optional().ok().flatten().is_some()
+}
+
 /// Есть ли вход хоть в один аккаунт (токен нового или прежнего места).
 pub fn any_token_in(dir: &Path) -> bool {
     if dir.join("token.json").exists() {

@@ -32,6 +32,7 @@ pub(super) fn api_google(ctx: &Ctx) -> Result<Value, (u16, String)> {
     out["signed_in"] = json!(config::any_token_in(&ctx.dir));
     out["email"] = json!(email);
     out["redirect"] = json!(format!("http://127.0.0.1:{}", ctx.port));
+    out["login_result"] = ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(Value::Null);
     Ok(out)
 }
 
@@ -71,9 +72,45 @@ pub(super) fn api_google_start(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Stri
     let host = req.headers.get("host").map(|h| h.rsplit_once(':').map_or(h.as_str(), |(a, _)| a).trim_matches(|c| c == '[' || c == ']')).unwrap_or("");
     let local = matches!(host, "127.0.0.1" | "localhost" | "::1" | "");
     let redirect = if local { format!("http://127.0.0.1:{}", ctx.port) } else { "http://127.0.0.1:1".to_string() };
-    let (url, verifier, state) = crate::auth::begin(&c, &redirect).map_err(|e| (500, e))?;
-    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { verifier, state, redirect: redirect.clone(), at: std::time::Instant::now() });
+    // optional body: {"mode": "add" | "relogin", "account": id}; no body = "add"
+    let body = body_json(req)?;
+    let mode = login_mode(&body, &|acc| {
+        let conn = db(ctx).ok()?;
+        let id = acc_arg(&conn, Some(acc)).ok()?;
+        conn.query_row("SELECT email FROM accounts WHERE id=?1", [id], |r| r.get::<_, String>(0)).ok()
+    })
+    .map_err(|e| (400, e))?;
+    let (url, verifier, state) = crate::auth::begin(&c, &redirect, &mode).map_err(|e| (500, e))?;
+    *ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { verifier, state, redirect: redirect.clone(), add: mode == crate::auth::LoginMode::Add, at: std::time::Instant::now() });
     Ok(json!({"ok": true, "url": url, "redirect": redirect}))
+}
+
+/// Sign-in mode from the body of `login/start` (pure, tested). `email_of` finds the email of the `account` value
+/// (a missing or unreadable email only means no `login_hint`). Unknown mode is an error.
+pub(super) fn login_mode(body: &Value, email_of: &dyn Fn(&Value) -> Option<String>) -> Result<crate::auth::LoginMode, String> {
+    use crate::auth::LoginMode;
+    match body.get("mode").and_then(|m| m.as_str()).unwrap_or("add") {
+        "add" => Ok(LoginMode::Add),
+        "relogin" => Ok(LoginMode::Relogin(body.get("account").filter(|a| !a.is_null()).and_then(email_of).filter(|e| e.contains('@')))),
+        other => Err(format!("unknown sign-in mode `{other}`: use add or relogin")),
+    }
+}
+
+/// What a finished sign-in came to.
+pub(super) struct LoginOutcome {
+    pub email: String,
+    /// «Add account» mode and Google returned an account that is already connected: nothing new appeared.
+    pub already_added: bool,
+}
+
+/// Pure: `already_added` only in add mode and only when the account row existed before.
+pub(super) fn outcome(add: bool, existed: bool, email: String) -> LoginOutcome {
+    LoginOutcome { already_added: add && existed, email }
+}
+
+pub(super) fn already_added_text(email: &str) -> String {
+    format!("this account is already connected: {email}. Choose another Google account in the browser window.")
 }
 
 /// code и state из адреса, на который Google вернул пользователя (целиком или только строка запроса).
@@ -95,7 +132,7 @@ pub fn parse_redirect(url: &str) -> Result<(String, String), String> {
 /// `keep_on_mismatch`: ответ с чужим `state` не отменяет начатый вход. Нужно для адреса `/?code=…`: он открыт без токена,
 /// и запрос со стороннего сайта или из сети не должен сбивать вход, который человек как раз проходит. Через API
 /// (с токеном) неудача, как и раньше, сбрасывает начатый вход.
-pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str, keep_on_mismatch: bool) -> Result<String, (u16, String)> {
+pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str, keep_on_mismatch: bool) -> Result<LoginOutcome, (u16, String)> {
     let p = {
         let mut g = ctx.oauth.lock().unwrap_or_else(|e| e.into_inner());
         match g.as_ref().map(|p| ct_eq(&p.state, state)) {
@@ -119,17 +156,20 @@ pub(super) fn finish_login(ctx: &Ctx, code: &str, state: &str, keep_on_mismatch:
         return Err((502, "Google did not tell which account this is; try again".into()));
     }
     let conn = db(ctx)?;
+    let existed = config::account_exists(&conn, "google", &email);
     let id = config::ensure_account(&conn, &email).map_err(|e| (500, e))?;
     config::save_token_in(&ctx.dir, id, &rt).map_err(|e| (500, e))?;
     let _ = queue_sync(ctx, None, false); // вход выполнен: проверить всё сразу
-    Ok(email)
+    let o = outcome(p.add, existed, email);
+    *ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(json!({"email": o.email, "already_added": o.already_added}));
+    Ok(o)
 }
 
 pub(super) fn api_google_finish(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let url = body_json(req)?["redirect_url"].as_str().unwrap_or("").to_string();
     let (code, state) = parse_redirect(&url).map_err(|e| (400, e))?;
-    let email = finish_login(ctx, &code, &state, false)?;
-    Ok(json!({"ok": true, "email": email}))
+    let o = finish_login(ctx, &code, &state, false)?;
+    Ok(json!({"ok": true, "email": o.email, "already_added": o.already_added}))
 }
 
 pub(super) fn api_google_logout(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
@@ -148,6 +188,28 @@ mod client_tests {
     fn user() -> crate::auth::Client {
         crate::auth::Client { id: "123-abc.apps.googleusercontent.com".into(), secret: "s".into(), auth_uri: "a".into(), token_uri: "t".into() }
     }
+    #[test]
+    fn login_mode_parsing() {
+        use crate::auth::LoginMode::*;
+        let mail = |v: &Value| if v == &json!(2) { Some("x@y.z".to_string()) } else if v == &json!(3) { Some("legacy-label".to_string()) } else { None };
+        assert_eq!(login_mode(&Value::Null, &mail).unwrap(), Add, "no body = add");
+        assert_eq!(login_mode(&json!({}), &mail).unwrap(), Add);
+        assert_eq!(login_mode(&json!({"mode": "add", "account": 2}), &mail).unwrap(), Add, "account is ignored in add mode");
+        assert_eq!(login_mode(&json!({"mode": "relogin", "account": 2}), &mail).unwrap(), Relogin(Some("x@y.z".into())));
+        assert_eq!(login_mode(&json!({"mode": "relogin"}), &mail).unwrap(), Relogin(None));
+        assert_eq!(login_mode(&json!({"mode": "relogin", "account": 9}), &mail).unwrap(), Relogin(None));
+        assert_eq!(login_mode(&json!({"mode": "relogin", "account": 3}), &mail).unwrap(), Relogin(None), "a label that is no email gives no hint");
+        assert!(login_mode(&json!({"mode": "nope"}), &mail).is_err());
+    }
+
+    #[test]
+    fn already_added_detection() {
+        assert!(outcome(true, true, "a@b.c".into()).already_added);
+        assert!(!outcome(true, false, "a@b.c".into()).already_added, "a new account is success");
+        assert!(!outcome(false, true, "a@b.c".into()).already_added, "relogin of an existing account is expected");
+        assert!(already_added_text("a@b.c").contains("a@b.c"));
+    }
+
     #[test]
     fn client_fields_resolution() {
         let none = client_fields(None, false);

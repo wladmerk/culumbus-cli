@@ -96,6 +96,7 @@ export component MainWindow inherits Window {
     callback account-toggle-pause();
     callback account-logout();
     // Login page (Google sign-in)
+    in-out property <bool> lg-relogin: false; // true: the page was opened to sign an existing account in again
     in property <bool> lg-has-client;
     in property <bool> lg-builtin;
     in property <string> lg-hint;
@@ -171,7 +172,7 @@ export component MainWindow inherits Window {
 
     VerticalLayout {
         // account strip
-        AccountStrip { accounts: root.accounts; highlight-add: root.no-account && root.page != "login"; paused: root.paused; z: 10; select(i) => { root.select-account(i); } add() => { root.page = "login"; } }
+        AccountStrip { accounts: root.accounts; highlight-add: root.no-account && root.page != "login"; paused: root.paused; z: 10; select(i) => { root.select-account(i); } add() => { root.lg-relogin = false; root.page = "login"; } }
         Rectangle { height: 1px; background: T.line; }
         if root.conn-banner != "": Rectangle {
             height: 36px; background: T.warn.with-alpha(0.16);
@@ -211,7 +212,7 @@ export component MainWindow inherits Window {
                 links: root.links;
                 problem: root.account-problem;
                 sync-now() => { root.sync-now(); }
-                relogin() => { root.page = "login"; }
+                relogin() => { root.lg-relogin = true; root.page = "login"; }
             }
             if root.page == "journal" && !root.no-account: JournalPage {
                 win-h: root.height;
@@ -258,7 +259,7 @@ export component MainWindow inherits Window {
                 ign-defaults(b) => { root.ignore-defaults(b); }
                 ign-check-path(t) => { root.ignore-check(t); }
                 open-help() => { root.page = "help"; }
-                open-login() => { root.page = "login"; }
+                open-login() => { root.lg-relogin = false; root.page = "login"; }
                 open-report() => { root.page = "report"; }
             }
             if root.page == "report": ReportPage {
@@ -289,9 +290,10 @@ export component MainWindow inherits Window {
                 busy: root.account-busy;
                 toggle-pause() => { root.account-toggle-pause(); }
                 logout() => { root.account-logout(); }
-                relogin() => { root.page = "login"; }
+                relogin() => { root.lg-relogin = true; root.page = "login"; }
             }
             if root.page == "login": LoginPage {
+                mode: root.no-account ? 0 : (root.lg-relogin ? 2 : 1);
                 has-client: root.lg-has-client;
                 builtin: root.lg-builtin;
                 client-hint: root.lg-hint;

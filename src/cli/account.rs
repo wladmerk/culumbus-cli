@@ -18,7 +18,7 @@ pub(crate) fn login_cmd(json: bool, client_file: Option<PathBuf>, no_login: bool
     let c = config::client_in(&config::dir()?)?;
     let t = if manual {
         let redirect = "http://127.0.0.1:1";
-        let (url, verifier, state) = auth::begin(&c, redirect)?;
+        let (url, verifier, state) = auth::begin(&c, redirect, &auth::LoginMode::Add)?;
         println!("1. Open this address in a browser on any computer and sign in:\n\n{url}\n");
         println!("2. Google then sends the browser to an address that does not load (it starts with {redirect}/?code=). Copy the WHOLE address from the browser bar.");
         eprint!("3. Paste it here and press Enter: ");
@@ -30,7 +30,7 @@ pub(crate) fn login_cmd(json: bool, client_file: Option<PathBuf>, no_login: bool
         }
         auth::finish(&c, &code, redirect, &verifier)?
     } else {
-        auth::login(&c)?
+        auth::login(&c, &auth::LoginMode::Add)?
     };
     let rt = t
         .refresh
@@ -39,8 +39,12 @@ pub(crate) fn login_cmd(json: bool, client_file: Option<PathBuf>, no_login: bool
     if email.is_empty() {
         return Err("Google did not tell which account this is: try again".into());
     }
+    let existed = config::account_exists(&conn, "google", &email);
     let id = config::ensure_account(&conn, &email)?;
     config::save_token_in(&config::dir()?, id, &rt)?;
+    if existed {
+        eprintln!("note: {email} was already connected (signed in again); pick another Google account in the browser to add a new one");
+    }
     if daemon::is_running() {
         let _ = daemon::request(&json!({"cmd": "reload"}), Duration::from_secs(3600));
     }

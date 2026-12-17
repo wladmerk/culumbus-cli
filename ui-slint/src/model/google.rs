@@ -16,6 +16,48 @@ pub struct GoogleInfo {
     pub signed_in: bool,
     pub email: String,
     pub redirect: String,
+    /// Result of the last finished sign-in (`login_result` of the API); `None` while none finished since the start.
+    pub result: Option<LoginResult>,
+}
+
+/// A finished sign-in as the daemon reports it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoginResult {
+    pub email: String,
+    /// Add mode returned an account that is already connected: nothing new appeared.
+    pub already_added: bool,
+}
+
+/// What the login page is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageMode {
+    /// No account yet: the first sign-in.
+    First,
+    /// "+" with accounts present: add another one.
+    Add,
+    /// Sign an existing account in again (banner / account page).
+    Relogin,
+}
+
+/// Page mode from the facts the window knows (pure). Relogin needs an existing account.
+pub fn page_mode(no_account: bool, relogin: bool) -> PageMode {
+    if no_account {
+        PageMode::First
+    } else if relogin {
+        PageMode::Relogin
+    } else {
+        PageMode::Add
+    }
+}
+
+/// Warning shown when add mode returned an account that already exists.
+pub fn already_added_message(email: &str) -> String {
+    format!("Этот аккаунт уже подключён: {email}. Выберите другой аккаунт Google в окне браузера.")
+}
+
+/// First account id in `now` that was not in `known` (a freshly added account), if any.
+pub fn new_account(known: &[i64], now: &[i64]) -> Option<i64> {
+    now.iter().copied().find(|id| !known.contains(id))
 }
 
 impl GoogleInfo {
@@ -39,6 +81,10 @@ pub fn parse_google(v: &Value) -> GoogleInfo {
         signed_in: v.get("signed_in").and_then(|x| x.as_bool()).unwrap_or(false),
         email: text(v, "email"),
         redirect: text(v, "redirect"),
+        result: v.get("login_result").filter(|r| r.is_object()).map(|r| LoginResult {
+            email: text(r, "email"),
+            already_added: r.get("already_added").and_then(|x| x.as_bool()).unwrap_or(false),
+        }),
     }
 }
 
@@ -56,8 +102,13 @@ pub fn client_request(client_id: &str, client_secret: &str) -> Result<Request, S
 }
 
 /// `POST /api/google/login/start`: the answer holds the sign-in `url`.
-pub fn start_request() -> Request {
-    req("/api/google/login/start", json!({}), "google-start")
+/// `relogin`: the account id to sign in again (the daemon adds `login_hint`); `None` = add an account (account chooser).
+pub fn start_request(relogin: Option<i64>) -> Request {
+    let body = match relogin {
+        Some(id) => json!({ "mode": "relogin", "account": id }),
+        None => json!({ "mode": "add" }),
+    };
+    req("/api/google/login/start", body, "google-start")
 }
 
 /// `POST /api/google/login/finish` with the address the browser was redirected to.
@@ -152,6 +203,39 @@ mod tests {
         assert_eq!((r.path.as_str(), r.body, r.label.as_str()), ("/api/resume", json!({"account": 3}), "account-resume"));
         let o = open_url_request("https://x");
         assert_eq!((o.path.as_str(), o.body), ("/api/open-url", json!({"url": "https://x"})));
-        assert_eq!(start_request().path, "/api/google/login/start");
+        assert_eq!(start_request(None).path, "/api/google/login/start");
+    }
+
+    #[test]
+    fn start_request_modes() {
+        assert_eq!(start_request(None).body, json!({"mode": "add"}));
+        assert_eq!(start_request(Some(2)).body, json!({"mode": "relogin", "account": 2}));
+    }
+
+    #[test]
+    fn page_mode_cases() {
+        assert_eq!(page_mode(true, false), PageMode::First);
+        assert_eq!(page_mode(true, true), PageMode::First, "relogin needs an account");
+        assert_eq!(page_mode(false, false), PageMode::Add, "the + button with accounts is add mode");
+        assert_eq!(page_mode(false, true), PageMode::Relogin);
+    }
+
+    #[test]
+    fn already_added_and_new_account() {
+        assert_eq!(already_added_message("a@b.c"), "Этот аккаунт уже подключён: a@b.c. Выберите другой аккаунт Google в окне браузера.");
+        assert_eq!(new_account(&[1], &[1]), None);
+        assert_eq!(new_account(&[1], &[1, 2]), Some(2));
+        assert_eq!(new_account(&[], &[5]), Some(5));
+        assert_eq!(new_account(&[1, 2], &[2]), None);
+    }
+
+    #[test]
+    fn parses_login_result() {
+        assert_eq!(parse_google(&json!({"login_result": null})).result, None);
+        assert_eq!(parse_google(&json!({})).result, None);
+        let r = parse_google(&json!({"login_result": {"email": "a@b.c", "already_added": true}})).result.unwrap();
+        assert_eq!((r.email.as_str(), r.already_added), ("a@b.c", true));
+        let n = parse_google(&json!({"login_result": {"email": "n@b.c", "already_added": false}})).result.unwrap();
+        assert!(!n.already_added);
     }
 }

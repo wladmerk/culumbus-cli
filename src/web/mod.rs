@@ -77,12 +77,17 @@ pub(crate) struct Ctx {
     pub port: u16,
     /// Вход в Google, начатый из интерфейса и ещё не завершённый.
     pub oauth: Mutex<Option<Pending>>,
+    /// Итог последнего завершённого входа (`email`, `already_added`); сбрасывается при начале нового входа.
+    /// Окно узнаёт о входе, завершённом в браузере (Google вернул пользователя на порт демона), из `GET /api/google`.
+    pub login_result: Mutex<Option<Value>>,
 }
 
 pub(crate) struct Pending {
     verifier: String,
     state: String,
     redirect: String,
+    /// Вход начат как «добавить аккаунт» (тот же аккаунт в итоге = «уже подключён»).
+    add: bool,
     at: std::time::Instant,
 }
 
@@ -430,6 +435,7 @@ pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
             Err(m) => Err(m),
         };
         let to = match r {
+            Ok(o) if o.already_added => format!("/#/connect?error={}", pct_encode(&already_added_text(&o.email))),
             Ok(_) => "/#/connect?done=1".to_string(),
             Err(m) => format!("/#/connect?error={}", pct_encode(&m)),
         };

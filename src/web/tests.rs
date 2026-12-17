@@ -17,6 +17,7 @@ fn ctx(dir: &std::path::Path) -> (Arc<Ctx>, mpsc::Receiver<Msg>) {
         data: dir.join("data"),
         port: 8484,
         oauth: Default::default(),
+        login_result: Default::default(),
     }), rx)
 }
 
@@ -613,6 +614,12 @@ fn google_keys_and_login_api() {
     assert_eq!(st, 200);
     let url = v["url"].as_str().unwrap();
     assert!(url.starts_with("https://accounts.google.com/") && url.contains("code_challenge_method=S256") && url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8484"), "{url}");
+    assert!(url.contains("prompt=select_account%20consent"), "no body = add mode with the account chooser: {url}");
+    let (st, v) = call(&c, "POST", "/api/google/login/start", &json!({"mode": "relogin"}).to_string());
+    assert_eq!(st, 200);
+    assert!(v["url"].as_str().unwrap().contains("prompt=consent") && !v["url"].as_str().unwrap().contains("select_account"), "{v}");
+    assert_eq!(call(&c, "POST", "/api/google/login/start", &json!({"mode": "bogus"}).to_string()).0, 400);
+    assert_eq!(call(&c, "GET", "/api/google", "").1["login_result"], Value::Null, "starting clears the previous result");
     // ответ с чужим state отвергается (даже с верным адресом возврата)
     let (st, v) = call(&c, "POST", "/api/google/login/finish", &json!({"redirect_url": "http://127.0.0.1:8484/?code=abc&state=WRONG"}).to_string());
     assert_eq!(st, 400);
@@ -674,7 +681,7 @@ fn real_socket_roundtrip() {
 fn foreign_login_answer_does_not_cancel_a_pending_sign_in() {
     let d = std::env::temp_dir().join(format!("culumbus-web-oauth-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
-    *c.oauth.lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:8484".into(), at: std::time::Instant::now() });
+    *c.oauth.lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:8484".into(), add: false, at: std::time::Instant::now() });
     // без токена и cookie, как запрос со стороннего сайта
     let r = handle(&c, &req("GET", "/?code=x&state=wrong-state", &[])).0;
     assert_eq!(r.status, 302);
