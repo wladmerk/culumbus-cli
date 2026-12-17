@@ -34,7 +34,7 @@ fn hms(secs: u64) -> String {
     format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
 }
 
-fn log(msg: &str) {
+pub(crate) fn log(msg: &str) {
     eprintln!("[{} UTC] {msg}", hms(now()));
 }
 
@@ -279,7 +279,7 @@ fn run_cycle_inner(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live
 }
 
 /// Общее состояние для веб-интерфейса и сокета окна (один и тот же JSON-API).
-fn web_ctx(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>, port: u16) -> Result<Arc<web::Ctx>, String> {
+fn web_ctx(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>) -> Result<Arc<web::Ctx>, String> {
     Ok(Arc::new(web::Ctx {
         shared: shared.clone(),
         live: live.clone(),
@@ -290,7 +290,6 @@ fn web_ctx(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &
         hosts: web::allowed_hosts(&config::get(conn, "ui-hosts")?),
         tree: Default::default(),
         data: config::data_dir()?,
-        port,
         oauth: Default::default(),
         login_result: Default::default(),
         login_seq: Default::default(),
@@ -299,7 +298,7 @@ fn web_ctx(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &
 
 fn start_ui(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>, port: u16) -> Result<std::net::SocketAddr, String> {
     let listen: std::net::IpAddr = config::get(conn, "ui-listen")?.parse().map_err(|_| "bad ui-listen".to_string())?;
-    let ctx = web_ctx(conn, shared, live, tx, port)?;
+    let ctx = web_ctx(conn, shared, live, tx)?;
     web::start(ctx, listen, port)
 }
 
@@ -384,7 +383,7 @@ pub fn run() -> Result<(), String> {
     // сокет окна (тот же JSON-API без токена, права 0600); сбой не мешает демону
     let mut ui_sock: Option<std::path::PathBuf> = None;
     match config::ui_socket_path().and_then(|p| {
-        let c = web_ctx(&conn, &shared, &live, &tx, ui_port)?;
+        let c = web_ctx(&conn, &shared, &live, &tx)?;
         web::start_unix(c, &p).map(|()| p)
     }) {
         Ok(p) => {

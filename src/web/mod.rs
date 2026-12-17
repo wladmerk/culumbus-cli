@@ -73,12 +73,10 @@ pub(crate) struct Ctx {
     pub tree: Mutex<HashMap<i64, Arc<TreeData>>>,
     /// Каталог данных (копии проигравшей стороны конфликтов лежат в `conflicts/`).
     pub data: PathBuf,
-    /// Порт, на котором слушает интерфейс (на него Google возвращает пользователя после входа).
-    pub port: u16,
-    /// Вход в Google, начатый из интерфейса и ещё не завершённый.
+    /// Вход в Google, начатый из интерфейса и ещё не завершённый (его порт открыт только на время входа).
     pub oauth: Mutex<Option<Pending>>,
     /// Итог последнего завершённого входа (`email`, `already_added`); сбрасывается при начале нового входа.
-    /// Окно узнаёт о входе, завершённом в браузере (Google вернул пользователя на порт демона), из `GET /api/google`.
+    /// Окно узнаёт о входе, завершённом в браузере (Google вернул пользователя на временный порт входа), из `GET /api/google`.
     pub login_result: Mutex<Option<Value>>,
     /// Номер последней попытки входа (увеличивается на каждом `login/start`, с 0). Окно принимает итог только своей попытки.
     pub login_seq: Mutex<u64>,
@@ -276,7 +274,7 @@ fn req_path(b: &Value, key: &str) -> Result<String, (u16, String)> {
     config::normalize_drive_path(b[key].as_str().unwrap_or("")).map_err(|e| (400, e))
 }
 
-fn route(ctx: &Ctx, req: &Req) -> Resp {
+fn route(ctx: &Arc<Ctx>, req: &Req) -> Resp {
     let r: Result<Value, (u16, String)> = match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/status") => api_status(ctx),
         ("GET", "/api/log") => api_log(ctx, req),
@@ -402,7 +400,7 @@ fn route(ctx: &Ctx, req: &Req) -> Resp {
 }
 
 /// Обработка одного запроса (без сокетов: это удобно проверять тестами).
-pub(crate) fn handle(ctx: &Ctx, req: &Req) -> (Resp, bool) {
+pub(crate) fn handle(ctx: &Arc<Ctx>, req: &Req) -> (Resp, bool) {
     if !host_ok(ctx, req) {
         return (err(421, "unknown host name: add it with `culumbus config set ui-hosts <name>`"), false);
     }
@@ -495,7 +493,7 @@ pub fn allowed_hosts(extra: &str) -> Vec<String> {
 
 /// Сокет окна: тот же JSON-API, что и на TCP, но без cookie, токена и проверок host/csrf. Защита одна: права сокета 0600
 /// (на него может подключиться только тот же пользователь). Всё, кроме `/api/...`, здесь не отдаётся.
-pub(crate) fn handle_unix(ctx: &Ctx, req: &Req) -> Resp {
+pub(crate) fn handle_unix(ctx: &Arc<Ctx>, req: &Req) -> Resp {
     if req.path.starts_with("/api/") {
         return route(ctx, req);
     }

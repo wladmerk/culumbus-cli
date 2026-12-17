@@ -15,7 +15,6 @@ fn ctx(dir: &std::path::Path) -> (Arc<Ctx>, mpsc::Receiver<Msg>) {
         hosts: allowed_hosts("my-server.tail1234.ts.net"),
         tree: Default::default(),
         data: dir.join("data"),
-        port: 8484,
         oauth: Default::default(),
         login_result: Default::default(),
         login_seq: Default::default(),
@@ -286,7 +285,7 @@ fn fixture(c: &Ctx) {
     config::add_link(&conn, 1, "A", "/tmp/culumbus-fixture/A").unwrap();
 }
 
-fn call(c: &Ctx, method: &str, path: &str, body: &str) -> (u16, Value) {
+fn call(c: &Arc<Ctx>, method: &str, path: &str, body: &str) -> (u16, Value) {
     let ck = format!("culumbus={}", c.token);
     let mut r = req(method, path, &[("cookie", &ck), ("x-culumbus", "1")]);
     r.body = body.as_bytes().to_vec();
@@ -614,7 +613,11 @@ fn google_keys_and_login_api() {
     let (st, v) = call(&c, "POST", "/api/google/login/start", "");
     assert_eq!(st, 200);
     let url = v["url"].as_str().unwrap();
-    assert!(url.starts_with("https://accounts.google.com/") && url.contains("code_challenge_method=S256") && url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8484"), "{url}");
+    // the port of the sign-in is temporary (chosen per attempt), so the address comes from the answer
+    let redirect = v["redirect"].as_str().unwrap_or("").to_string();
+    assert!(redirect.starts_with("http://127.0.0.1:") && redirect != "http://127.0.0.1:8484", "{redirect}");
+    let enc_redirect = redirect.replace(':', "%3A").replace('/', "%2F");
+    assert!(url.starts_with("https://accounts.google.com/") && url.contains("code_challenge_method=S256") && url.contains(&format!("redirect_uri={enc_redirect}&")), "{url}");
     assert!(url.contains("prompt=select_account%20consent"), "no body = add mode with the account chooser: {url}");
     let (st, v) = call(&c, "POST", "/api/google/login/start", &json!({"mode": "relogin"}).to_string());
     assert_eq!(st, 200);

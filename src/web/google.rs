@@ -31,7 +31,8 @@ pub(super) fn api_google(ctx: &Ctx) -> Result<Value, (u16, String)> {
     out["ok"] = json!(true);
     out["signed_in"] = json!(config::any_token_in(&ctx.dir));
     out["email"] = json!(email);
-    out["redirect"] = json!(format!("http://127.0.0.1:{}", ctx.port));
+    // the address of the sign-in in progress (its port is open only while it runs); empty when none
+    out["redirect"] = json!(ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.redirect.clone()).unwrap_or_default());
     out["login_result"] = ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(Value::Null);
     // number of the last started sign-in; the window takes login_result only when its attempt matches its own start
     out["login_attempt"] = json!(*ctx.login_seq.lock().unwrap_or_else(|e| e.into_inner()));
@@ -66,14 +67,8 @@ pub(super) fn api_google_client(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Str
     Ok(json!({"ok": true}))
 }
 
-pub(super) fn api_google_start(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+pub(super) fn api_google_start(ctx: &Arc<Ctx>, req: &Req) -> Result<Value, (u16, String)> {
     let c = load_client(ctx)?;
-    // интерфейс открыт с другого устройства (Tailscale): Google вернёт браузер на ЕГО 127.0.0.1, а не на этот сервер.
-    // Порт 8484 там мог бы занять собственный culumbus и «съесть» код, поэтому берём порт 1: там никто не слушает,
-    // браузер покажет «страница недоступна» с полным адресом, который вставляют в окно входа
-    let host = req.headers.get("host").map(|h| h.rsplit_once(':').map_or(h.as_str(), |(a, _)| a).trim_matches(|c| c == '[' || c == ']')).unwrap_or("");
-    let local = matches!(host, "127.0.0.1" | "localhost" | "::1" | "");
-    let redirect = if local { format!("http://127.0.0.1:{}", ctx.port) } else { "http://127.0.0.1:1".to_string() };
     // optional body: {"mode": "add" | "relogin", "account": id}; no body = "add"
     let body = body_json(req)?;
     let mode = login_mode(&body, &|acc| {
@@ -82,11 +77,57 @@ pub(super) fn api_google_start(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Stri
         Ok(conn.query_row("SELECT email FROM accounts WHERE id=?1", [id], |r| r.get::<_, String>(0)).ok())
     })
     .map_err(|e| (400, e))?;
+    // the port is open only while this sign-in runs: Google returns the browser to it (see `sign_in_listener`)
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| (500, format!("cannot open a local port for the sign-in: {e}")))?;
+    let port = listener.local_addr().map_err(|e| (500, e.to_string()))?.port();
+    let redirect = format!("http://127.0.0.1:{port}");
     let (url, verifier, state) = crate::auth::begin(&c, &redirect, &mode).map_err(|e| (500, e))?;
     *ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let attempt = next_attempt(&mut ctx.login_seq.lock().unwrap_or_else(|e| e.into_inner()));
-    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { verifier, state, redirect: redirect.clone(), add: mode == crate::auth::LoginMode::Add, attempt, at: std::time::Instant::now() });
+    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
+        verifier,
+        state: state.clone(),
+        redirect: redirect.clone(),
+        add: mode == crate::auth::LoginMode::Add,
+        attempt,
+        at: std::time::Instant::now(),
+    });
+    let watched = ctx.clone();
+    std::thread::spawn(move || sign_in_listener(watched, listener, state, attempt));
     Ok(json!({"ok": true, "url": url, "redirect": redirect, "attempt": attempt}))
+}
+
+/// How long the local port stays open for one sign-in.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(900);
+
+/// Waits for the browser to come back with the answer of this sign-in attempt, then closes the port.
+/// The wait ends on the right answer, on a refusal by the user, on the time limit, or when a newer attempt
+/// (or a sign-in finished by pasting the address) takes over.
+fn sign_in_listener(ctx: Arc<Ctx>, listener: TcpListener, state: String, attempt: u64) {
+    let still_wanted = || {
+        let started = matches!(ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), Some(p) if ct_eq(&p.state, &state));
+        started && *ctx.login_seq.lock().unwrap_or_else(|e| e.into_inner()) == attempt
+    };
+    wait_for_callback(&listener, SIGN_IN_WAIT, &still_wanted, &mut |cb| answer_callback(&ctx, &state, cb));
+}
+
+/// Answer to one request on the sign-in port. A request whose `state` is not this sign-in's is answered and ignored,
+/// so a stray request from another page does not end the wait.
+pub(super) fn answer_callback(ctx: &Ctx, expected: &str, cb: Callback) -> Reply {
+    match cb {
+        Callback::Code { code, state } if ct_eq(&state, expected) => match finish_login(ctx, &code, &state, true) {
+            Ok(o) if o.already_added => Reply::page(200, callback_page(&format!("Этот аккаунт уже подключён: {}. Выберите в окне входа Google другой аккаунт.", o.email)), true),
+            Ok(_) => Reply::page(200, callback_page("Готово. Вход выполнен, вкладку можно закрыть."), true),
+            Err((_, m)) => Reply::page(400, callback_page(&format!("Вход не удался: {m}")), true),
+        },
+        Callback::Error { error, state } if ct_eq(&state, expected) => {
+            let reason = error_text(&error);
+            crate::daemon::log(&format!("sign-in stopped: {reason}"));
+            Reply::page(400, callback_page(&format!("Вход не удался: {reason}")), true)
+        }
+        Callback::Code { .. } | Callback::Error { .. } => Reply::page(400, callback_page("Этот ответ не относится к текущему входу. Нажмите кнопку входа в culumbus ещё раз."), false),
+        Callback::Ignore => Reply::page(404, String::new(), false),
+    }
 }
 
 /// Номер новой попытки входа: 1 для первой, затем на единицу больше (pure, tested).
@@ -138,11 +179,141 @@ pub fn parse_redirect(url: &str) -> Result<(String, String), String> {
     let q = q.split('#').next().unwrap_or("");
     let m = parse_query(q);
     if let Some(e) = m.get("error") {
-        return Err(if e == "access_denied" { "access was denied in the sign-in window".to_string() } else { format!("the sign-in answered with an error: {e}") });
+        return Err(error_text(e));
     }
     match (m.get("code"), m.get("state")) {
         (Some(c), Some(s)) if !c.is_empty() => Ok((c.clone(), s.clone())),
         _ => Err("the address has no `code` and `state`: copy the whole address from the browser bar after signing in".into()),
+    }
+}
+
+/// Text for an `error=` answer from Google (pure).
+pub(super) fn error_text(e: &str) -> String {
+    if e == "access_denied" {
+        "access was denied in the sign-in window".to_string()
+    } else {
+        format!("the sign-in answered with an error: {e}")
+    }
+}
+
+/// One request that reached the sign-in port.
+#[derive(Debug, PartialEq)]
+pub(super) enum Callback {
+    /// Google returned the code (`state` may be empty: then it does not match and is refused).
+    Code { code: String, state: String },
+    /// Google returned an error (for example the user pressed «Cancel»).
+    Error { error: String, state: String },
+    /// Anything else (a favicon, a stray request).
+    Ignore,
+}
+
+/// Pure: the first line of an HTTP request. Only `GET /` with `code` or `error` counts.
+pub(super) fn parse_callback_line(line: &str) -> Callback {
+    let mut parts = line.split_whitespace();
+    let (method, target) = (parts.next(), parts.next());
+    let (Some("GET"), Some(target)) = (method, target) else { return Callback::Ignore };
+    let Some((path, q)) = target.split_once('?') else { return Callback::Ignore };
+    if path != "/" {
+        return Callback::Ignore;
+    }
+    let m = parse_query(q.split('#').next().unwrap_or(""));
+    let state = m.get("state").cloned().unwrap_or_default();
+    if let Some(error) = m.get("error").filter(|e| !e.is_empty()) {
+        return Callback::Error { error: error.clone(), state };
+    }
+    match m.get("code").filter(|c| !c.is_empty()) {
+        Some(code) => Callback::Code { code: code.clone(), state },
+        None => Callback::Ignore,
+    }
+}
+
+/// What the listener answers the browser and whether it stops waiting.
+#[derive(Debug)]
+pub(super) struct Reply {
+    pub status: u16,
+    pub html: String,
+    pub stop: bool,
+}
+
+impl Reply {
+    pub(super) fn page(status: u16, html: String, stop: bool) -> Reply {
+        Reply { status, html, stop }
+    }
+}
+
+/// Small page shown in the browser after the answer (escaped; the text is shown as is).
+pub(super) fn callback_page(text: &str) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"ru\"><head><meta charset=\"utf-8\"><title>culumbus</title></head>\n<body><p>{}</p></body></html>\n",
+        html_escape(text)
+    )
+}
+
+/// Pure: escapes the characters that matter in HTML text.
+pub(super) fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Pure: a complete HTTP/1.1 response that closes the connection.
+pub(super) fn http_response(status: u16, body: &str) -> String {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Reads the request head (up to the empty line, at most 8 KB, at most 5 s of waiting).
+fn read_head(s: &mut std::net::TcpStream) -> String {
+    use std::io::Read;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut buf: Vec<u8> = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 1024];
+    while buf.len() < 8192 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut tmp) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Accepts requests on `listener` until `on_callback` says stop, `limit` passes, or `keep_waiting` turns false.
+/// The caller owns the listener: dropping it closes the port. Each request gets a short answer and the connection closes.
+pub(super) fn wait_for_callback(listener: &TcpListener, limit: Duration, keep_waiting: &dyn Fn() -> bool, on_callback: &mut dyn FnMut(Callback) -> Reply) {
+    use std::io::Write;
+    let _ = listener.set_nonblocking(true);
+    let end = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < end && keep_waiting() {
+        match listener.accept() {
+            Ok((mut s, _)) => {
+                let _ = s.set_nonblocking(false);
+                let head = read_head(&mut s);
+                let reply = on_callback(parse_callback_line(head.lines().next().unwrap_or("")));
+                let _ = s.write_all(http_response(reply.status, &reply.html).as_bytes());
+                let _ = s.flush();
+                if reply.stop {
+                    return;
+                }
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
     }
 }
 
@@ -199,6 +370,110 @@ pub(super) fn api_google_logout(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Str
     };
     config::remove_token_in(&ctx.dir, id).map_err(|e| (500, e))?;
     Ok(json!({"ok": true}))
+}
+
+#[cfg(test)]
+mod callback_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::{Arc, Mutex};
+
+    /// Sends one request line to the listener and returns the whole answer (the server closes after it).
+    fn get(port: u16, target: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    #[test]
+    fn callback_line_parsing() {
+        assert_eq!(parse_callback_line("GET /?code=a%2Fb&state=s HTTP/1.1"), Callback::Code { code: "a/b".into(), state: "s".into() });
+        assert_eq!(parse_callback_line("GET /?error=access_denied&state=s HTTP/1.1"), Callback::Error { error: "access_denied".into(), state: "s".into() });
+        assert_eq!(parse_callback_line("GET /?code=a HTTP/1.1"), Callback::Code { code: "a".into(), state: String::new() }, "no state: refused later as a mismatch");
+        assert_eq!(parse_callback_line("GET /favicon.ico HTTP/1.1"), Callback::Ignore, "favicon");
+        assert_eq!(parse_callback_line("GET /?code=&state=s HTTP/1.1"), Callback::Ignore, "empty code");
+        assert_eq!(parse_callback_line("GET /?state=s HTTP/1.1"), Callback::Ignore, "no code and no error");
+        assert_eq!(parse_callback_line("POST /?code=a&state=s HTTP/1.1"), Callback::Ignore, "only GET");
+        assert_eq!(parse_callback_line("garbage"), Callback::Ignore);
+        assert_eq!(parse_callback_line(""), Callback::Ignore);
+    }
+
+    #[test]
+    fn callback_page_is_escaped_and_sent_as_html() {
+        let page = callback_page("Вход не удался: <script>alert(\"x\")&</script>");
+        assert!(!page.contains("<script>"), "raw tag must not reach the browser");
+        assert!(page.contains("&lt;script&gt;alert(&quot;x&quot;)&amp;&lt;/script&gt;"));
+        let r = http_response(400, &page);
+        assert!(r.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(r.contains("Content-Type: text/html; charset=utf-8\r\n"));
+        assert!(r.contains(&format!("Content-Length: {}\r\n", page.len())));
+        assert!(r.ends_with(&page));
+        assert_eq!(html_escape("a'b"), "a&#39;b");
+    }
+
+    #[test]
+    fn callback_reaches_handler_then_port_closes() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let h = std::thread::spawn(move || {
+            wait_for_callback(&l, Duration::from_secs(10), &|| true, &mut |cb| {
+                seen2.lock().unwrap().push(cb);
+                Reply::page(200, "ok".into(), true)
+            });
+        });
+        let answer = get(port, "/?code=abc&state=xyz");
+        h.join().unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+        assert_eq!(seen.lock().unwrap().as_slice(), &[Callback::Code { code: "abc".into(), state: "xyz".into() }]);
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "the port must be closed after the answer");
+    }
+
+    #[test]
+    fn stray_requests_do_not_stop_the_wait() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let h = std::thread::spawn(move || {
+            wait_for_callback(&l, Duration::from_secs(10), &|| true, &mut |cb| {
+                let stop = matches!(&cb, Callback::Code { state, .. } if state == "right");
+                let status = if matches!(cb, Callback::Ignore) { 404 } else if stop { 200 } else { 400 };
+                seen2.lock().unwrap().push(cb);
+                Reply::page(status, String::new(), stop)
+            });
+        });
+        let a = get(port, "/favicon.ico");
+        let b = get(port, "/?code=x&state=wrong");
+        let c = get(port, "/?code=y&state=right");
+        h.join().unwrap();
+        assert!(a.starts_with("HTTP/1.1 404") && b.starts_with("HTTP/1.1 400") && c.starts_with("HTTP/1.1 200"), "{a}\n{b}\n{c}");
+        assert_eq!(seen.lock().unwrap().len(), 3, "all three requests were answered, the last one ended the wait");
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+
+    #[test]
+    fn time_limit_closes_the_port() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let calls = Arc::new(Mutex::new(0));
+        let calls2 = calls.clone();
+        let started = std::time::Instant::now();
+        let h = std::thread::spawn(move || {
+            wait_for_callback(&l, Duration::from_millis(300), &|| true, &mut |_| {
+                *calls2.lock().unwrap() += 1;
+                Reply::page(200, String::new(), true)
+            });
+        });
+        h.join().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert_eq!(*calls.lock().unwrap(), 0, "nothing came, nothing was handled");
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "the port must be closed at the time limit");
+    }
 }
 
 #[cfg(test)]
