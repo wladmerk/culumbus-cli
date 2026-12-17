@@ -493,6 +493,53 @@ pub fn allowed_hosts(extra: &str) -> Vec<String> {
     v
 }
 
+/// Сокет окна: тот же JSON-API, что и на TCP, но без cookie, токена и проверок host/csrf. Защита одна: права сокета 0600
+/// (на него может подключиться только тот же пользователь). Всё, кроме `/api/...`, здесь не отдаётся.
+pub(crate) fn handle_unix(ctx: &Ctx, req: &Req) -> Resp {
+    if req.path.starts_with("/api/") {
+        return route(ctx, req);
+    }
+    err(404, "not found")
+}
+
+fn serve_unix(mut stream: std::os::unix::net::UnixStream, ctx: Arc<Ctx>) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    match read_request(&mut stream) {
+        Ok(req) => write_response(&mut stream, &handle_unix(&ctx, &req), false),
+        Err((s, m)) => write_response(&mut stream, &err(s, &m), false),
+    }
+}
+
+/// Слушать сокет окна (см. `handle_unix`). Старый файл убирается, если на него никто не отвечает; если отвечает другой
+/// демон, это ошибка. Вызывается из демона; при остановке файл удаляет сам демон.
+pub(crate) fn start_unix(ctx: Arc<Ctx>, path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}};
+    if path.symlink_metadata().is_ok() {
+        if UnixStream::connect(path).is_ok() {
+            return Err(format!("another daemon already listens on {}", path.display()));
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    // права сразу при создании (umask 0177), затем явно 0600: как у основного сокета демона
+    // SAFETY: umask только меняет маску процесса и возвращает прежнюю.
+    let old = unsafe { libc::umask(0o177) };
+    let bound = UnixListener::bind(path);
+    unsafe { libc::umask(old) };
+    let l = bound.map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(path);
+        return Err(e.to_string());
+    }
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let c = ctx.clone();
+            std::thread::spawn(move || serve_unix(s, c));
+        }
+    });
+    Ok(())
+}
+
 /// Запустить сервер в отдельном потоке. Возвращает адрес, на котором он слушает (порт 0: любой свободный, для тестов).
 pub(crate) fn start(ctx: Arc<Ctx>, listen: IpAddr, port: u16) -> Result<SocketAddr, String> {
     let l = TcpListener::bind((listen, port)).map_err(|e| format!("{listen}:{port}: {e}"))?;

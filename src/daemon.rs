@@ -278,9 +278,9 @@ fn run_cycle_inner(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live
     (v, retry)
 }
 
-fn start_ui(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>, port: u16) -> Result<std::net::SocketAddr, String> {
-    let listen: std::net::IpAddr = config::get(conn, "ui-listen")?.parse().map_err(|_| "bad ui-listen".to_string())?;
-    let ctx = Arc::new(web::Ctx {
+/// Общее состояние для веб-интерфейса и сокета окна (один и тот же JSON-API).
+fn web_ctx(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>, port: u16) -> Result<Arc<web::Ctx>, String> {
+    Ok(Arc::new(web::Ctx {
         shared: shared.clone(),
         live: live.clone(),
         tx: tx.clone(),
@@ -294,7 +294,12 @@ fn start_ui(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: 
         oauth: Default::default(),
         login_result: Default::default(),
         login_seq: Default::default(),
-    });
+    }))
+}
+
+fn start_ui(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>, port: u16) -> Result<std::net::SocketAddr, String> {
+    let listen: std::net::IpAddr = config::get(conn, "ui-listen")?.parse().map_err(|_| "bad ui-listen".to_string())?;
+    let ctx = web_ctx(conn, shared, live, tx, port)?;
     web::start(ctx, listen, port)
 }
 
@@ -368,12 +373,25 @@ pub fn run() -> Result<(), String> {
         std::thread::spawn(move || crate::desktop::heal_units(tray_on));
     }
     // веб-интерфейс (порт 0 в настройке `ui-port`: выключен); сбой запуска демону не мешает
-    match config::get(&conn, "ui-port").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(8484) {
+    let ui_port = config::get(&conn, "ui-port").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(8484);
+    match ui_port {
         0 => {}
         port => match start_ui(&conn, &shared, &live, &tx, port) {
             Ok(a) => log(&format!("web interface: http://{a}/ (open it with `culumbus ui`)")),
             Err(e) => log(&format!("web interface is off: {e}")),
         },
+    }
+    // сокет окна (тот же JSON-API без токена, права 0600); сбой не мешает демону
+    let mut ui_sock: Option<std::path::PathBuf> = None;
+    match config::ui_socket_path().and_then(|p| {
+        let c = web_ctx(&conn, &shared, &live, &tx, ui_port)?;
+        web::start_unix(c, &p).map(|()| p)
+    }) {
+        Ok(p) => {
+            log(&format!("window socket: {}", p.display()));
+            ui_sock = Some(p);
+        }
+        Err(e) => log(&format!("window socket is off: {e}")),
     }
     let txw = tx.clone();
     let filter = Arc::new(RwLock::new(Filter::default()));
@@ -497,6 +515,10 @@ pub fn run() -> Result<(), String> {
         }
     }
     let _ = std::fs::remove_file(&sock);
+    // файл сокета окна убираем только если его создал этот демон (чужой живой сокет не трогаем)
+    if let Some(p) = ui_sock {
+        let _ = std::fs::remove_file(p);
+    }
     log("daemon stopped");
     Ok(())
 }

@@ -75,7 +75,7 @@ pub(super) fn parse_query(q: &str) -> HashMap<String, String> {
         .collect()
 }
 
-pub(super) fn read_request(stream: &mut TcpStream) -> Result<Req, (u16, String)> {
+pub(super) fn read_request<S: Read>(stream: &mut S) -> Result<Req, (u16, String)> {
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
     loop {
@@ -124,7 +124,7 @@ pub(super) fn read_request(stream: &mut TcpStream) -> Result<Req, (u16, String)>
     }
 }
 
-pub(super) fn write_response(stream: &mut TcpStream, r: &Resp, is_page: bool) {
+pub(super) fn write_response<S: Write>(stream: &mut S, r: &Resp, is_page: bool) {
     let reason = match r.status {
         200 => "OK",
         302 => "Found",

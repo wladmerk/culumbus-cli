@@ -92,6 +92,41 @@ pub fn socket_path() -> Result<PathBuf, String> {
     }
 }
 
+/// Сокет для окна (JSON-API без токена, защита: права 0600): `CULUMBUS_UI_SOCK`, иначе `$XDG_RUNTIME_DIR/culumbus-ui.sock`,
+/// иначе в каталоге настроек.
+pub fn ui_socket_path() -> Result<PathBuf, String> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let custom = std::env::var_os("CULUMBUS_UI_SOCK").map(PathBuf::from);
+    Ok(pick_ui_socket(custom, runtime, dir()?))
+}
+
+/// Чистый выбор пути сокета окна (без чтения окружения, чтобы проверять тестом).
+fn pick_ui_socket(custom: Option<PathBuf>, runtime: Option<PathBuf>, settings: PathBuf) -> PathBuf {
+    if let Some(p) = custom {
+        return p;
+    }
+    match runtime {
+        Some(r) => r.join("culumbus-ui.sock"),
+        None => settings.join("culumbus-ui.sock"),
+    }
+}
+
+#[cfg(test)]
+mod ui_socket_tests {
+    use super::*;
+
+    #[test]
+    fn ui_socket_path_choice() {
+        let settings = PathBuf::from("/cfg");
+        // явный путь важнее всего
+        assert_eq!(pick_ui_socket(Some("/x/s.sock".into()), Some("/run/u".into()), settings.clone()), PathBuf::from("/x/s.sock"));
+        // иначе каталог времени выполнения
+        assert_eq!(pick_ui_socket(None, Some("/run/u".into()), settings.clone()), PathBuf::from("/run/u/culumbus-ui.sock"));
+        // иначе каталог настроек
+        assert_eq!(pick_ui_socket(None, None, settings), PathBuf::from("/cfg/culumbus-ui.sock"));
+    }
+}
+
 /// Записать файл с секретом (права 0600).
 pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};

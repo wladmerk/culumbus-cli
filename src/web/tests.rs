@@ -86,7 +86,7 @@ fn access_rules() {
 
 #[test]
 fn status_and_settings_api() {
-    let d = std::env::temp_dir().join(format!("culumbus-web2-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web2-l89-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     let ck = format!("culumbus={}", c.token);
     let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
@@ -113,7 +113,7 @@ fn status_and_settings_api() {
 
 #[test]
 fn status_accounts_have_root_links_and_paused() {
-    let d = std::env::temp_dir().join(format!("culumbus-web9-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web9-l116-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     fixture(&c);
     let ck = format!("culumbus={}", c.token);
@@ -139,7 +139,7 @@ fn status_accounts_have_root_links_and_paused() {
 
 #[test]
 fn pause_per_account() {
-    let d = std::env::temp_dir().join(format!("culumbus-web12-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web12-l142-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     fixture(&c);
     {
@@ -183,7 +183,7 @@ fn pause_per_account() {
 
 #[test]
 fn settings_root_per_account() {
-    let d = std::env::temp_dir().join(format!("culumbus-web10-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web10-l186-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     fixture(&c);
     let second = {
@@ -212,7 +212,7 @@ fn settings_root_per_account() {
 
 #[test]
 fn several_accounts_need_an_account_argument() {
-    let d = std::env::temp_dir().join(format!("culumbus-web11-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web11-l215-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     fixture(&c);
     {
@@ -237,7 +237,7 @@ fn several_accounts_need_an_account_argument() {
 
 #[test]
 fn settings_root_needs_account_with_several() {
-    let d = std::env::temp_dir().join(format!("culumbus-web13-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web13-l240-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     fixture(&c);
     // One account: no `account` needed, the value is stored for it.
@@ -296,7 +296,7 @@ fn call(c: &Ctx, method: &str, path: &str, body: &str) -> (u16, Value) {
 
 #[test]
 fn tree_and_link_api() {
-    let d = std::env::temp_dir().join(format!("culumbus-web4-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web4-l299-{}", std::process::id()));
     let (c, rx) = ctx(&d);
     // без входа дерева нет: понятная ошибка, загрузку не запускаем
     assert_eq!(call(&c, "GET", "/api/tree", "").0, 400);
@@ -415,7 +415,7 @@ fn tree_and_link_api() {
 
 #[test]
 fn tree_reports_first_listing_in_progress() {
-    let d = std::env::temp_dir().join(format!("culumbus-web9-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web11-l418-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     let (c, _rx) = ctx(&d);
     let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
@@ -434,7 +434,7 @@ fn tree_reports_first_listing_in_progress() {
 
 #[test]
 fn journal_clear_live_and_fs_api() {
-    let d = std::env::temp_dir().join(format!("culumbus-web6-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web6-l437-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     let (c, _rx) = ctx(&d);
     let mut conn = state::open_db(&c.db.to_string_lossy()).unwrap();
@@ -528,7 +528,7 @@ fn journal_clear_live_and_fs_api() {
 
 #[test]
 fn ignore_and_conflict_api() {
-    let d = std::env::temp_dir().join(format!("culumbus-web5-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web5-l531-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     let (c, _rx) = ctx(&d);
     let (st, v) = call(&c, "GET", "/api/ignore", "");
@@ -573,7 +573,7 @@ fn ignore_and_conflict_api() {
 
 #[test]
 fn google_keys_and_login_api() {
-    let d = std::env::temp_dir().join(format!("culumbus-web8-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web8-l576-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     let (c, _rx) = ctx(&d);
     let (_, v) = call(&c, "GET", "/api/google", "");
@@ -655,7 +655,7 @@ fn redirect_parsing_and_callback() {
     assert!(parse_redirect("http://127.0.0.1:8484/").unwrap_err().contains("no `code`"));
     assert!(parse_redirect("garbage").is_err());
     // callback без cookie: проверяет state; чужой state приводит на экран с ошибкой, не к входу
-    let d = std::env::temp_dir().join(format!("culumbus-web7-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web7-l658-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     let (r, _) = handle(&c, &req("GET", "/?code=abc&state=nope", &[]));
     assert_eq!(r.status, 302);
@@ -669,7 +669,7 @@ fn redirect_parsing_and_callback() {
 
 #[test]
 fn real_socket_roundtrip() {
-    let d = std::env::temp_dir().join(format!("culumbus-web3-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web3-l672-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     let addr = start(c.clone(), "127.0.0.1".parse().unwrap(), 0).unwrap();
     let ask = |path: &str, extra: &str| -> String {
@@ -846,7 +846,7 @@ fn every_interface_string_is_translated() {
 
 #[test]
 fn link_local_dir_is_normalized_and_checked_against_other_roots() {
-    let d = std::env::temp_dir().join(format!("culumbus-web21-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web21-l849-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     fixture(&c);
     let base_s = d.join("x").to_string_lossy().into_owned();
@@ -883,7 +883,7 @@ fn link_local_dir_is_normalized_and_checked_against_other_roots() {
 
 #[test]
 fn settings_root_change_switches_root_files_off() {
-    let d = std::env::temp_dir().join(format!("culumbus-web14-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("culumbus-web14-l886-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     fixture(&c);
     {
@@ -909,5 +909,42 @@ fn settings_root_change_switches_root_files_off() {
     let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
     assert!(config::root_files_link(&conn, 1).unwrap().is_none());
     drop(conn);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn unix_socket_api_needs_no_token_and_serves_only_api() {
+    let d = std::env::temp_dir().join(format!("culumbus-web13-l917-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    // без токена, cookie и csrf: на сокете окна это разрешено (защита: права 0600)
+    let st = handle_unix(&c, &req("GET", "/api/status", &[]));
+    assert_eq!(st.status, 200, "{}", String::from_utf8_lossy(&st.body));
+    assert_eq!(handle_unix(&c, &req("GET", "/", &[])).status, 404);
+    assert_eq!(handle_unix(&c, &req("GET", "/app.js", &[])).status, 404);
+    assert_eq!(handle_unix(&c, &req("GET", "/api/nothing-here", &[])).status, 404);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn unix_socket_roundtrip_mode_and_second_owner() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixStream};
+    let d = std::env::temp_dir().join(format!("culumbus-web14-l931-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    let path = d.join("ui.sock");
+    start_unix(c.clone(), &path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let mut s = UnixStream::connect(&path).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(b"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 200") && out.contains("\"ok\":true"), "{out}");
+    // второй демон на тот же живой сокет не запускается
+    assert!(start_unix(c.clone(), &path).is_err());
+    // мёртвый файл (никто не слушает) убирается и заменяется
+    std::fs::remove_file(&path).ok();
+    std::fs::write(&path, b"").unwrap();
+    start_unix(c, &path).unwrap();
     let _ = std::fs::remove_dir_all(&d);
 }
