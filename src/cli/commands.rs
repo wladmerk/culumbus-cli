@@ -225,11 +225,27 @@ pub(crate) fn service(action: ServiceCmd) -> Result<(), String> {
     };
     match action {
         ServiceCmd::Install => {
-            culumbus::desktop::write_daemon_unit()?;
-            ctl(&["daemon-reload"])?;
-            ctl(&["enable", "culumbus.service"])?;
-            ctl(&["restart", "culumbus.service"])?; // уже работающая служба должна подхватить новый бинарник
-            println!("installed and started: {} (logs: journalctl --user -u culumbus)", unit.display());
+            // a fresh install has no config dir yet; the daemon must find it and the database
+            let dir = config::dir()?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+                println!("hint: no user session bus; log in again or run: sudo loginctl enable-linger $USER");
+            }
+            let exe = config::service_exe()?;
+            let packaged = std::path::Path::new(PACKAGED_UNIT).is_file();
+            if use_packaged_unit(&exe, packaged) {
+                // the package ships the unit: a copy in ~/.config would shadow it
+                ctl(&["daemon-reload"])?;
+                ctl(&["enable", "--now", "culumbus.service"])?;
+                println!("installed and started: packaged unit {PACKAGED_UNIT} (logs: journalctl --user -u culumbus)");
+            } else {
+                culumbus::desktop::write_daemon_unit()?;
+                ctl(&["daemon-reload"])?;
+                ctl(&["enable", "culumbus.service"])?;
+                ctl(&["restart", "culumbus.service"])?; // уже работающая служба должна подхватить новый бинарник
+                println!("installed and started: {} (logs: journalctl --user -u culumbus)", unit.display());
+            }
+            enable_linger();
             if db().ok().map_or(false, |c| config::get(&c, "tray").map_or(false, |v| v == "on")) {
                 tray::apply(true); // значок на новом бинарнике
             }
@@ -245,6 +261,59 @@ pub(crate) fn service(action: ServiceCmd) -> Result<(), String> {
     Ok(())
 }
 
+
+/// Unit shipped by the Debian/RPM packages.
+const PACKAGED_UNIT: &str = "/usr/lib/systemd/user/culumbus.service";
+
+/// Use the packaged unit (no copy in ~/.config) only when the package is installed and the service runs the
+/// packaged binary; a development or AppImage binary keeps the generated unit.
+fn use_packaged_unit(exe: &std::path::Path, packaged_exists: bool) -> bool {
+    packaged_exists && exe == std::path::Path::new("/usr/bin/culumbus")
+}
+
+/// Ask systemd to keep the user manager, and so the daemon, running after logout. Never fails the command.
+fn enable_linger() {
+    let out = match std::process::Command::new("loginctl").args(["enable-linger", &linger_user()]).output() {
+        Ok(o) if o.status.success() => {
+            println!("linger: enabled (the daemon keeps running after logout)");
+            return;
+        }
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            if err.is_empty() { format!("exit status {}", o.status) } else { err }
+        }
+        Err(e) => format!("loginctl: {e}"),
+    };
+    println!("linger: not enabled ({out}); on a server run: sudo loginctl enable-linger $USER");
+}
+
+/// The current user's name: $USER, else `id -un` (no environment changes).
+fn linger_user() -> String {
+    if let Some(u) = std::env::var("USER").ok().filter(|u| !u.is_empty()) {
+        return u;
+    }
+    std::process::Command::new("id")
+        .arg("-un")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod service_tests {
+    use super::use_packaged_unit;
+    use std::path::Path;
+
+    #[test]
+    fn packaged_unit_only_for_packaged_binary() {
+        assert!(use_packaged_unit(Path::new("/usr/bin/culumbus"), true));
+        assert!(!use_packaged_unit(Path::new("/usr/bin/culumbus"), false));
+        assert!(!use_packaged_unit(Path::new("/home/u/.local/share/culumbus/bin/culumbus"), true));
+        assert!(!use_packaged_unit(Path::new("/home/u/Projects/culumbus/target/debug/culumbus"), true));
+    }
+}
 
 #[cfg(test)]
 mod pause_tests {

@@ -3,7 +3,9 @@
 # Окно на Tauri поставляется отдельно (AppImage). Нужны dpkg-deb и rpmbuild.
 #   packaging/build-packages.sh <версия> <архитектура: x86_64|aarch64> <бинарник> <каталог-вывода> [culumbus-ui]
 # Необязательный пятый аргумент: бинарь окна Slint (culumbus-ui); тогда в пакеты добавляются окно, ярлык, иконка и зависимости.
-# Пользовательская служба демона (/usr/lib/systemd/user/culumbus.service) ставится всегда.
+# Пользовательская служба демона (/usr/lib/systemd/user/culumbus.service) ставится всегда и включается глобально
+# (systemctl --global enable) скриптами установки (deb: packaging/debian/postinst, rpm: %post): стартует при следующем входе
+# пользователя в систему или сразу командой `systemctl --user start culumbus`.
 # Встроенный OAuth-клиент Google (вход без своих ключей): бинарники для пакетов собирать с экспортированными
 #   CULUMBUS_GOOGLE_CLIENT_ID и CULUMBUS_GOOGLE_CLIENT_SECRET (`cargo build --release`); значения в репозиторий не кладут.
 #   Без них сборка обычная: пользователю нужны свои ключи (client.json). Этот скрипт только упаковывает готовый бинарник.
@@ -47,6 +49,8 @@ if [ -n "$ui" ]; then
   deb_deps="libc6 (>= $glibc), libfontconfig1, libfreetype6, libxkbcommon0, libwayland-client0 | libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon-x11-0, libgl1, libegl1"
 fi
 mkdir -p "$d/DEBIAN"
+install -Dm755 "$here/packaging/debian/postinst" "$d/DEBIAN/postinst"
+install -Dm755 "$here/packaging/debian/prerm" "$d/DEBIAN/prerm"
 size="$(du -sk "$d/usr" | cut -f1)"
 {
   echo "Package: culumbus"
@@ -112,6 +116,14 @@ install -Dm755 %{_sourcedir}/culumbus %{buildroot}%{_bindir}/culumbus
 install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_docdir}/culumbus/README.md
 install -Dm644 %{_sourcedir}/culumbus.service %{buildroot}/usr/lib/systemd/user/culumbus.service
 $ui_install
+
+%post
+systemctl --global enable culumbus.service >/dev/null 2>&1 || :
+
+%preun
+if [ \$1 -eq 0 ]; then
+  systemctl --global disable culumbus.service >/dev/null 2>&1 || :
+fi
 
 %files
 %{_bindir}/culumbus

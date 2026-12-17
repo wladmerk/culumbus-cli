@@ -46,7 +46,16 @@ pub fn cl_of(i: &Item) -> Cl {
 /// 11 = Dropbox убран из программы: аккаунты Dropbox, их связи, кеш, события и настройки удаляются (файлы не трогаются).
 const SCHEMA_VERSION: i64 = 11;
 
+/// Creates the directory that will hold the database file (a fresh install has no `~/.config/culumbus` yet).
+fn ensure_parent(path: &std::path::Path) -> Result<(), String> {
+    match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => std::fs::create_dir_all(d).map_err(|x| format!("{}: {x}", d.display())),
+        _ => Ok(()),
+    }
+}
+
 pub fn open_db(path: &str) -> Result<Connection, String> {
+    ensure_parent(std::path::Path::new(path))?;
     let c = Connection::open(path).map_err(e)?;
     let _: String = c.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(e)?;
     let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(e)?;
@@ -578,6 +587,20 @@ pub fn apply_move(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_db_creates_missing_parent_dirs() {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let base = std::env::temp_dir().join(format!("culumbus-opendb-{}-{}-{}", std::process::id(), n, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let db = base.join("a/b/state.db");
+        assert!(!base.exists());
+        let r = open_db(&db.to_string_lossy());
+        assert!(r.is_ok(), "open_db failed: {:?}", r.err());
+        assert!(db.is_file());
+        drop(r);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     fn it(id: &str, name: &str, mime: &str, md5: Option<&str>, version: Option<i64>) -> Item {
         Item {
