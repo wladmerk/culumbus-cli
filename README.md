@@ -33,7 +33,7 @@
 
 Рабочий стол, самый короткий путь:
 
-1. Скачайте из Releases `culumbus-vX.Y.Z-x86_64.AppImage`, сделайте исполняемым (`chmod +x`), запустите.
+1. Установите пакет deb или rpm из Releases (демон и окно), либо архив с одним бинарником `culumbus` для сервера.
 2. В окне откройте «Подключение Google», загрузите ключи (инструкция там же) и войдите.
 3. Откройте «Папки», отметьте нужные папки Drive и нажмите «Применить». Первая синхронизация начнётся сама.
 
@@ -71,9 +71,9 @@ systemctl --user enable --now culumbus.service                                  
 
 **Зависимости окна:** только системные библиотеки (fontconfig, freetype, xkbcommon, Wayland или X11). GTK и WebKit не нужны.
 
-### Окно приложения (AppImage), для рабочего стола
+### Окно приложения, для рабочего стола
 
-В Releases есть `culumbus-vX.Y.Z-x86_64.AppImage` (только x86_64): окно с интерфейсом, внутри демон и команда `culumbus`. Скачайте, `chmod +x`, запустите. Если демон уже работает как служба, окно подключится к нему; если нет, запустит свой и остановит при закрытии. Для синхронизации в фоне без окна в «Настройках» включите «Запускать при входе» (службу создаст сама программа) или выполните `culumbus service install`. Без FUSE: `APPIMAGE_EXTRACT_AND_RUN=1 ./culumbus-….AppImage`. Менеджеры AppImage (Gear Lever) поддерживаются: второй ярлык не создаётся.
+Окно (`culumbus-ui`) и демон ставятся пакетом deb или rpm. Окно работает через сокет демона и не открывает сетевых портов. Для синхронизации в фоне служба включается при установке пакета (или `culumbus service install`).
 
 ### Терминал и серверы (`install.sh`)
 
@@ -227,7 +227,7 @@ culumbus self-update            # терминальная установка и
 ./install.sh --uninstall        # убрать службу и программу (настройки остаются; --purge удалит и их)
 ```
 
-AppImage заменяют вручную: скачать новый файл на место старого (`~/.appimage/` или `~/Applications/`). Если демон работает как служба, после замены перезапустите её (`systemctl --user restart culumbus`).
+Пакеты обновляют заменой пакета (`dnf install ./culumbus-….rpm`, `apt install ./culumbus_….deb`); службу после этого перезапустите: `systemctl --user restart culumbus`.
 
 ## Документация проекта
 
@@ -245,7 +245,7 @@ AppImage заменяют вручную: скачать новый файл н�
 ```bash
 cargo build --offline        # сборка (зависимости в кэше)
 cargo test --offline         # 80 тестов в lib и 2 в bin; проход связи проверяется без сети
-(cd tauri/src-tauri && cargo check --offline)   # окно на Tauri (отдельный пакет)
+(cd ui-slint && cargo check --offline)         # окно Slint (отдельный пакет)
 ```
 
 Карта кода:
@@ -255,6 +255,6 @@ cargo test --offline         # 80 тестов в lib и 2 в bin; проход 
 - `src/daemon.rs` (демон и сокет), `src/watch.rs` (inotify), `src/tray.rs`, `src/desktop.rs`.
 - `src/web/` (API окна по сокету и вход в Google; веб-страницы больше нет)
 - `src/report.rs`, `src/crash.rs`, `src/legacy.rs` (переход со старого имени).
-- `tauri/` — окно AppImage.
+- `ui-slint/` — окно на Slint.
 
-Выпуск: поднять `version` в `Cargo.toml`, записать итог в `docs/ROADMAP.md` и `docs/CLI-SPEC.md`, закоммитить, затем отдельно `git tag vX.Y.Z` и `git push origin vX.Y.Z`. GitHub Actions соберёт архивы x86_64 и aarch64 и AppImage (около 20 минут) и опубликует их в Releases (шесть файлов: два архива, AppImage и три `.sha256`).
+Выпуск: поднять `version` в `Cargo.toml`, записать итог в `docs/ROADMAP.md` и `docs/CLI-SPEC.md`, закоммитить, затем отдельно `git tag vX.Y.Z` и `git push origin vX.Y.Z`. GitHub Actions соберёт архивы x86_64 и aarch64 и пакеты deb/rpm (около 20 минут) и опубликует их в Releases (архивы, пакеты и `.sha256` к каждому).
