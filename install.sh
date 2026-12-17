@@ -11,7 +11,7 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${HOME}/.local"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/culumbus"
 YES=0 UPDATE=0 UNINSTALL=0 PURGE=0 NO_SERVICE=0 RUST=0 FORCE_BUILD=0
-CLIENT_FILE="" ROOT="" CONFLICT="" MODE="" UIHOST="" TRAY=""
+CLIENT_FILE="" ROOT="" CONFLICT="" MODE="" TRAY=""
 
 say()  { printf '%s\n' "$*"; }
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
@@ -29,7 +29,6 @@ usage() {
   --conflict cloud|local   кто побеждает при конфликте (по умолчанию cloud)
   --mode pc|server    куда ставим: pc (компьютер с рабочим столом) или server (домашний сервер, работает без входа в систему)
   --tray on|off       значок в системном трее (по умолчанию спрашивается на pc с рабочим столом)
-  --ui-host ИМЯ       имя, под которым интерфейс открывают по сети (например host.tailnet.ts.net для 'tailscale serve')
   --prefix КАТАЛОГ    куда ставить программу: КАТАЛОГ/bin/culumbus (по умолчанию ~/.local)
   --no-service        не создавать службу systemd
   --build             не скачивать готовую программу, а собрать из исходников (нужны Rust и компилятор C)
@@ -53,7 +52,6 @@ while [ $# -gt 0 ]; do
     --client-file) CLIENT_FILE="${2:?нужен путь к файлу}"; shift ;;
     --mode) MODE="${2:?нужно pc или server}"; shift ;;
     --tray) TRAY="${2:?нужно on или off}"; shift ;;
-    --ui-host) UIHOST="${2:?нужно имя}"; shift ;;
     --root) ROOT="${2:?нужен каталог}"; shift ;;
     --conflict) CONFLICT="${2:?нужно cloud или local}"; shift ;;
     --prefix) PREFIX="${2:?нужен каталог}"; shift ;;
@@ -218,12 +216,6 @@ if [ -z "$CONFLICT" ]; then
   case "$CONFLICT" in cloud|local) ;; *) say "Не понял ответ, ставлю cloud."; CONFLICT=cloud ;; esac
 fi
 "$BIN" config set conflict "$CONFLICT" >/dev/null && say "Конфликты: побеждает $CONFLICT"
-
-if [ "$MODE" = server ]; then
-  say "Интерфейс слушает только 127.0.0.1. Со своих устройств его открывают через Tailscale:  tailscale serve --bg 8484"
-  if [ -z "$UIHOST" ]; then ask "Имя сервера в Tailscale (например host.tailnet.ts.net), пусто = пропустить" ""; UIHOST="$REPLY"; fi
-  if [ -n "$UIHOST" ]; then "$BIN" config set ui-hosts "$UIHOST" >/dev/null && say "Интерфейс разрешён для имени $UIHOST"; fi
-fi
 
 if [ -z "$TRAY" ]; then
   TRAY=off

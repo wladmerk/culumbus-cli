@@ -10,7 +10,7 @@ use pages::journal::{JournalState, LogMode};
 use pages::settings::{ignore_error_text, lang_code, SettingsState};
 use model::settings::conflict_value;
 use model::apply::Request;
-use model::google::{already_added_message, logout_request, new_account, page_mode, pause_request, client_request, finish_request, is_current, open_url_request, parse_attempt, parse_google, parse_start, start_request, GoogleInfo, PageMode};
+use model::google::{already_added_message, failure_notice, is_success, logout_request, new_account, page_mode, pause_request, client_request, finish_request, is_current, open_url_request, parse_attempt, parse_google, parse_start, start_request, GoogleInfo, PageMode};
 use model::conflicts::parse_conflicts;
 use model::report::ReportState;
 use model::log::{parse_events, Page};
@@ -1383,7 +1383,14 @@ fn main() {
                                 }
                                 // only the result of the attempt this window started (a poll from before the button press is stale)
                                 if let Some(r) = info.result.clone().filter(|r| is_current(r, st.attempt)).filter(|_| !st.step.is_empty() || st.watch_known.is_some()) {
-                                    if r.already_added && st.watch_known.is_some() {
+                                    if let Some(msg) = failure_notice(&r) {
+                                        // the sign-in ended without an account: say why, and do not wait for a result any more
+                                        st.notice = msg;
+                                        st.step.clear();
+                                        st.watch_known = None;
+                                    } else if !is_success(&r) {
+                                        // neither an account nor an error: not an answer to show
+                                    } else if r.already_added && st.watch_known.is_some() {
                                         // add mode came back with an account we already have: not a success
                                         st.notice = already_added_message(&r.email);
                                         st.step.clear();

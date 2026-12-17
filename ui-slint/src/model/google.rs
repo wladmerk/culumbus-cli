@@ -28,6 +28,18 @@ pub struct LoginResult {
     pub already_added: bool,
     /// Number of the sign-in attempt it belongs to (`attempt` of the API; 0 when missing).
     pub attempt: u64,
+    /// Why the sign-in failed (`error` of the API); empty when it did not fail.
+    pub error: String,
+}
+
+/// Text for the notice when a finished sign-in failed (pure). `None` when it did not fail.
+pub fn failure_notice(r: &LoginResult) -> Option<String> {
+    (!r.error.is_empty()).then(|| format!("Вход не удался: {}", r.error))
+}
+
+/// A success is a result with an account and no error. A result without an email never counts as success (pure).
+pub fn is_success(r: &LoginResult) -> bool {
+    r.error.is_empty() && !r.email.is_empty()
 }
 
 /// True when a finished sign-in belongs to the attempt this window started (pure). Before the start answer
@@ -93,6 +105,7 @@ pub fn parse_google(v: &Value) -> GoogleInfo {
             email: text(r, "email"),
             already_added: r.get("already_added").and_then(|x| x.as_bool()).unwrap_or(false),
             attempt: r.get("attempt").and_then(|x| x.as_u64()).unwrap_or(0),
+            error: text(r, "error"),
         }),
     }
 }
@@ -266,5 +279,24 @@ mod tests {
         assert_eq!((r.email.as_str(), r.already_added), ("a@b.c", true));
         let n = parse_google(&json!({"login_result": {"email": "n@b.c", "already_added": false}})).result.unwrap();
         assert!(!n.already_added);
+    }
+
+    #[test]
+    fn failed_sign_in_is_not_a_success() {
+        // the daemon's failure answer has no email: it must show the error and must not count as a success
+        let f = parse_google(&json!({"login_result": {"error": "access was denied", "attempt": 2}})).result.unwrap();
+        assert_eq!(failure_notice(&f).as_deref(), Some("Вход не удался: access was denied"));
+        assert!(!is_success(&f));
+        assert!(is_current(&f, Some(2)));
+        // a result with neither email nor error is neither a success nor a failure
+        let empty = parse_google(&json!({"login_result": {"attempt": 2}})).result.unwrap();
+        assert!(failure_notice(&empty).is_none());
+        assert!(!is_success(&empty), "no email, no success");
+        // a real success
+        let ok = parse_google(&json!({"login_result": {"email": "a@b.c", "already_added": false, "attempt": 2}})).result.unwrap();
+        assert!(failure_notice(&ok).is_none() && is_success(&ok));
+        // a broken answer (error is not text) does not panic and does not count as a failure either
+        let odd = parse_google(&json!({"login_result": {"error": 7, "attempt": 2}})).result.unwrap();
+        assert!(failure_notice(&odd).is_none() && !is_success(&odd));
     }
 }

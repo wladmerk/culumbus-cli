@@ -734,3 +734,120 @@ fn unix_socket_roundtrip_mode_and_second_owner() {
     start_unix(c, &path).unwrap();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn pct_decode_never_panics_on_bad_escapes() {
+    // a multi-byte character right after '%' used to panic on a str slice
+    assert_eq!(pct_decode("%1é"), "%1é");
+    assert_eq!(pct_decode("%"), "%");
+    assert_eq!(pct_decode("%4"), "%4");
+    assert_eq!(pct_decode("%41"), "A");
+    assert_eq!(pct_decode("%zz"), "%zz");
+    assert_eq!(pct_decode("a+b"), "a b");
+}
+
+#[test]
+fn request_limits_refuse_requests() {
+    use std::io::Cursor;
+    let status = |bytes: Vec<u8>| read_request(&mut Cursor::new(bytes)).err().map(|e| e.0);
+    // a body over the limit is refused from the headers alone
+    let head = format!("POST /api/x HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1);
+    assert_eq!(status(head.into_bytes()), Some(413));
+    // headers that never end
+    let mut big = b"GET / HTTP/1.1\r\nX: ".to_vec();
+    big.extend(std::iter::repeat_n(b'a', MAX_HEAD + 1));
+    assert_eq!(status(big), Some(431));
+    // more headers than the parser keeps
+    let mut many = String::from("GET / HTTP/1.1\r\n");
+    for i in 0..80 {
+        many.push_str(&format!("H{i}: v\r\n"));
+    }
+    many.push_str("\r\n");
+    assert_eq!(status(many.into_bytes()), Some(400));
+    // the body is shorter than the declared length
+    assert_eq!(status(b"POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc".to_vec()), Some(400));
+    // a well-formed request still parses
+    let ok = read_request(&mut Cursor::new(b"POST /a?x=1 HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcdef".to_vec())).ok().unwrap();
+    assert_eq!((ok.method.as_str(), ok.path.as_str(), ok.body.as_slice()), ("POST", "/a", &b"abc"[..]));
+}
+
+/// A client that sends one byte every 20 ms and never finishes its request.
+struct Trickle;
+
+impl Read for Trickle {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(Duration::from_millis(20));
+        buf[0] = b'G';
+        Ok(1)
+    }
+}
+
+#[test]
+fn request_deadline_stops_a_trickling_client() {
+    let deadline = std::time::Instant::now() + Duration::from_millis(100);
+    assert_eq!(read_request_until(&mut Trickle, deadline).err().map(|e| e.0), Some(408));
+}
+
+#[test]
+fn response_headers_cannot_inject_lines() {
+    let r = Resp {
+        status: 200,
+        ctype: "text/plain",
+        body: vec![],
+        headers: vec![("X-Evil\r\nSet-Cookie".into(), "a\r\nSet-Cookie: pwn".into())],
+    };
+    let mut out = Vec::new();
+    write_response(&mut out, &r);
+    let text = String::from_utf8(out).unwrap();
+    let head = text.split("\r\n\r\n").next().unwrap();
+    // the CR/LF are dropped from name and value, so the injected text stays inside one header line
+    assert!(head.contains("X-EvilSet-Cookie: aSet-Cookie: pwn"), "{head}");
+    assert!(!head.lines().any(|l| l.starts_with("Set-Cookie")), "{head}");
+}
+
+/// A refused sign-in (Google answered with an error) ends the pending state and tells the window why.
+#[test]
+fn refused_sign_in_ends_and_tells_the_window() {
+    let d = std::env::temp_dir().join(format!("culumbus-web-refuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (c, _rx) = ctx(&d);
+    *c.oauth.lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:1".into(), add: true, attempt: 4, at: std::time::Instant::now() });
+    let r = answer_callback(&c, "right-state", Callback::Error { error: "access_denied".into(), state: "right-state".into() });
+    assert_eq!((r.status, r.stop), (400, true));
+    assert!(c.oauth.lock().unwrap().is_none(), "the refused sign-in is dropped");
+    let res = c.login_result.lock().unwrap().clone().expect("the window must get a result");
+    assert_eq!(res["attempt"], 4);
+    assert!(res["error"].as_str().is_some_and(|e| e.contains("denied")), "{res}");
+    assert!(res.get("email").is_none(), "a failure carries no account");
+    // the same answer again finds nothing pending and does not overwrite anything
+    let _ = answer_callback(&c, "right-state", Callback::Error { error: "access_denied".into(), state: "right-state".into() });
+    assert_eq!(c.login_result.lock().unwrap().clone().unwrap()["attempt"], 4);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Several sign-in starts at the same time: every start gets its own number, and the pending sign-in is the newest one.
+#[test]
+fn parallel_sign_in_starts_leave_the_newest_pending() {
+    let d = std::env::temp_dir().join(format!("culumbus-web-parallel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (c, _rx) = ctx(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("client.json"),
+        r#"{"installed":{"client_id":"123-abc.apps.googleusercontent.com","client_secret":"GOCSPX-test","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token"}}"#,
+    )
+    .unwrap();
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let c = c.clone();
+            std::thread::spawn(move || api_google_start(&c, &req("POST", "/api/google/login/start")).map(|v| v["attempt"].as_u64().unwrap_or(0)))
+        })
+        .collect();
+    let mut got: Vec<u64> = handles.into_iter().map(|h| h.join().unwrap().expect("start must succeed")).collect();
+    got.sort();
+    assert_eq!(got, (1..=8).collect::<Vec<u64>>());
+    let seq = *c.login_seq.lock().unwrap();
+    let pending = c.oauth.lock().unwrap().as_ref().map(|p| p.attempt);
+    assert_eq!((seq, pending), (8, Some(8)), "the pending sign-in must be the newest attempt");
+    let _ = std::fs::remove_dir_all(&d);
+}

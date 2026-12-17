@@ -83,16 +83,22 @@ pub(super) fn api_google_start(ctx: &Arc<Ctx>, req: &Req) -> Result<Value, (u16,
     let port = listener.local_addr().map_err(|e| (500, e.to_string()))?.port();
     let redirect = format!("http://127.0.0.1:{port}");
     let (url, verifier, state) = crate::auth::begin(&c, &redirect, &mode).map_err(|e| (500, e))?;
-    *ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let attempt = next_attempt(&mut ctx.login_seq.lock().unwrap_or_else(|e| e.into_inner()));
-    *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
-        verifier,
-        state: state.clone(),
-        redirect: redirect.clone(),
-        add: mode == crate::auth::LoginMode::Add,
-        attempt,
-        at: std::time::Instant::now(),
-    });
+    // Lock order everywhere: `login_seq` first, then `oauth` (never nested the other way round). The number and the
+    // pending sign-in are written under one guard, so two starts cannot leave `oauth` with an older attempt number.
+    let attempt = {
+        let mut seq = ctx.login_seq.lock().unwrap_or_else(|e| e.into_inner());
+        let attempt = next_attempt(&mut seq);
+        *ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
+            verifier,
+            state: state.clone(),
+            redirect: redirect.clone(),
+            add: mode == crate::auth::LoginMode::Add,
+            attempt,
+            at: std::time::Instant::now(),
+        });
+        attempt
+    };
     let watched = ctx.clone();
     std::thread::spawn(move || sign_in_listener(watched, listener, state, attempt));
     Ok(json!({"ok": true, "url": url, "redirect": redirect, "attempt": attempt}))
@@ -106,8 +112,13 @@ const SIGN_IN_WAIT: Duration = Duration::from_secs(900);
 /// (or a sign-in finished by pasting the address) takes over.
 fn sign_in_listener(ctx: Arc<Ctx>, listener: TcpListener, state: String, attempt: u64) {
     let still_wanted = || {
-        let started = matches!(ctx.oauth.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), Some(p) if ct_eq(&p.state, &state));
-        started && *ctx.login_seq.lock().unwrap_or_else(|e| e.into_inner()) == attempt
+        // same order as `api_google_start`: `login_seq` first, then `oauth`
+        let newest = *ctx.login_seq.lock().unwrap_or_else(|e| e.into_inner()) == attempt;
+        if !newest {
+            return false;
+        }
+        let pending = ctx.oauth.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(pending.as_ref(), Some(p) if ct_eq(&p.state, &state))
     };
     wait_for_callback(&listener, SIGN_IN_WAIT, &still_wanted, &mut |cb| answer_callback(&ctx, &state, cb));
 }
@@ -124,11 +135,33 @@ pub(super) fn answer_callback(ctx: &Ctx, expected: &str, cb: Callback) -> Reply 
         Callback::Error { error, state } if ct_eq(&state, expected) => {
             let reason = error_text(&error);
             crate::daemon::log(&format!("sign-in stopped: {reason}"));
+            fail_sign_in(ctx, expected, &reason);
             Reply::page(400, callback_page(&format!("Вход не удался: {reason}")), true)
         }
         Callback::Code { .. } | Callback::Error { .. } => Reply::page(400, callback_page("Этот ответ не относится к текущему входу. Нажмите кнопку входа в culumbus ещё раз."), false),
         Callback::Ignore => Reply::page(404, String::new(), false),
     }
+}
+
+/// The sign-in with this `state` ended without an account (Google answered with an error, for example «Cancel»):
+/// its pending state is dropped and the window is told why, so it does not wait for a result that never comes.
+/// A state that is not the pending one changes nothing.
+pub(super) fn fail_sign_in(ctx: &Ctx, state: &str, reason: &str) {
+    let ended = {
+        let mut pending = ctx.oauth.lock().unwrap_or_else(|e| e.into_inner());
+        match pending.as_ref() {
+            Some(p) if ct_eq(&p.state, state) => pending.take(),
+            _ => None,
+        }
+    };
+    if let Some(p) = ended {
+        *ctx.login_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(failed_login_result(p.attempt, reason));
+    }
+}
+
+/// Pure: what `login_result` holds after a sign-in that failed. The window reads `error` and `attempt`.
+pub(super) fn failed_login_result(attempt: u64, reason: &str) -> Value {
+    json!({"error": reason, "attempt": attempt})
 }
 
 /// Номер новой попытки входа: 1 для первой, затем на единицу больше (pure, tested).
@@ -276,10 +309,14 @@ pub(super) fn http_response(status: u16, body: &str) -> String {
     )
 }
 
-/// Reads the request head (up to the empty line, at most 8 KB, at most 5 s of waiting).
+/// How long one stray connection may keep the sign-in port busy without sending anything. The port handles one
+/// connection at a time, so a silent one delays Google's real answer by this much; keep it short.
+const HEAD_WAIT: Duration = Duration::from_secs(1);
+
+/// Reads the request head (up to the empty line, at most 8 KB, at most `HEAD_WAIT` of silence).
 fn read_head(s: &mut std::net::TcpStream) -> String {
     use std::io::Read;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = s.set_read_timeout(Some(HEAD_WAIT));
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut tmp = [0u8; 1024];
     while buf.len() < 8192 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -470,6 +507,25 @@ mod callback_tests {
         assert!(started.elapsed() >= Duration::from_millis(300));
         assert_eq!(*calls.lock().unwrap(), 0, "nothing came, nothing was handled");
         assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "the port must be closed at the time limit");
+    }
+
+    #[test]
+    fn silent_connection_does_not_hold_the_real_answer() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            wait_for_callback(&l, Duration::from_secs(10), &|| true, &mut |cb| {
+                let stop = matches!(cb, Callback::Code { .. });
+                Reply::page(if stop { 200 } else { 404 }, String::new(), stop)
+            });
+        });
+        // a stray client connects first and sends nothing; it is accepted before the real answer
+        let _silent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let started = std::time::Instant::now();
+        let answer = get(port, "/?code=abc&state=xyz");
+        h.join().unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(started.elapsed() < Duration::from_secs(4), "the silent connection costs HEAD_WAIT (1 s), not 5 s: {:?}", started.elapsed());
     }
 }
 

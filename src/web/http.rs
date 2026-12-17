@@ -26,15 +26,25 @@ pub(super) fn err(status: u16, msg: &str) -> Resp {
     Resp::json(status, json!({"ok": false, "error": msg}))
 }
 
+fn hex_val(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
 pub(super) fn pct_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'%' if i + 2 < b.len() + 0 && b.len() >= i + 3 => {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                    out.push(v);
+            // Two hex digits as bytes, never as a str slice: a multi-byte character after '%' must not panic.
+            b'%' if i + 2 < b.len() => {
+                if let (Some(h), Some(l)) = (hex_val(b[i + 1]), hex_val(b[i + 2])) {
+                    out.push(h * 16 + l);
                     i += 3;
                     continue;
                 }
@@ -64,11 +74,28 @@ pub(super) fn parse_query(q: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// Whole-request deadline. The per-read socket timeout alone lets a client that sends one byte
+/// every few seconds keep a connection open for as long as it likes.
+pub(super) const REQUEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub(super) fn read_request<S: Read>(stream: &mut S) -> Result<Req, (u16, String)> {
+    read_request_until(stream, std::time::Instant::now() + REQUEST_DEADLINE)
+}
+
+/// One read, refused once the deadline has passed. A read already blocked is still bounded by the
+/// per-read timeout, so the worst case is the deadline plus one read timeout.
+fn read_chunk<S: Read>(stream: &mut S, tmp: &mut [u8], deadline: std::time::Instant) -> Result<usize, (u16, String)> {
+    if std::time::Instant::now() >= deadline {
+        return Err((408, "request timeout".into()));
+    }
+    stream.read(tmp).map_err(|e| (400, e.to_string()))
+}
+
+pub(super) fn read_request_until<S: Read>(stream: &mut S, deadline: std::time::Instant) -> Result<Req, (u16, String)> {
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
     loop {
-        let n = stream.read(&mut tmp).map_err(|e| (400, e.to_string()))?;
+        let n = read_chunk(stream, &mut tmp, deadline)?;
         if n == 0 {
             return Err((400, "connection closed".into()));
         }
@@ -90,7 +117,7 @@ pub(super) fn read_request<S: Read>(stream: &mut S) -> Result<Req, (u16, String)
                 }
                 let mut body = buf[head..].to_vec();
                 while body.len() < len {
-                    let n = stream.read(&mut tmp).map_err(|e| (400, e.to_string()))?;
+                    let n = read_chunk(stream, &mut tmp, deadline)?;
                     if n == 0 {
                         return Err((400, "body cut short".into()));
                     }
@@ -118,8 +145,10 @@ pub(super) fn write_response<S: Write>(stream: &mut S, r: &Resp) {
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        408 => "Request Timeout",
         409 => "Conflict",
         413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
         _ => "Error",
     };
     let mut head = format!("HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n", r.status, r.ctype, r.body.len());

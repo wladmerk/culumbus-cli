@@ -81,11 +81,13 @@ fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
         if size == 0 {
             return Ok(out);
         }
-        if rest.len() < size + 2 {
+        // a huge size must not wrap around `size + 2` (that would pass the check and then slice out of range)
+        let need = size.checked_add(2).ok_or_else(|| "bad chunk size".to_string())?;
+        if rest.len() < need {
             return Err("truncated chunked response".into());
         }
         out.extend_from_slice(&rest[..size]);
-        rest = &rest[size + 2..];
+        rest = &rest[need..];
     }
 }
 
@@ -258,6 +260,16 @@ mod tests {
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n2;x=y\r\n1}\r\n0\r\n\r\n";
         assert_eq!(parse_response(raw).unwrap(), (200, br#"{"a":1}"#.to_vec()));
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\"").is_err());
+    }
+
+    #[test]
+    fn chunk_size_near_the_maximum_is_refused_not_wrapped() {
+        // usize::MAX: size + 2 would wrap to 1 and pass a plain length check
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nabc";
+        let err = parse_response(raw).unwrap_err();
+        assert!(err.starts_with("bad chunk size"), "{err}");
+        let huge = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffffd\r\nabc";
+        assert!(parse_response(huge).is_err(), "a size that is too big for the data is a truncation, not a panic");
     }
 
     #[test]

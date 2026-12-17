@@ -174,7 +174,7 @@ export component LoginPage inherits Rectangle {
                         text: "Адрес, на который перешёл браузер после входа";
                         color: T.text; font-size: 13px;
                     }
-                    manual-in := LineEdit { placeholder-text: "http://127.0.0.1:8484/?code=…&state=…"; }
+                    manual-in := LineEdit { placeholder-text: "http://127.0.0.1:…/?code=…&state=…"; }
                     HorizontalLayout {
                         alignment: start;
                         Btn { text: "Завершить вход"; clicked => { root.finish-login(manual-in.text); } }
