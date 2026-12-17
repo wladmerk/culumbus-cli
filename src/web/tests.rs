@@ -451,7 +451,7 @@ fn journal_clear_live_and_fs_api() {
     let (st, v) = call(&c, "POST", "/api/report", r#"{"note":"не качается файл","title":"","with_paths":false}"#);
     assert_eq!(st, 200);
     assert!(v["body"].as_str().unwrap().contains("не качается файл"));
-    assert!(v["url"].as_str().unwrap().starts_with("https://github.com/wladmerk/culumbus/issues/new?title="));
+    assert!(v["url"].as_str().unwrap().starts_with("https://github.com/wladmerk/culumbus-cli/issues/new?title="));
 
     // обзор папок
     let base = d.join("fs");

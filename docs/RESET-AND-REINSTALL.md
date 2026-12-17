@@ -45,7 +45,7 @@ loginctl disable-linger $USER
 
 ```bash
 gh auth login
-gh repo clone wladmerk/culumbus
+gh repo clone wladmerk/culumbus-cli
 cd culumbus
 ./install.sh
 ```

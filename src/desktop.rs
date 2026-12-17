@@ -228,7 +228,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         let _ = std::fs::remove_file(&file); // файл от версии 0.2.7: среда его часто не читает
         return Ok(());
     }
-    let app = window_cmd().ok_or("нет systemd и нечего запускать: запустите окно AppImage")?;
+    let app = window_cmd().ok_or("нет systemd и нечего запускать: запустите окно culumbus-ui (пакет culumbus-desktop)")?;
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = autostart_text(&app);
     std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))

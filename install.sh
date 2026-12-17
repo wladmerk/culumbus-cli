@@ -108,7 +108,7 @@ if [ -n "$CLIENT_FILE" ]; then [ -r "$CLIENT_FILE" ] || die "не читаетс
 # Готовая программа: скачать выпуск с GitHub (быстро, без Rust). Нет выпуска или --build: собрать из исходников.
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$SRC/Cargo.toml" | head -1)"
 SLUG="$(git -C "$SRC" remote get-url origin 2>/dev/null | sed -E 's#^(git@github.com:|https://github.com/)##; s#\.git$##')"
-SLUG="${SLUG:-wladmerk/culumbus}"
+SLUG="${SLUG:-wladmerk/culumbus-cli}"
 case "$(uname -m)" in
   x86_64) ARCH=x86_64 ;;
   aarch64|arm64) ARCH=aarch64 ;;
@@ -162,7 +162,7 @@ else
     say "Скачано: $ASSET"
   else
     say "Готового выпуска v$VERSION нет (или нет доступа к GitHub): собираю из исходников."
-    say "Для скачивания нужен вход в GitHub: 'gh auth login' (репозиторий приватный)."
+    say "Для скачивания нужен вход в GitHub: 'gh auth login'."
     build
   fi
 fi

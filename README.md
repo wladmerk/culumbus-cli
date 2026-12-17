@@ -1,6 +1,6 @@
 # Culumbus
 
-Двусторонняя синхронизация папок Google Drive с локальными папками на Linux: демон, командная строка `culumbus`, значок в трее и окно приложения. Замена Insync, написана на Rust. Версия 0.3.0 (в `master` уже есть правки к 0.3.1).
+Двусторонняя синхронизация папок Google Drive с локальными папками на Linux: демон и командная строка `culumbus`, значок в трее. Окно приложения и пакеты deb/rpm живут в репозитории [culumbus-desktop](https://github.com/wladmerk/culumbus-desktop). Замена Insync, написана на Rust.
 
 ## Содержание
 
@@ -31,7 +31,7 @@
 
 Рабочий стол, самый короткий путь:
 
-1. Установите пакет deb или rpm из Releases (демон и окно), либо архив с одним бинарником `culumbus` для сервера.
+1. Установите демон и CLI: архив из Releases или `install.sh` (см. «Установка»). Окно приложения ставится из репозитория culumbus-desktop.
 2. В окне откройте «Подключение Google», загрузите ключи (инструкция там же) и войдите.
 3. Откройте «Папки», отметьте нужные папки Drive и нажмите «Применить». Первая синхронизация начнётся сама.
 
@@ -50,38 +50,23 @@ culumbus status                                   # проверить, что �
 
 ## Установка
 
-### Установка пакетом (deb и rpm), для рабочего стола
+### Окно и пакеты deb и rpm
 
-В Releases лежат `culumbus_X.Y.Z_amd64.deb`, `culumbus_X.Y.Z_arm64.deb`, `culumbus-X.Y.Z-1.x86_64.rpm` и `culumbus-X.Y.Z-1.aarch64.rpm` (и `.sha256` к каждому). Пакет ставит `culumbus` и `culumbus-ui` в `/usr/bin`, ярлык «Culumbus» в меню и пользовательскую службу `culumbus.service`. Обновление: установить новый пакет тем же способом (своего репозитория apt и dnf пока нет).
-
-```bash
-gh release download vX.Y.Z --repo wladmerk/culumbus -p 'culumbus_*_amd64.deb'    # или -p 'culumbus-*.x86_64.rpm'
-sudo apt install ./culumbus_X.Y.Z_amd64.deb                                       # Debian, Ubuntu
-sudo dnf install ./culumbus-X.Y.Z-1.x86_64.rpm                                    # Fedora
-systemctl --user enable --now culumbus.service                                    # демон; или culumbus service install (ещё и значок в трее)
-```
-
-Окно запускается ярлыком «Culumbus» в меню или командой `culumbus-ui`; повторный запуск поднимает уже открытое окно.
+Пакеты deb и rpm (демон, CLI и окно `culumbus-ui`) собирает и публикует репозиторий [culumbus-desktop](https://github.com/wladmerk/culumbus-desktop), он подключает демон из этого репозитория по тегу. Инструкции установки и обновления пакетов — там.
 
 **Переход с AppImage:** перед удалением AppImage выполните `culumbus service install` (служба станет указывать на `/usr/bin/culumbus`) и удалите файл `~/.config/culumbus/window-cmd`, иначе значок в трее продолжит открывать окно AppImage. В меню может остаться второй пункт «Culumbus» от AppImage или Gear Lever, его можно удалить.
 
-**Серверы без окна:** `install.sh` или архив `culumbus-vX.Y.Z-x86_64-linux.tar.gz` (в нём только `culumbus`), либо пакет без `culumbus-ui`. Пакеты aarch64 пока без окна.
-
-**Зависимости окна:** только системные библиотеки (fontconfig, freetype, xkbcommon, Wayland или X11). GTK и WebKit не нужны.
-
-### Окно приложения, для рабочего стола
-
-Окно (`culumbus-ui`) и демон ставятся пакетом deb или rpm. Окно работает через сокет демона и не открывает сетевых портов. Для синхронизации в фоне служба включается при установке пакета (или `culumbus service install`).
+**Серверы и терминал:** `install.sh` или архив `culumbus-vX.Y.Z-x86_64-linux.tar.gz` (в нём только `culumbus`).
 
 ### Терминал и серверы (`install.sh`)
 
-Нужны Linux с systemd, `git` и `github-cli` (пока репозиторий приватный). Rust и компилятор не нужны: готовая программа скачивается из Releases (`culumbus-vX.Y.Z-x86_64-linux.tar.gz` или `…-aarch64-linux.tar.gz`), проверяется контрольная сумма, файл ставится в `~/.local/bin`.
+Нужны Linux с systemd, `git` и `github-cli`. Rust и компилятор не нужны: готовая программа скачивается из Releases (`culumbus-vX.Y.Z-x86_64-linux.tar.gz` или `…-aarch64-linux.tar.gz`), проверяется контрольная сумма, файл ставится в `~/.local/bin`.
 
 ```bash
 # Arch:  sudo pacman -S --needed git github-cli
 # Fedora: sudo dnf install git gh      Debian/Ubuntu: sudo apt install git gh
-gh auth login                       # репозиторий приватный: войти в GitHub (HTTPS, через браузер)
-gh repo clone wladmerk/culumbus
+gh auth login                       # нужен для скачивания через gh; можно скачать архив из Releases вручную
+gh repo clone wladmerk/culumbus-cli
 cd culumbus
 ./install.sh
 ```
@@ -151,14 +136,7 @@ culumbus stop          # остановить демон
 
 ## Окно
 
-Окно приложения говорит с демоном через сокет `culumbus-ui.sock` (без порта; постоянного TCP-порта и веб-страницы нет, решение владельца 2026-12-17). Откройте его окном приложения или кликом по значку в трее. Темы: светлая, тёмная, как в системе.
-
-- **Состояние:** идёт ли проход, прогресс, ждущие решения конфликты, проблемы за сутки, пауза и «Синхронизировать сейчас».
-- **Папки:** дерево Drive с галочками, подключение и исключение папок и файлов, файлы корня, выбор локальной папки.
-- **Журнал:** события (загрузки, удаления, конфликты, ошибки) с фильтрами и «Сохранённые копии» проигравших версий.
-- **Настройки:** конфликты, интервалы, формат документов, игнор-правила, значок в трее, автозапуск, отчёт о проблеме.
-- **Подключение Google:** ключи клиента и вход (в том числе без браузера на сервере).
-
+Окно приложения (`culumbus-ui`) лежит в репозитории culumbus-desktop и ставится пакетом deb или rpm оттуда. Оно говорит с демоном через сокет `culumbus-ui.sock` (без порта; постоянного TCP-порта и веб-страницы нет) и не открывает сетевых портов. Для синхронизации в фоне служба включается при установке (или `culumbus service install`).
 
 ### Значок в трее
 
@@ -225,7 +203,7 @@ culumbus self-update            # терминальная установка и
 ./install.sh --uninstall        # убрать службу и программу (настройки остаются; --purge удалит и их)
 ```
 
-Пакеты обновляют заменой пакета (`dnf install ./culumbus-….rpm`, `apt install ./culumbus_….deb`); службу после этого перезапустите: `systemctl --user restart culumbus`.
+Пакеты (окно) обновляйте заменой пакета из culumbus-desktop (`dnf install ./culumbus-….rpm`, `apt install ./culumbus_….deb`); службу после этого перезапустите: `systemctl --user restart culumbus`.
 
 ## Документация проекта
 
@@ -241,8 +219,7 @@ culumbus self-update            # терминальная установка и
 
 ```bash
 cargo build --offline        # сборка (зависимости в кэше)
-cargo test --offline         # 80 тестов в lib и 2 в bin; проход связи проверяется без сети
-(cd ui-slint && cargo check --offline)         # окно Slint (отдельный пакет)
+cargo test --offline         # 153 теста в lib, 6 в bin и 1 в tests; проход связи проверяется без сети
 ```
 
 Карта кода:
@@ -252,10 +229,9 @@ cargo test --offline         # 80 тестов в lib и 2 в bin; проход 
 - `src/daemon.rs` (демон и сокет), `src/watch.rs` (inotify), `src/tray.rs`, `src/desktop.rs`.
 - `src/web/` (API окна по сокету и вход в Google; веб-страницы больше нет)
 - `src/report.rs`, `src/crash.rs`, `src/legacy.rs` (переход со старого имени).
-- `ui-slint/` — окно на Slint.
 
-Выпуск: поднять `version` в `Cargo.toml`, записать итог в `docs/CLI-SPEC.md`, закоммитить, затем отдельно `git tag vX.Y.Z` и `git push origin vX.Y.Z`. GitHub Actions соберёт архивы x86_64 и aarch64 и пакеты deb/rpm (около 20 минут) и опубликует их в Releases (архивы, пакеты и `.sha256` к каждому).
+Выпуск: поднять `version` в `Cargo.toml`, записать итог в `docs/CLI-SPEC.md`, закоммитить, затем отдельно `git tag vX.Y.Z` и `git push origin vX.Y.Z`. GitHub Actions соберёт архивы x86_64 и aarch64 (около 20 минут) и опубликует их в Releases (архивы и `.sha256` к каждому). Пакеты deb/rpm и окно собирает culumbus-desktop.
 
 ## Лицензия
 
-GPL-3.0-or-later для демона и CLI (`Cargo.toml`), GPL-3.0-only для окна `ui-slint/` (его библиотека Slint распространяется под GPL-3.0-only). Полный текст: `LICENSE`.
+GPL-3.0-or-later (`Cargo.toml`). Полный текст: `LICENSE`. Окно в репозитории culumbus-desktop лицензировано отдельно.
