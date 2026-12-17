@@ -1,4 +1,4 @@
-//! HTTP: разбор запроса, ответ, кодирование адресов.
+//! HTTP: разбор запроса и ответ (для сокета окна).
 
 use super::*;
 
@@ -6,7 +6,6 @@ pub(crate) struct Req {
     pub method: String,
     pub path: String,
     pub query: HashMap<String, String>,
-    pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
 }
 
@@ -20,16 +19,6 @@ pub(crate) struct Resp {
 impl Resp {
     pub(super) fn json(status: u16, v: Value) -> Resp {
         Resp { status, ctype: "application/json; charset=utf-8", body: v.to_string().into_bytes(), headers: vec![("Cache-Control".into(), "no-store".into())] }
-    }
-    pub(super) fn text(status: u16, ctype: &'static str, body: &str) -> Resp {
-        Resp { status, ctype, body: body.as_bytes().to_vec(), headers: vec![] }
-    }
-    pub(super) fn redirect(to: &str, cookie: Option<String>) -> Resp {
-        let mut h = vec![("Location".to_string(), to.to_string())];
-        if let Some(c) = cookie {
-            h.push(("Set-Cookie".into(), c));
-        }
-        Resp { status: 302, ctype: "text/plain", body: vec![], headers: h }
     }
 }
 
@@ -112,7 +101,7 @@ pub(super) fn read_request<S: Read>(stream: &mut S) -> Result<Req, (u16, String)
                     Some((p, q)) => (pct_decode(p), parse_query(q)),
                     None => (pct_decode(&target), HashMap::new()),
                 };
-                return Ok(Req { method, path, query, headers, body });
+                return Ok(Req { method, path, query, body });
             }
             Ok(httparse::Status::Partial) => {
                 if buf.len() > MAX_HEAD {
@@ -124,24 +113,17 @@ pub(super) fn read_request<S: Read>(stream: &mut S) -> Result<Req, (u16, String)
     }
 }
 
-pub(super) fn write_response<S: Write>(stream: &mut S, r: &Resp, is_page: bool) {
+pub(super) fn write_response<S: Write>(stream: &mut S, r: &Resp) {
     let reason = match r.status {
         200 => "OK",
-        302 => "Found",
         400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
         413 => "Payload Too Large",
-        421 => "Misdirected Request",
         _ => "Error",
     };
     let mut head = format!("HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n", r.status, r.ctype, r.body.len());
-    head.push_str("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n");
-    if is_page {
-        head.push_str("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\n");
-    }
+    head.push_str("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n");
     for (k, v) in &r.headers {
         // перевод строки в значении разрезал бы ответ на два: убираем всегда
         head.push_str(&format!("{}: {}\r\n", k.replace(['\r', '\n'], ""), v.replace(['\r', '\n'], "")));
@@ -149,14 +131,5 @@ pub(super) fn write_response<S: Write>(stream: &mut S, r: &Resp, is_page: bool) 
     head.push_str("\r\n");
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&r.body);
-}
-
-/// Путь для `Location`: `/` остаётся, остальное кодируется (в раскодированном пути могут быть переводы строк).
-pub(super) fn pct_encode_path(s: &str) -> String {
-    s.split('/').map(pct_encode).collect::<Vec<_>>().join("/")
-}
-
-pub(super) fn pct_encode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 

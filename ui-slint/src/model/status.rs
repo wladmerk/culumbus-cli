@@ -28,7 +28,6 @@ pub struct Snap {
     pub paused: bool,
     pub version: String,
     pub connected: bool,
-    pub auth_denied: bool,
     pub totals: Totals,
 }
 
@@ -89,11 +88,9 @@ pub fn parse_status(st: &Value) -> Snap {
 }
 
 /// Banner text for the connection state; empty when everything is fine.
-pub fn conn_banner(connected: bool, auth_denied: bool) -> &'static str {
+pub fn conn_banner(connected: bool) -> &'static str {
     if connected {
         ""
-    } else if auth_denied {
-        "Демон отклонил доступ (токен). Перезапустите окно"
     } else {
         "Нет связи с демоном culumbus. Запустите службу: systemctl --user start culumbus"
     }
@@ -109,7 +106,7 @@ pub fn no_accounts(s: &Snap) -> bool {
 pub fn snapshot(api: &Api) -> Snap {
     match api.get("/api/status") {
         Ok(v) => parse_status(&v),
-        Err(e) => Snap { connected: false, auth_denied: crate::api::is_auth_error(&e), ..Default::default() },
+        Err(_) => Snap::default(),
     }
 }
 
@@ -132,9 +129,8 @@ mod tests {
 
     #[test]
     fn banner_distinguishes_states() {
-        assert_eq!(conn_banner(true, false), "");
-        assert!(conn_banner(false, false).contains("systemctl"));
-        assert!(conn_banner(false, true).contains("токен"));
+        assert_eq!(conn_banner(true), "");
+        assert!(conn_banner(false).contains("systemctl"));
     }
 
     #[test]

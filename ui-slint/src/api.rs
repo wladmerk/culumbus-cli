@@ -51,13 +51,6 @@ pub fn status_error_text(code: u16, body: &str) -> String {
     body.chars().take(200).collect()
 }
 
-/// Error text used when the daemon refuses the request as unauthorized (kept for the callers that match it).
-pub const AUTH_DENIED: &str = "unauthorized";
-
-pub fn is_auth_error(e: &str) -> bool {
-    e == AUTH_DENIED
-}
-
 /// Request bytes: request line, `Host`, `Connection: close`, and for a body the JSON type and length.
 pub fn build_request(method: &str, path: &str, body: Option<&str>) -> Vec<u8> {
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: culumbus\r\nConnection: close\r\n");

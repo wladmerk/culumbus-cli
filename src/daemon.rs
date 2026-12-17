@@ -1,6 +1,6 @@
 //! Демон и связь с ним. Протокол: Unix-сокет, один запрос и один ответ, по одной строке JSON.
 //! Запросы: {"cmd":"status"} | {"cmd":"pause"} | {"cmd":"resume"} | {"cmd":"sync","path":?,"dry_run":?,"allow_deletes":?}
-//! | {"cmd":"reload"} | {"cmd":"stop"} | {"cmd":"ui-code","ttl":?} (одноразовый код входа в веб-интерфейс).
+//! | {"cmd":"reload"} | {"cmd":"stop"}.
 //! `status`, `pause` и `resume` отвечает поток соединения сам, мгновенно, даже когда идёт долгий проход.
 //! Остальное идёт в главный поток: проходы выполняются в нём строго по очереди, `sync` ждёт своей очереди
 //! и получает итог прохода.
@@ -185,11 +185,6 @@ fn serve(stream: UnixStream, tx: Sender<Msg>, shared: Shared, live: Arc<Live>) {
     let req = serde_json::from_str::<Value>(&line).map_err(|e| e.to_string());
     let answer = match req {
         Err(e) => json!({"ok": false, "error": e}),
-        // одноразовый код входа в веб-интерфейс: только здесь, по сокету (0600), в веб-API такой команды нет
-        Ok(r) if r["cmd"].as_str() == Some("ui-code") => match crate::web::issue_login_code(r["ttl"].as_u64()) {
-            Ok(code) => json!({"ok": true, "code": code}),
-            Err(e) => json!({"ok": false, "error": e}),
-        },
         Ok(r) => match r["cmd"].as_str().and_then(|c| direct(c, &shared, &live, &tx)) {
             Some(v) => v,
             None => {
@@ -224,7 +219,7 @@ fn run_cycle(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live, c: &
     match crate::crash::guarded(|| run_cycle_inner(conn, shared, live, c)) {
         Ok(r) => r,
         Err(msg) => {
-            log(&format!("the pass crashed: {msg} (see the web interface, `culumbus report`)"));
+            log(&format!("the pass crashed: {msg} (see the window, `culumbus report`)"));
             {
                 let mut st = lock(shared);
                 st.state = "error";
@@ -278,28 +273,20 @@ fn run_cycle_inner(conn: &mut rusqlite::Connection, shared: &Shared, live: &Live
     (v, retry)
 }
 
-/// Общее состояние для веб-интерфейса и сокета окна (один и тот же JSON-API).
-fn web_ctx(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>) -> Result<Arc<web::Ctx>, String> {
+/// Общее состояние для сокета окна (JSON-API по `culumbus-ui.sock`).
+fn web_ctx(shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>) -> Result<Arc<web::Ctx>, String> {
     Ok(Arc::new(web::Ctx {
         shared: shared.clone(),
         live: live.clone(),
         tx: tx.clone(),
-        token: web::ensure_token()?,
         db: config::db_path()?,
         dir: config::dir()?,
-        hosts: web::allowed_hosts(&config::get(conn, "ui-hosts")?),
         tree: Default::default(),
         data: config::data_dir()?,
         oauth: Default::default(),
         login_result: Default::default(),
         login_seq: Default::default(),
     }))
-}
-
-fn start_ui(conn: &rusqlite::Connection, shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>, port: u16) -> Result<std::net::SocketAddr, String> {
-    let listen: std::net::IpAddr = config::get(conn, "ui-listen")?.parse().map_err(|_| "bad ui-listen".to_string())?;
-    let ctx = web_ctx(conn, shared, live, tx)?;
-    web::start(ctx, listen, port)
 }
 
 /// Занять сокет: если по нему уже отвечают, демон работает; устаревший файл убирается.
@@ -371,19 +358,10 @@ pub fn run() -> Result<(), String> {
         let tray_on = config::get(&conn, "tray").map_or(false, |v| v == "on");
         std::thread::spawn(move || crate::desktop::heal_units(tray_on));
     }
-    // веб-интерфейс (порт 0 в настройке `ui-port`: выключен); сбой запуска демону не мешает
-    let ui_port = config::get(&conn, "ui-port").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(8484);
-    match ui_port {
-        0 => {}
-        port => match start_ui(&conn, &shared, &live, &tx, port) {
-            Ok(a) => log(&format!("web interface: http://{a}/ (open it with `culumbus ui`)")),
-            Err(e) => log(&format!("web interface is off: {e}")),
-        },
-    }
-    // сокет окна (тот же JSON-API без токена, права 0600); сбой не мешает демону
+    // сокет окна (JSON-API, права 0600); сбой не мешает демону
     let mut ui_sock: Option<std::path::PathBuf> = None;
     match config::ui_socket_path().and_then(|p| {
-        let c = web_ctx(&conn, &shared, &live, &tx)?;
+        let c = web_ctx(&shared, &live, &tx)?;
         web::start_unix(c, &p).map(|()| p)
     }) {
         Ok(p) => {

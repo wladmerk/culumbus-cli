@@ -9,10 +9,8 @@ fn ctx(dir: &std::path::Path) -> (Arc<Ctx>, mpsc::Receiver<Msg>) {
         shared: daemon::new_shared(),
         live: Arc::new(Live::default()),
         tx,
-        token: "t".repeat(64),
         db: dir.join("state.db"),
         dir: dir.to_path_buf(),
-        hosts: allowed_hosts("my-server.tail1234.ts.net"),
         tree: Default::default(),
         data: dir.join("data"),
         oauth: Default::default(),
@@ -21,75 +19,32 @@ fn ctx(dir: &std::path::Path) -> (Arc<Ctx>, mpsc::Receiver<Msg>) {
     }), rx)
 }
 
-fn req(method: &str, path: &str, headers: &[(&str, &str)]) -> Req {
+/// Запрос для тестов: без cookie и заголовков (окно ходит по сокету, защита там одна: права 0600).
+/// Кодирование для адресов в тестах (раньше жило в http.rs, нужно только тестам).
+fn pct_encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn req(method: &str, path: &str) -> Req {
     let (p, q) = match path.split_once('?') {
         Some((p, q)) => (p.to_string(), parse_query(q)),
         None => (path.to_string(), HashMap::new()),
     };
-    let mut h: HashMap<String, String> = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    h.entry("host".into()).or_insert("127.0.0.1:8484".into());
-    Req { method: method.into(), path: p, query: q, headers: h, body: vec![] }
+    Req { method: method.into(), path: p, query: q, body: vec![] }
 }
 
 #[test]
 fn helpers() {
     assert_eq!(pct_decode("a%20b+c%D0%B6%"), "a b cж%");
     assert_eq!(parse_query("a=1&b=x%2Fy&c").get("b").map(String::as_str), Some("x/y"));
-    assert_eq!(host_name("127.0.0.1:8484"), "127.0.0.1");
-    assert_eq!(host_name("[::1]:8484"), "::1");
-    assert_eq!(host_name("my.ts.net"), "my.ts.net");
     assert!(ct_eq("abc", "abc") && !ct_eq("abc", "abd") && !ct_eq("abc", "ab"));
-    assert!(allowed_hosts("A.ts.net:443, b").contains(&"a.ts.net".to_string()));
-}
-
-#[test]
-fn access_rules() {
-    let d = std::env::temp_dir().join(format!("culumbus-web-{}", std::process::id()));
-    let (c, _rx) = ctx(&d);
-    let tok = c.token.clone();
-    // чужое имя хоста (DNS rebinding): отказ
-    let (r, _) = handle(&c, &req("GET", "/", &[("host", "evil.example.com")]));
-    assert_eq!(r.status, 421);
-    // имя из ui-hosts разрешено (но токен всё равно нужен)
-    let (r, _) = handle(&c, &req("GET", "/api/status", &[("host", "my-server.tail1234.ts.net")]));
-    assert_eq!(r.status, 401);
-    // без токена: страница и API закрыты, статика открыта
-    assert_eq!(handle(&c, &req("GET", "/", &[])).0.status, 401);
-    assert_eq!(handle(&c, &req("GET", "/api/status", &[])).0.status, 401);
-    assert_eq!(handle(&c, &req("GET", "/app.js", &[])).0.status, 200);
-    // неверный токен в адресе не даёт cookie
-    assert_eq!(handle(&c, &req("GET", "/?token=nope", &[])).0.status, 401);
-    // верный токен: cookie и перенаправление без токена
-    let (r, _) = handle(&c, &req("GET", &format!("/?token={tok}"), &[]));
-    assert_eq!(r.status, 302);
-    let cookie = r.headers.iter().find(|(k, _)| k == "Set-Cookie").unwrap().1.clone();
-    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
-    assert!(r.headers.iter().any(|(k, v)| k == "Location" && v == "/"));
-    // с cookie страница открыта
-    let ck = format!("culumbus={tok}");
-    let (r, page) = handle(&c, &req("GET", "/", &[("cookie", &ck)]));
-    assert_eq!((r.status, page), (200, true));
-    // API: GET с токеном работает, POST без заголовка X-Culumbus отклоняется, с чужим Origin тоже
-    assert_eq!(handle(&c, &req("GET", "/api/log", &[("cookie", &ck)])).0.status, 200);
-    assert_eq!(handle(&c, &req("POST", "/api/pause", &[("cookie", &ck)])).0.status, 403);
-    let evil = [("cookie", ck.as_str()), ("x-culumbus", "1"), ("origin", "http://evil.example.com")];
-    assert_eq!(handle(&c, &req("POST", "/api/pause", &evil)).0.status, 403);
-    let good = [("cookie", ck.as_str()), ("x-culumbus", "1"), ("origin", "http://127.0.0.1:8484")];
-    assert_eq!(handle(&c, &req("POST", "/api/resume", &good)).0.status, 200);
-    // заголовок Authorization: Bearer тоже годится
-    let bearer = format!("Bearer {tok}");
-    assert_eq!(handle(&c, &req("GET", "/api/log", &[("authorization", &bearer)])).0.status, 200);
-    assert_eq!(handle(&c, &req("GET", "/api/nope", &[("cookie", &ck)])).0.status, 404);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn status_and_settings_api() {
     let d = std::env::temp_dir().join(format!("culumbus-web2-l89-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
-    let ck = format!("culumbus={}", c.token);
-    let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
-    let (r, _) = handle(&c, &req("GET", "/api/status", &hdr));
+    let r = handle_unix(&c, &req("GET", "/api/status"));
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!((r.status, v["ok"].as_bool()), (200, Some(true)));
     assert_eq!((v["paused"].as_bool(), v["account"]["signed_in"].as_bool()), (Some(false), Some(false)));
@@ -97,14 +52,14 @@ fn status_and_settings_api() {
     assert_eq!(v["account"]["client"].as_bool(), Some(crate::auth::builtin_client().is_some()));
     assert_eq!(v["totals"]["links"], 0);
     // настройки: чтение, запись, отказ на неверное значение
-    let (r, _) = handle(&c, &req("GET", "/api/settings", &hdr));
+    let r = handle_unix(&c, &req("GET", "/api/settings"));
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v["settings"]["conflict"]["value"], "cloud");
-    let mut set = req("POST", "/api/settings", &hdr);
+    let mut set = req("POST", "/api/settings");
     set.body = br#"{"key":"conflict","value":"local"}"#.to_vec();
-    assert_eq!(handle(&c, &set).0.status, 200);
+    assert_eq!(handle_unix(&c, &set).status, 200);
     set.body = br#"{"key":"conflict","value":"both"}"#.to_vec();
-    assert_eq!(handle(&c, &set).0.status, 400);
+    assert_eq!(handle_unix(&c, &set).status, 400);
     let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
     assert_eq!(config::get(&conn, "conflict").unwrap(), "local");
     let _ = std::fs::remove_dir_all(&d);
@@ -115,9 +70,7 @@ fn status_accounts_have_root_links_and_paused() {
     let d = std::env::temp_dir().join(format!("culumbus-web9-l116-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
     fixture(&c);
-    let ck = format!("culumbus={}", c.token);
-    let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
-    let (r, _) = handle(&c, &req("GET", "/api/status", &hdr));
+    let r = handle_unix(&c, &req("GET", "/api/status"));
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     let a = &v["accounts"][0];
     assert!(a["root"].is_string());
@@ -128,7 +81,7 @@ fn status_accounts_have_root_links_and_paused() {
         let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
         config::ensure_account(&conn, "second@x.test").unwrap();
     }
-    let (r, _) = handle(&c, &req("GET", "/api/status", &hdr));
+    let r = handle_unix(&c, &req("GET", "/api/status"));
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v["accounts"][0]["links"], 1);
     assert_eq!(v["accounts"][1]["email"], "second@x.test");
@@ -191,19 +144,17 @@ fn settings_root_per_account() {
         config::set_root_for(&conn, id, "/tmp/culumbus-web10-second").unwrap();
         id
     };
-    let ck = format!("culumbus={}", c.token);
-    let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
     // Without the parameter the global root is returned, as before.
-    let (r, _) = handle(&c, &req("GET", "/api/settings", &hdr));
+    let r = handle_unix(&c, &req("GET", "/api/settings"));
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
     assert_eq!(v["settings"]["root"]["value"], config::get(&conn, "root").unwrap());
     // With ?account=N the root of that account is returned.
-    let (r, _) = handle(&c, &req("GET", "/api/settings?account=1", &hdr));
+    let r = handle_unix(&c, &req("GET", "/api/settings?account=1"));
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
     assert_eq!(v["settings"]["root"]["value"], config::root_for(&conn, 1).unwrap());
-    let (r, _) = handle(&c, &req("GET", &format!("/api/settings?account={second}"), &hdr));
+    let r = handle_unix(&c, &req("GET", &format!("/api/settings?account={second}")));
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v["settings"]["root"]["value"], "/tmp/culumbus-web10-second");
     let _ = std::fs::remove_dir_all(&d);
@@ -286,10 +237,9 @@ fn fixture(c: &Ctx) {
 }
 
 fn call(c: &Arc<Ctx>, method: &str, path: &str, body: &str) -> (u16, Value) {
-    let ck = format!("culumbus={}", c.token);
-    let mut r = req(method, path, &[("cookie", &ck), ("x-culumbus", "1")]);
+    let mut r = req(method, path);
     r.body = body.as_bytes().to_vec();
-    let (resp, _) = handle(c, &r);
+    let resp = handle_unix(c, &r);
     (resp.status, serde_json::from_slice(&resp.body).unwrap_or(Value::Null))
 }
 
@@ -615,7 +565,7 @@ fn google_keys_and_login_api() {
     let url = v["url"].as_str().unwrap();
     // the port of the sign-in is temporary (chosen per attempt), so the address comes from the answer
     let redirect = v["redirect"].as_str().unwrap_or("").to_string();
-    assert!(redirect.starts_with("http://127.0.0.1:") && redirect != "http://127.0.0.1:8484", "{redirect}");
+    assert!(redirect.starts_with("http://127.0.0.1:"), "{redirect}");
     let enc_redirect = redirect.replace(':', "%3A").replace('/', "%2F");
     assert!(url.starts_with("https://accounts.google.com/") && url.contains("code_challenge_method=S256") && url.contains(&format!("redirect_uri={enc_redirect}&")), "{url}");
     assert!(url.contains("prompt=select_account%20consent"), "no body = add mode with the account chooser: {url}");
@@ -635,7 +585,7 @@ fn google_keys_and_login_api() {
     assert_eq!(call(&c, "POST", "/api/google/login/start", &json!({"account": null}).to_string()).0, 200, "null account = none");
     assert_eq!(call(&c, "GET", "/api/google", "").1["login_result"], Value::Null, "starting clears the previous result");
     // ответ с чужим state отвергается (даже с верным адресом возврата)
-    let (st, v) = call(&c, "POST", "/api/google/login/finish", &json!({"redirect_url": "http://127.0.0.1:8484/?code=abc&state=WRONG"}).to_string());
+    let (st, v) = call(&c, "POST", "/api/google/login/finish", &json!({"redirect_url": "http://127.0.0.1:50000/?code=abc&state=WRONG"}).to_string());
     assert_eq!(st, 400);
     assert!(v["error"].as_str().unwrap().contains("does not match"), "{v}");
     // после неудачи начатый вход сброшен: повторная попытка требует новой кнопки
@@ -651,199 +601,12 @@ fn google_keys_and_login_api() {
 }
 
 #[test]
-fn redirect_parsing_and_callback() {
-    assert_eq!(parse_redirect("http://127.0.0.1:8484/?code=4%2F0Ab&state=S&scope=x").unwrap(), ("4/0Ab".into(), "S".into()));
+fn redirect_parsing() {
+    assert_eq!(parse_redirect("http://127.0.0.1:50000/?code=4%2F0Ab&state=S&scope=x").unwrap(), ("4/0Ab".into(), "S".into()));
     assert_eq!(parse_redirect("?code=c&state=s#frag").unwrap(), ("c".into(), "s".into()));
-    assert!(parse_redirect("http://127.0.0.1:8484/?error=access_denied&state=s").unwrap_err().contains("denied"));
-    assert!(parse_redirect("http://127.0.0.1:8484/").unwrap_err().contains("no `code`"));
+    assert!(parse_redirect("http://127.0.0.1:50000/?error=access_denied&state=s").unwrap_err().contains("denied"));
+    assert!(parse_redirect("http://127.0.0.1:50000/").unwrap_err().contains("no `code`"));
     assert!(parse_redirect("garbage").is_err());
-    // callback без cookie: проверяет state; чужой state приводит на экран с ошибкой, не к входу
-    let d = std::env::temp_dir().join(format!("culumbus-web7-l658-{}", std::process::id()));
-    let (c, _rx) = ctx(&d);
-    let (r, _) = handle(&c, &req("GET", "/?code=abc&state=nope", &[]));
-    assert_eq!(r.status, 302);
-    let loc = &r.headers.iter().find(|(k, _)| k == "Location").unwrap().1;
-    assert!(loc.starts_with("/#/connect?error="), "{loc}");
-    assert!(r.headers.iter().all(|(k, _)| k != "Set-Cookie"), "callback не выдаёт доступ к интерфейсу");
-    let (r, _) = handle(&c, &req("GET", "/?error=access_denied", &[]));
-    assert!(r.headers.iter().any(|(k, v)| k == "Location" && v.starts_with("/#/connect?error=")));
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-#[test]
-fn real_socket_roundtrip() {
-    let d = std::env::temp_dir().join(format!("culumbus-web3-l672-{}", std::process::id()));
-    let (c, _rx) = ctx(&d);
-    let addr = start(c.clone(), "127.0.0.1".parse().unwrap(), 0).unwrap();
-    let ask = |path: &str, extra: &str| -> String {
-        let mut s = TcpStream::connect(addr).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{extra}\r\n", addr.port()).unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).unwrap();
-        out
-    };
-    assert!(ask("/api/status", "").starts_with("HTTP/1.1 401"));
-    let ok = ask("/api/status", &format!("Authorization: Bearer {}\r\n", c.token));
-    assert!(ok.starts_with("HTTP/1.1 200") && ok.contains("\"ok\":true"), "{ok}");
-    let page = ask("/", &format!("Cookie: culumbus={}\r\n", c.token));
-    assert!(page.contains("Content-Security-Policy") && page.contains("X-Frame-Options: DENY"));
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-#[test]
-fn foreign_login_answer_does_not_cancel_a_pending_sign_in() {
-    let d = std::env::temp_dir().join(format!("culumbus-web-oauth-{}", std::process::id()));
-    let (c, _rx) = ctx(&d);
-    *c.oauth.lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:8484".into(), add: false, attempt: 0, at: std::time::Instant::now() });
-    // без токена и cookie, как запрос со стороннего сайта
-    let r = handle(&c, &req("GET", "/?code=x&state=wrong-state", &[])).0;
-    assert_eq!(r.status, 302);
-    assert!(r.headers.iter().any(|(k, v)| k == "Location" && v.contains("error=")), "{:?}", r.headers);
-    assert!(c.oauth.lock().unwrap().is_some(), "чужой ответ не должен снимать начатый вход");
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-#[test]
-fn login_code_is_single_use_and_short_lived() {
-    let d = std::env::temp_dir().join(format!("culumbus-web-code-{}", std::process::id()));
-    let (c, _rx) = ctx(&d);
-    let code = issue_login_code(None).unwrap();
-    assert_eq!(code.len(), 32);
-    // чужой код не подходит
-    assert_eq!(handle(&c, &req("GET", "/?login=00000000000000000000000000000000", &[])).0.status, 401);
-    // верный код: cookie, перенаправление без кода, остальные параметры сохранены и закодированы
-    let (r, _) = handle(&c, &req("GET", &format!("/?x=a%20b&login={code}"), &[]));
-    assert_eq!(r.status, 302);
-    let cookie = r.headers.iter().find(|(k, _)| k == "Set-Cookie").unwrap().1.clone();
-    assert!(cookie.starts_with(&format!("culumbus={}", c.token)) && cookie.contains("HttpOnly"), "{cookie}");
-    assert!(r.headers.iter().any(|(k, v)| k == "Location" && v == "/?x=a%20b"), "{:?}", r.headers);
-    // второй раз тот же код не работает
-    assert_eq!(handle(&c, &req("GET", &format!("/?login={code}"), &[])).0.status, 401);
-    // просроченный код не работает
-    let old = issue_code_for(Duration::from_millis(1)).unwrap();
-    std::thread::sleep(Duration::from_millis(20));
-    assert_eq!(handle(&c, &req("GET", &format!("/?login={old}"), &[])).0.status, 401);
-    // коды через веб-API не выдаются
-    let ck = format!("culumbus={}", c.token);
-    let hdr = [("cookie", ck.as_str()), ("x-culumbus", "1")];
-    assert_eq!(handle(&c, &req("POST", "/api/ui-code", &hdr)).0.status, 404);
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-#[test]
-fn redirect_cannot_inject_headers() {
-    let d = std::env::temp_dir().join(format!("culumbus-web-crlf-{}", std::process::id()));
-    let (c, _rx) = ctx(&d);
-    let code = issue_login_code(None).unwrap();
-    let (r, _) = handle(&c, &req("GET", &format!("/a%0d%0aSet-Cookie:%20x=1?q=%0d%0aEvil:1&login={code}"), &[]));
-    let loc = r.headers.iter().find(|(k, _)| k == "Location").unwrap().1.clone();
-    assert!(!loc.contains('\r') && !loc.contains('\n'), "{loc:?}");
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-
-/// Литералы `t('…')` и `T('…')` из исходника; пробел или символ вне идентификатора перед `t`/`T`.
-fn i18n_keys(src: &str) -> Vec<String> {
-    let b = src.as_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i + 3 < b.len() {
-        if (b[i] == b't' || b[i] == b'T') && b[i + 1] == b'(' && b[i + 2] == b'\'' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.')) {
-            let mut j = i + 3;
-            let mut key = String::new();
-            while j < b.len() && b[j] != b'\'' {
-                if b[j] == b'\\' {
-                    j += 1;
-                    key.push(match b[j] { b'n' => '\n', c => c as char });
-                    j += 1;
-                    continue;
-                }
-                let ch = src[j..].chars().next().unwrap();
-                key.push(ch);
-                j += ch.len_utf8();
-            }
-            out.push(key);
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-/// Текст без комментариев и без литералов `t('…')`/`T('…')`: в нём не должно остаться русских букв.
-fn without_keys_and_comments(src: &str) -> String {
-    let mut out = String::new();
-    let b = src.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if src[i..].starts_with("/*") {
-            i += src[i..].find("*/").map(|e| e + 2).unwrap_or(b.len() - i);
-        } else if src[i..].starts_with("//") && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'\n' || b[i - 1] == b'\t') {
-            i += src[i..].find('\n').unwrap_or(b.len() - i);
-        } else if (b[i] == b't' || b[i] == b'T') && i + 2 < b.len() && b[i + 1] == b'(' && b[i + 2] == b'\'' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.')) {
-            let mut j = i + 3;
-            while j < b.len() && b[j] != b'\'' {
-                j += if b[j] == b'\\' { 2 } else { 1 };
-            }
-            i = j + 1;
-        } else {
-            let ch = src[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
-}
-
-fn dict(name: &str) -> serde_json::Map<String, Value> {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/js/").to_string() + name).unwrap();
-    let from = text.find("= {").unwrap() + 2;
-    let to = text.rfind('}').unwrap();
-    serde_json::from_str(&text[from..=to]).unwrap()
-}
-
-#[test]
-fn every_interface_string_is_translated() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/web/js/");
-    let (en, de) = (dict("i18n-en.js"), dict("i18n-de.js"));
-    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "js")).collect();
-    files.sort();
-    let mut keys = std::collections::BTreeSet::new();
-    for f in &files {
-        let name = f.file_name().unwrap().to_string_lossy().to_string();
-        if name.starts_with("i18n-") {
-            continue;
-        }
-        let src = std::fs::read_to_string(f).unwrap();
-        for k in i18n_keys(&src) {
-            keys.insert(k);
-        }
-        let rest = without_keys_and_comments(&src);
-        // локальная переменная или параметр `t` перекрыла бы функцию перевода t()
-        for bad in ["const t ", "let t ", " t = ", ", t =", "(t) =>", "(t,", " t =>", "(t)"] {
-            assert!(!rest.contains(bad), "{name}: `{bad}` shadows the translation function t()");
-        }
-        let cyr: Vec<&str> = rest.lines().filter(|l| !l.starts_with("const LANGS")).filter(|l| l.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))).collect();
-        assert!(cyr.is_empty(), "{name}: Russian text outside t()/T(): {cyr:?}");
-    }
-    for k in keys.iter().filter(|k| k.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))) {
-        for (lang, d) in [("en", &en), ("de", &de)] {
-            let v = d.get(k).and_then(|v| v.as_str()).unwrap_or_else(|| panic!("no {lang} translation for {k:?}"));
-            let ph = |s: &str| -> Vec<String> {
-                let mut v: Vec<String> = s.split('{').skip(1).filter_map(|x| x.split('}').next()).map(String::from).collect();
-                v.sort();
-                v
-            };
-            assert_eq!(ph(k), ph(v), "{lang}: placeholders differ for {k:?}");
-        }
-    }
-    for (lang, d) in [("en", &en), ("de", &de)] {
-        for k in d.keys() {
-            assert!(keys.contains(k), "{lang}: unused key {k:?}");
-        }
-    }
 }
 
 
@@ -916,15 +679,35 @@ fn settings_root_change_switches_root_files_off() {
 }
 
 #[test]
-fn unix_socket_api_needs_no_token_and_serves_only_api() {
+fn unix_socket_serves_only_api() {
     let d = std::env::temp_dir().join(format!("culumbus-web13-l917-{}", std::process::id()));
     let (c, _rx) = ctx(&d);
-    // без токена, cookie и csrf: на сокете окна это разрешено (защита: права 0600)
-    let st = handle_unix(&c, &req("GET", "/api/status", &[]));
+    // без токена и заголовков: защита сокета одна, права 0600
+    let st = handle_unix(&c, &req("GET", "/api/status"));
     assert_eq!(st.status, 200, "{}", String::from_utf8_lossy(&st.body));
-    assert_eq!(handle_unix(&c, &req("GET", "/", &[])).status, 404);
-    assert_eq!(handle_unix(&c, &req("GET", "/app.js", &[])).status, 404);
-    assert_eq!(handle_unix(&c, &req("GET", "/api/nothing-here", &[])).status, 404);
+    assert_eq!(handle_unix(&c, &req("GET", "/")).status, 404);
+    assert_eq!(handle_unix(&c, &req("GET", "/app.js")).status, 404);
+    assert_eq!(handle_unix(&c, &req("GET", "/api/nothing-here")).status, 404);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Вход: ответ Google с чужим `state` (или без него) не завершает вход и не снимает начатый; ошибка 400, не 200.
+#[test]
+fn callback_with_foreign_state_does_not_end_the_sign_in() {
+    let d = std::env::temp_dir().join(format!("culumbus-web-state-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    *c.oauth.lock().unwrap() = Some(Pending { verifier: "v".into(), state: "right-state".into(), redirect: "http://127.0.0.1:1".into(), add: false, attempt: 0, at: std::time::Instant::now() });
+    for cb in [
+        Callback::Code { code: "x".into(), state: "wrong-state".into() },
+        Callback::Code { code: "x".into(), state: String::new() },
+        Callback::Error { error: "access_denied".into(), state: "wrong-state".into() },
+    ] {
+        let r = answer_callback(&c, "right-state", cb);
+        assert_eq!((r.status, r.stop), (400, false));
+    }
+    assert!(c.oauth.lock().unwrap().is_some(), "чужой ответ не должен снимать начатый вход");
+    // чужой запрос к порту входа (не `/?code=`) не относится к входу вовсе
+    assert_eq!(answer_callback(&c, "right-state", Callback::Ignore).status, 404);
     let _ = std::fs::remove_dir_all(&d);
 }
 

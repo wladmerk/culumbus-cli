@@ -22,8 +22,6 @@ pub fn load_error_text(e: &str) -> String {
     let low = e.to_lowercase();
     if is_loading_error(e) {
         "Список Drive ещё загружается. Повторите через минуту.".into()
-    } else if crate::api::is_auth_error(e) {
-        "Служба не приняла окно. Закройте и откройте окно заново.".into()
     } else if low.contains("connection") || low.contains("os error") || low.contains("transport") || low.contains("timed out") || low.contains("timeout") || low.contains("not running") {
         "Нет связи с демоном culumbus. Запустите службу: systemctl --user start culumbus".into()
     } else if e.starts_with("http status:") {
@@ -529,7 +527,6 @@ mod files_tests {
     fn error_texts_are_human() {
         assert!(load_error_text("Drive list is loading, retry").starts_with("Список Drive"));
         assert!(load_error_text("http://127.0.0.1:1/api/tree: Connection Failed: Connect error").starts_with("Нет связи"));
-        assert!(load_error_text("unauthorized").starts_with("Служба не приняла"));
         assert_eq!(load_error_text("http status: 502"), "Служба ответила ошибкой (502). Повторите.");
         assert_eq!(load_error_text("drive folder not found"), "Не удалось загрузить: drive folder not found");
     }

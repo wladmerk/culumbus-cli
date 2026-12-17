@@ -142,9 +142,6 @@ fn secret_values(conn: &Connection) -> Vec<String> {
     if let Ok(e) = conn.query_row("SELECT email FROM accounts ORDER BY id LIMIT 1", [], |r| r.get::<_, String>(0)) {
         v.push(e);
     }
-    if let Ok(h) = config::get(conn, "ui-hosts") {
-        v.extend(h.split(',').map(|x| x.trim().to_string()));
-    }
     if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
         v.push(h.trim().to_string());
     }
@@ -216,7 +213,7 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
     for (k, _, _) in config::KEYS {
         let v = config::get(conn, k).unwrap_or_default();
         let shown = match *k {
-            "root" | "ui-hosts" => if v.is_empty() { "(пусто)".to_string() } else { "(задано)".to_string() },
+            "root" => if v.is_empty() { "(пусто)".to_string() } else { "(задано)".to_string() },
             _ => v,
         };
         push(&mut b, &format!("- {k}: {shown}"));

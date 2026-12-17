@@ -246,12 +246,7 @@ fi
 
 step "Готово"
 "$BIN" --version
-if [ "$NO_SERVICE" = 0 ]; then
-  sleep 2
-  say "Веб-интерфейс:  $("$BIN" ui --print 2>/dev/null || echo 'culumbus ui')"
-  say "(Ссылка с токеном для входа; потом достаточно команды 'culumbus ui'.)"
-fi
 say ""
-say "Дальше: войдите в Google (в веб-интерфейсе, экран «Подключение Google», или командой 'culumbus login'),"
+say "Дальше: войдите в Google (в окне, экран «Подключение Google», или командой 'culumbus login'),"
 say "затем выберите папки (экран «Папки» или 'culumbus add ...')."
 say "Обновление: 'culumbus self-update'. Удаление: './install.sh --uninstall'."

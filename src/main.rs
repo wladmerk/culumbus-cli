@@ -54,7 +54,6 @@ fn run(cli: Cli) -> Result<u8, String> {
         Cmd::Exclude { drive_path, account } => exclude_cmd(json, drive_path, account),
         Cmd::Include { drive_path, account } => include_cmd(json, drive_path, account),
         Cmd::Pause { .. } | Cmd::Resume { .. } => unreachable!("handled above"),
-        Cmd::Ui { print, start, tailscale } => ui_cmd(json, print, start, tailscale),
         Cmd::Report { title, note, with_paths, output, github, yes } => report_cmd(json, title, note, with_paths, output, github, yes),
         Cmd::Log { limit, link, kind, problems, clear } => log_cmd(json, limit, link, kind, problems, clear),
         Cmd::Ignore { action } => ignore_cmd(json, action),

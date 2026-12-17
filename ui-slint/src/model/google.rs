@@ -168,9 +168,9 @@ mod tests {
     #[test]
     fn parses_info_with_and_without_keys() {
         let a = parse_google(&json!({"ok": true, "client": true, "client_hint": "x.apps.googleusercontent.com",
-            "signed_in": true, "email": "a@b.c", "redirect": "http://127.0.0.1:8484"}));
+            "signed_in": true, "email": "a@b.c", "redirect": "http://127.0.0.1:1"}));
         assert!(a.client && a.signed_in);
-        assert_eq!((a.email.as_str(), a.redirect.as_str()), ("a@b.c", "http://127.0.0.1:8484"));
+        assert_eq!((a.email.as_str(), a.redirect.as_str()), ("a@b.c", "http://127.0.0.1:1"));
         let b = parse_google(&json!({"ok": true, "client": false, "client_hint": null, "signed_in": false, "email": null, "redirect": "r"}));
         assert_eq!(b, GoogleInfo { redirect: "r".into(), ..Default::default() });
         assert!(!a.builtin_only() && !b.builtin_only(), "old daemons without client_builtin keep the old form");

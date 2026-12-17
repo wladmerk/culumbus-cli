@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Собирает .deb и .rpm из готового бинарника culumbus (терминальная установка: демон, CLI, веб-интерфейс, значок в трее).
+# Собирает .deb и .rpm из готового бинарника culumbus (терминальная установка: демон, CLI, значок в трее).
 # Окно на Tauri поставляется отдельно (AppImage). Нужны dpkg-deb и rpmbuild.
 #   packaging/build-packages.sh <версия> <архитектура: x86_64|aarch64> <бинарник> <каталог-вывода> [culumbus-ui]
 # Необязательный пятый аргумент: бинарь окна Slint (culumbus-ui); тогда в пакеты добавляются окно, ярлык, иконка и зависимости.
@@ -33,7 +33,7 @@ if [ -n "$ui" ]; then
 fi
 summary="Two-way sync of Google Drive folders with local folders"
 desc="Culumbus keeps Google Drive folders and local folders in sync. It runs as a background daemon with a
-command line client, a built-in web interface on 127.0.0.1 and an optional system tray icon."
+command line client and an optional system tray icon."
 
 # ---- deb ----
 d="$work/deb"

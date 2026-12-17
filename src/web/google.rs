@@ -1,6 +1,7 @@
-//! API: вход в Google.
+//! API: вход в Google (временный порт открывается только на время входа).
 
 use super::*;
+use std::net::TcpListener;
 
 pub(super) fn load_client(ctx: &Ctx) -> Result<crate::auth::Client, (u16, String)> {
     config::client_in(&ctx.dir).map_err(|e| (400, if ctx.dir.join("client.json").exists() { e } else { "Google keys are not set yet".to_string() }))
@@ -167,10 +168,6 @@ pub(super) struct LoginOutcome {
 /// Pure: `already_added` only in add mode and only when the account row existed before.
 pub(super) fn outcome(add: bool, existed: bool, email: String) -> LoginOutcome {
     LoginOutcome { already_added: add && existed, email }
-}
-
-pub(super) fn already_added_text(email: &str) -> String {
-    format!("this account is already connected: {email}. Choose another Google account in the browser window.")
 }
 
 /// code и state из адреса, на который Google вернул пользователя (целиком или только строка запроса).
@@ -530,7 +527,6 @@ mod client_tests {
         assert!(outcome(true, true, "a@b.c".into()).already_added);
         assert!(!outcome(true, false, "a@b.c".into()).already_added, "a new account is success");
         assert!(!outcome(false, true, "a@b.c".into()).already_added, "relogin of an existing account is expected");
-        assert!(already_added_text("a@b.c").contains("a@b.c"));
     }
 
     #[test]

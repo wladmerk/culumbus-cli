@@ -368,9 +368,6 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("docs-format", "office", "Google docs on disk as: office | opendocument (changeable only while there are no links)"),
     ("root", "", "local root folder for `culumbus add` without --to"),
     ("ignore-defaults", "on", "built-in ignore list (lock files, temp files, ...): on | off"),
-    ("ui-port", "8484", "port of the web interface: 0 (off) or 1024..65535; restart the daemon to apply"),
-    ("ui-listen", "127.0.0.1", "address of the web interface (an IP address); keep 127.0.0.1 unless you know why not"),
-    ("ui-hosts", "", "extra host names the web interface answers to (e.g. your Tailscale name), comma separated"),
     ("tray", "off", "icon in the system tray (needs a desktop session): on | off"),
     ("tray-style", "auto", "tray icon colours: auto (black or white following the desktop theme) | light | dark | color"),
     ("lang", "auto", "interface language: auto (follow the system) | ru | en | de"),
@@ -396,26 +393,12 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         "docs-format" => Err("docs-format must be `office` or `opendocument`".into()),
         "ignore-defaults" if matches!(value, "on" | "off") => Ok(value.into()),
         "ignore-defaults" => Err("ignore-defaults must be `on` or `off`".into()),
-        "ui-port" => match value.parse::<u32>() {
-            Ok(0) => Ok("0".into()),
-            Ok(n) if (1024..=65535).contains(&n) => Ok(n.to_string()),
-            _ => Err("ui-port must be 0 (off) or a port from 1024 to 65535".into()),
-        },
         "tray-style" if matches!(value, "auto" | "light" | "dark" | "color") => Ok(value.into()),
         "tray-style" => Err("tray-style must be `auto`, `light`, `dark` or `color`".into()),
         "lang" if matches!(value, "auto" | "ru" | "en" | "de") => Ok(value.into()),
         "lang" => Err("lang must be `auto`, `ru`, `en` or `de`".into()),
         "tray" if matches!(value, "on" | "off") => Ok(value.into()),
         "tray" => Err("tray must be `on` or `off`".into()),
-        "ui-listen" => value.parse::<std::net::IpAddr>().map(|a| a.to_string()).map_err(|_| "ui-listen must be an IP address".into()),
-        "ui-hosts" => {
-            let hs: Vec<&str> = value.split(',').map(|h| h.trim()).filter(|h| !h.is_empty()).collect();
-            if hs.iter().all(|h| h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))) {
-                Ok(hs.join(","))
-            } else {
-                Err("ui-hosts: host names separated by commas".into())
-            }
-        }
         "root" => {
             if value.trim().is_empty() {
                 return Ok(String::new());

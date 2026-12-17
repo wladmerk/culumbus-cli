@@ -51,41 +51,6 @@ pub(crate) fn resolve_cmd(json: bool, drive_path: String, keep: Keep) -> Result<
     Ok(0)
 }
 
-pub(crate) fn ui_cmd(json: bool, print: bool, start: bool, tailscale: bool) -> Result<u8, String> {
-    let conn = db()?;
-    let port = config::get(&conn, "ui-port")?;
-    if port == "0" {
-        return Err("the web interface is off: culumbus config set ui-port 8484, then restart the daemon".into());
-    }
-    if tailscale {
-        if start && !daemon::is_running() {
-            start_daemon(&conn)?;
-        }
-        let url = tailscale_link(&conn, &port)?;
-        out(json, || url.clone(), || json!({"url": url}));
-        return Ok(0);
-    }
-    if start && !daemon::is_running() {
-        start_daemon(&conn)?;
-    }
-    let base = format!("http://127.0.0.1:{port}");
-    let url = if daemon::is_running() {
-        // одноразовый код на 60 секунд вместо постоянного токена: адрес попадает в список процессов и в историю
-        culumbus::web::login_url(&base, 60)?
-    } else if print {
-        // для окна: адрес и порт нужны до запуска демона, код оно возьмёт повторным вызовом, когда демон поднимется
-        eprintln!("note: the daemon is not running, so this address has no login code yet");
-        format!("{base}/")
-    } else {
-        return Err("the daemon is not running: start it (`culumbus daemon` or `culumbus service install`), or use `culumbus ui --start`".into());
-    };
-    out(json, || url.clone(), || json!({"url": url}));
-    if !print && !json {
-        let _ = std::process::Command::new("xdg-open").arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
-    }
-    Ok(0)
-}
-
 pub(crate) fn report_cmd(json: bool, title: Option<String>, note: Option<String>, with_paths: bool, output: Option<PathBuf>, github: bool, yes: bool) -> Result<u8, String> {
     let conn = db()?;
     let st = daemon::request(&json!({"cmd": "status"}), std::time::Duration::from_secs(2)).ok();

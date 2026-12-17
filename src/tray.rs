@@ -2,7 +2,7 @@
 //! Протокол StatusNotifierItem (GNOME с расширением AppIndicator, KDE, waybar/другие панели с модулем tray).
 //! Значок: синий с галочкой (всё хорошо), вращающиеся стрелки (идёт синхронизация), серый с паузой (пауза),
 //! серый с крестиком (демон не запущен), красная точка с «!» (проблема или конфликт, нужен вход).
-use crate::{config, daemon, state, web};
+use crate::{config, daemon, state};
 use ksni::blocking::TrayMethods;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -234,31 +234,17 @@ fn window_cmd() -> Option<std::path::PathBuf> {
 }
 
 fn open_ui() {
-    // окно приложения (если есть) лучше браузера; второй запуск только поднимает уже открытое окно
-    if let Some(w) = window_cmd() {
-        let mut cmd = std::process::Command::new(&w);
-        // only an AppImage needs extract-and-run; a plain binary starts as is
-        if w.to_string_lossy().to_lowercase().ends_with(".appimage") {
-            cmd.env("APPIMAGE_EXTRACT_AND_RUN", "1");
-        }
-        let _ = cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
-        return;
-    }
-    let url = (|| -> Result<String, String> {
-        let conn = state::open_db(&config::db_path()?.to_string_lossy())?;
-        let port = config::get(&conn, "ui-port")?;
-        if port == "0" {
-            return Err("web interface is off".into());
-        }
-        web::login_url(&format!("http://127.0.0.1:{port}"), 60)
-    })();
-    match url {
-        Ok(u) => {
-            if let Err(e) = crate::desktop::open_url(&u) {
-                eprintln!("tray: cannot open the browser: {e}");
+    // окно приложения: второй запуск только поднимает уже открытое окно; без окна открывать нечего
+    match window_cmd() {
+        Some(w) => {
+            let mut cmd = std::process::Command::new(&w);
+            // only an AppImage needs extract-and-run; a plain binary starts as is
+            if w.to_string_lossy().to_lowercase().ends_with(".appimage") {
+                cmd.env("APPIMAGE_EXTRACT_AND_RUN", "1");
             }
+            let _ = cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
         }
-        Err(e) => eprintln!("tray: cannot open the interface: {e}"),
+        None => eprintln!("tray: the window is not installed"),
     }
 }
 

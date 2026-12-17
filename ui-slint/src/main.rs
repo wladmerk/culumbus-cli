@@ -182,7 +182,7 @@ fn apply(ui: &MainWindow, s: &Snap, selected: i64) -> i64 {
     ui.set_account_problem(SharedString::from(if bad { "Нужно войти в этот аккаунт заново" } else { "" }));
     ui.set_connected(s.connected);
     ui.set_no_account(model::status::no_accounts(s));
-    ui.set_conn_banner(SharedString::from(model::status::conn_banner(s.connected, s.auth_denied)));
+    ui.set_conn_banner(SharedString::from(model::status::conn_banner(s.connected)));
     // Status tiles: totals over all links, not per account
     ui.set_st_links(SharedString::from(s.totals.links.to_string()));
     ui.set_st_items(SharedString::from(s.totals.items.to_string()));

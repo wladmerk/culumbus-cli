@@ -3,8 +3,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 pub(crate) const TOP_HELP: &str = "\
-SERVER OVER TAILSCALE (no screen, e.g. a Raspberry Pi)
-  culumbus ui --tailscale                           the link to open the interface from your laptop or phone
+SERVER (no screen, e.g. a Raspberry Pi)
   culumbus login --manual                           sign in without a browser on the server (paste the address back)
 
 QUICK START
@@ -17,7 +16,6 @@ QUICK START
   culumbus ignore add \"*.log\"                       never sync files matching a pattern
   culumbus root-files on                            also sync files lying directly in the Drive root
   culumbus service install                          start the daemon at login (or run `culumbus daemon`)
-  culumbus ui                                       open the web interface
   culumbus status                                   check on it (also: culumbus log, culumbus pause / resume)
 
 HOW IT WORKS
@@ -257,31 +255,11 @@ sign in and agree, and Google sends that browser to an address that does not loa
         #[arg(long)]
         account: Option<String>,
     },
-    /// Open the web interface in the browser (--tailscale: the link for other devices)
-    #[command(
-        long_about = "Print the address of the web interface (with the access token) and open it in the default browser. \
-                      The interface is served by the daemon on 127.0.0.1 (settings ui-port and ui-listen); the token in \
-                      ~/.config/culumbus/ui-token protects it. To reach it from other devices use `culumbus ui --tailscale`: it publishes the \
-                      port through `tailscale serve` (your Tailscale network only), allows the machine name in ui-hosts and prints \
-                      the https link with the token.",
-        after_long_help = "Examples:\n  culumbus ui\n  culumbus ui --tailscale   the link for your phone or laptop on the same Tailscale network (for a server)\n  culumbus ui --print     only print the address\n  culumbus ui --start     start the daemon if it was stopped, then open (used by the application shortcut)"
-    )]
-    Ui {
-        /// Do not open the browser, only print the address
-        #[arg(long)]
-        print: bool,
-        /// Start the daemon first if it is not running (for launchers and shortcuts)
-        #[arg(long)]
-        start: bool,
-        /// Print the link for other devices on your Tailscale network (sets up `tailscale serve` and `ui-hosts` if needed)
-        #[arg(long)]
-        tailscale: bool,
-    },
     /// Run the system tray icon (normally started by its own service)
     #[command(
         long_about = "Show a status icon in the system tray (StatusNotifierItem: GNOME with the AppIndicator extension, KDE, \
                       waybar and other panels with a tray module). Blue check: all synced; arrows: syncing; grey pause: paused; \
-                      red mark: a problem, a conflict or no sign-in. Click opens the web interface, the menu has sync now and \
+                      red mark: a problem, a conflict or no sign-in. Click opens the window, the menu has sync now and \
                       pause. Normally started by the user service culumbus-tray, which `culumbus config set tray on` installs and \
                       starts; the process ends by itself when the setting is switched off. On a bar without systemd integration \
                       (e.g. Hyprland) start it from the compositor config: `exec-once = culumbus tray`.",
@@ -291,8 +269,7 @@ sign in and agree, and Google sends that browser to an address that does not loa
     /// List conflicts waiting for your decision (setting `conflict=ask`)
     #[command(
         long_about = "With `culumbus config set conflict ask` a file changed on both sides is left alone until you decide. \
-                      This lists such files with both versions' size and time. Decide with `culumbus resolve` or in the web \
-                      interface (page Journal)."
+                      This lists such files with both versions' size and time. Decide with `culumbus resolve` (or in the window, page Journal)."
     )]
     Conflicts,
     /// Decide a waiting conflict: keep the cloud version, this computer's, or both
@@ -439,7 +416,7 @@ SETTINGS
   conflict        cloud (default) | local | ask
                                             who wins when the same file changed on both sides; the losing
                                             copy is saved first. ask: the file is left alone until you
-                                            decide (`culumbus conflicts`, `culumbus resolve`, or the web interface)
+                                            decide (`culumbus conflicts`, `culumbus resolve`, or the window)
   poll-interval   5..3600, default 30       seconds between Drive polls (changes on disk are seen at once)
   quiet-period    0..600, default 30        seconds a Google Doc must be quiet in the cloud before we
                                             act on it (it may still be saving)
@@ -454,11 +431,7 @@ SETTINGS
                                             icon colours: auto follows the desktop theme (white icon on a dark
                                             panel, black on a light one); light = for dark panels, dark = for light panels
   lang            auto (default) | ru | en | de
-                                            language of the web interface and tray menu (auto follows the system)
-  ui-port         8484 (default); 0 = off   port of the web interface (restart the daemon to apply)
-  ui-listen       127.0.0.1 (default)       address of the web interface; keep it local
-  ui-hosts        host names, comma separated
-                                            extra names the interface answers to, e.g. the Tailscale name
+                                            language of the window and tray menu (auto follows the system)
 
 Examples:
   culumbus config get

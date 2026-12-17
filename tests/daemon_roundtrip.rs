@@ -11,11 +11,6 @@ fn daemon_roundtrip() {
     std::fs::create_dir_all(&d).unwrap();
     std::env::set_var("CULUMBUS_DIR", &d);
     std::env::set_var("CULUMBUS_SOCK", d.join("t.sock"));
-    {
-        // веб-интерфейс в этом тесте не нужен (и не должен занимать настоящий порт)
-        let c = state::open_db(&config::db_path().unwrap().to_string_lossy()).unwrap();
-        config::set(&c, "ui-port", "0").unwrap();
-    }
     let h = std::thread::spawn(run);
     let t0 = Instant::now();
     while !is_running() {
@@ -26,10 +21,6 @@ fn daemon_roundtrip() {
     let s = request(&json!({"cmd": "status"}), t).unwrap();
     assert_eq!((s["running"].as_bool(), s["links"].as_u64(), s["paused"].as_bool()), (Some(true), Some(0), Some(false)));
     assert_eq!(s["progress"]["active"], false);
-    // одноразовый код входа выдаётся по сокету
-    let c = request(&json!({"cmd": "ui-code"}), t).unwrap();
-    assert_eq!(c["ok"], true);
-    assert_eq!(c["code"].as_str().map(str::len), Some(32), "{c}");
     // без связей проход не ходит в сеть и возвращает пустой итог
     let r = request(&json!({"cmd": "sync"}), t).unwrap();
     assert_eq!((r["ok"].as_bool(), r["reports"].as_array().map(|a| a.len())), (Some(true), Some(0)));
