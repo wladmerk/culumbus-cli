@@ -884,18 +884,20 @@ fn sync_api_queues_and_respects_pause() {
             assert!(opts.only.is_none());
             assert!(!opts.dry_run);
             assert!(!opts.allow_deletes);
+            assert_eq!(opts.allow_max, None);
             drop(rtx);
         }
         _ => panic!("expected Msg::Sync"),
     }
 
     // b) path and allow_deletes are passed through
-    let (status, _) = call(&c, "POST", "/api/sync", r#"{"path":"A","allow_deletes":true}"#);
+    let (status, _) = call(&c, "POST", "/api/sync", r#"{"path":"A","allow_deletes":true,"allow_max_deletes":12}"#);
     assert_eq!(status, 200);
     match rx.try_recv() {
         Ok(Msg::Sync(opts, rtx)) => {
             assert_eq!(opts.only.as_deref(), Some("A"));
             assert!(opts.allow_deletes);
+            assert_eq!(opts.allow_max, Some(12), "the confirmed number is passed through");
             drop(rtx);
         }
         _ => panic!("expected Msg::Sync"),
@@ -934,4 +936,40 @@ fn sync_api_queues_and_respects_pause() {
     }
 
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn status_guards_include_root_files_and_drop_removed_links() {
+    let d = std::env::temp_dir().join(format!("culumbus-web15-guards-{}", std::process::id()));
+    let (c, _rx) = ctx(&d);
+    fixture(&c);
+    let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    config::save_token_in(&c.dir, 1, "refresh").unwrap();
+    config::set_root_for(&conn, 1, "/tmp/culumbus-web15-a/Root").unwrap();
+    config::set_root_files(&conn, 1, true).unwrap();
+    let all = crate::sync::all_links(&conn).unwrap();
+    let (folder, root) = (all.iter().find(|l| l.drive_path == "A").unwrap().clone(), all.iter().find(|l| l.drive_path == "/").unwrap().clone());
+    c.live.guard_commit(&folder, "12 deletions planned against 30 synced items");
+    c.live.guard_commit(&root, "7 deletions planned against 20 synced items");
+    let (_, v) = call(&c, "GET", "/api/status", "");
+    let g = v["guards"].as_array().unwrap();
+    assert_eq!(g.len(), 2, "{v}");
+    assert!(g.iter().any(|x| x["link"] == "/" && x["account"] == 1 && x["dels"] == 7), "{v}");
+    // the folder link is removed and created again in another folder: its old stop must not come back
+    config::remove_link(&conn, 1, "A").unwrap();
+    config::add_link(&conn, 1, "A", "/tmp/culumbus-web15-a/Other").unwrap();
+    let (_, v) = call(&c, "GET", "/api/status", "");
+    let g = v["guards"].as_array().unwrap();
+    assert_eq!(g.len(), 1, "{v}");
+    assert_eq!(g[0]["link"], "/");
+    // signed out (no token): no actionable stops for that account
+    std::fs::remove_file(config::token_file_in(&c.dir, 1)).unwrap();
+    let _ = std::fs::remove_file(c.dir.join("token.json")); // account 1 also keeps the legacy copy
+    let (_, v) = call(&c, "GET", "/api/status", "");
+    assert!(v["guards"].as_array().unwrap().is_empty(), "{v}");
+    // needs a new login: same
+    config::save_token_in(&c.dir, 1, "refresh").unwrap();
+    conn.execute("UPDATE accounts SET state='needs_reauth' WHERE id=1", []).unwrap();
+    let (_, v) = call(&c, "GET", "/api/status", "");
+    assert!(v["guards"].as_array().unwrap().is_empty(), "{v}");
 }

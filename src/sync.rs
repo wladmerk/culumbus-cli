@@ -39,6 +39,20 @@ const LINES: usize = 50;
 pub struct Live {
     paused: AtomicBool,
     prog: Mutex<Prog>,
+    /// Links the mass-deletion guard is stopping right now: (account, link) -> what it said.
+    guards: Mutex<std::collections::BTreeMap<(i64, String), GuardInfo>>,
+}
+
+/// One current stop of the mass-deletion guard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuardInfo {
+    pub detail: String,
+    /// Number of planned deletions (the leading number of `detail`).
+    pub dels: Option<i64>,
+    pub ts: i64,
+    /// The link row this stop belongs to; a removed or re-created link must not inherit it.
+    link_id: i64,
+    local_dir: String,
 }
 
 #[derive(Default, Clone)]
@@ -54,7 +68,7 @@ struct Prog {
 
 impl Live {
     pub fn new(paused: bool) -> Live {
-        Live { paused: AtomicBool::new(paused), prog: Mutex::new(Prog::default()) }
+        Live { paused: AtomicBool::new(paused), prog: Mutex::new(Prog::default()), guards: Default::default() }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -63,6 +77,46 @@ impl Live {
 
     pub fn set_paused(&self, v: bool) {
         self.paused.store(v, Ordering::SeqCst);
+    }
+
+    /// Records that the guard stops this link. True when the stop is new or its text changed, or the link is another
+    /// row / another folder than the one stopped before (the journal gets one `guard` event then; a repeated pass
+    /// with the same text adds none). The caller writes the event first and calls `guard_commit` only when that worked.
+    pub fn guard_is_new(&self, link: &Link, detail: &str) -> bool {
+        let g = self.guards.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(&(link.account_id, link.drive_path.clone())).map_or(true, |o| o.detail != detail || o.link_id != link.id || o.local_dir != link.local_dir)
+    }
+
+    /// Stores the stop of this link (after its journal event was written, or when there was nothing to write).
+    pub fn guard_commit(&self, link: &Link, detail: &str) {
+        let info = GuardInfo {
+            detail: detail.to_string(),
+            dels: detail.split_whitespace().next().and_then(|n| n.parse().ok()),
+            ts: now() as i64,
+            link_id: link.id,
+            local_dir: link.local_dir.clone(),
+        };
+        self.guards.lock().unwrap_or_else(|e| e.into_inner()).insert((link.account_id, link.drive_path.clone()), info);
+    }
+
+    /// Known limits: a link removed and re-created with the same id, path and folder between two status/pass calls keeps
+    /// its stop, and the check runs per status call, not at the moment of removal (rare races, accepted).
+    /// Drops stops of links that are gone or changed (removed link, other folder, signed-out account).
+    pub fn guards_retain(&self, links: &[Link]) {
+        self.guards.lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, p), i| {
+            links.iter().any(|l| l.account_id == *a && l.drive_path == *p && l.id == i.link_id && l.local_dir == i.local_dir)
+        });
+    }
+
+    /// The link passed its guard check (or was allowed): it is no longer stopped.
+    pub fn guard_clear(&self, account: i64, link: &str) {
+        self.guards.lock().unwrap_or_else(|e| e.into_inner()).remove(&(account, link.to_string()));
+    }
+
+    /// Current stops as JSON for `/api/status`: `[{link, account, detail, dels, ts}]`.
+    pub fn guards_json(&self) -> Vec<Value> {
+        let g = self.guards.lock().unwrap_or_else(|e| e.into_inner());
+        g.iter().map(|((a, l), i)| json!({"link": l, "account": a, "detail": i.detail, "dels": i.dels, "ts": i.ts})).collect()
     }
 
     fn with(&self, f: impl FnOnce(&mut Prog)) {
@@ -111,6 +165,8 @@ pub struct Opts {
     pub policy: Policy,
     pub apply: bool,
     pub allow_deletes: bool,
+    /// With `allow_deletes`: the number of deletions the user confirmed; more planned deletions stop the link again.
+    pub allow_max: Option<usize>,
     pub quiet_ms: i64,
     /// "office" | "opendocument"
     pub doc_mode: String,
@@ -450,17 +506,29 @@ pub fn run_link(
         .flat_map(|(_, _, s)| s)
         .filter(|s| matches!(s, Step::TrashCloud | Step::TrashLocal))
         .count();
-    if !o.allow_deletes && guard_trips(dels, base.len()) {
+    // allowed with a confirmed number: more deletions than that stop the link again
+    let over_confirmed = o.allow_deletes && o.allow_max.map_or(false, |m| dels > m);
+    if over_confirmed || (!o.allow_deletes && guard_trips(dels, base.len())) {
         rep.guard = Some(format!(
             "{dels} deletions planned against {} synced items; check the folders, then run `culumbus sync --allow-deletes`",
             base.len()
         ));
         rep.skipped = skipped;
+        // the guard repeats on every pass until deletions are allowed: log it once per stop (or when its text changes)
+        let text = rep.guard.as_deref().unwrap_or("");
         if o.apply {
-            evs.push(Ev::new(t_now, &rep.link, "guard", "", rep.guard.as_deref().unwrap_or(""), "warn"));
+            let new = live.guard_is_new(link, text);
+            if new {
+                evs.push(Ev::new(t_now, &rep.link, "guard", "", text, "warn"));
+            }
             events::add_many(conn, &events::compact(evs, 30).into_iter().map(|e| e.for_account(link.account_id)).collect::<Vec<_>>())?;
+            // remembered only after the journal write worked: a failed write must not silence the event for good
+            live.guard_commit(link, text);
         }
         return Ok(rep);
+    }
+    if o.apply {
+        live.guard_clear(link.account_id, &rep.link); // the guard no longer stops this link
     }
     if !o.apply {
         rep.skipped = skipped;
@@ -1016,6 +1084,8 @@ pub struct CycleOpts {
     pub only: Option<String>,
     pub dry_run: bool,
     pub allow_deletes: bool,
+    /// With `allow_deletes`: the confirmed number of deletions (`allow_max_deletes` in the API); more stops the link again.
+    pub allow_max: Option<usize>,
     /// Only links of this account (`accounts.id`); `None`: all accounts.
     pub account: Option<i64>,
 }
@@ -1029,6 +1099,7 @@ pub fn opts_from_settings(conn: &Connection, c: &CycleOpts) -> Result<Opts, Stri
         },
         apply: !c.dry_run,
         allow_deletes: c.allow_deletes,
+        allow_max: c.allow_max,
         quiet_ms: config::get(conn, "quiet-period")?.parse::<i64>().map_err(|e| e.to_string())? * 1000,
         doc_mode: config::get(conn, "docs-format")?,
         rules: config::rules(conn)?,
@@ -1045,7 +1116,16 @@ pub fn cycle(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Re
 }
 
 fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Report>, String> {
+    live.guards_retain(&all_links(conn)?);
     cycle_in(conn, c, live, &config::dir()?)
+}
+
+/// Every link row of every kind (folders, picked files, root files).
+pub fn all_links(conn: &Connection) -> Result<Vec<config::Link>, String> {
+    let mut all = config::links(conn)?;
+    all.extend(config::pick_links(conn)?);
+    all.extend(config::root_files_links(conn)?);
+    Ok(all)
 }
 
 /// Links a pass works on. `only` is a Drive path (`/` is the root-files link), `account` narrows to one account.
@@ -1354,7 +1434,7 @@ mod tests {
     }
 
     fn opts(policy: Policy, user_rules: &[String]) -> Opts {
-        Opts { policy, apply: false, allow_deletes: false, quiet_ms: 0, doc_mode: "office".into(), rules: Rules::build(user_rules, false).unwrap() }
+        Opts { policy, apply: false, allow_deletes: false, allow_max: None, quiet_ms: 0, doc_mode: "office".into(), rules: Rules::build(user_rules, false).unwrap() }
     }
 
     /// Папка `sub` на Диске (id F, корень R) и связь с локальной папкой `loc`.
@@ -1471,6 +1551,29 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_number_limits_the_permission() {
+        let (mut conn, link, loc, items) = setup("allowmax");
+        config::ensure_account(&conn, "t@example.com").unwrap();
+        let cloud: Vec<drive::Item> = (0..10).map(|i| item(&format!("c{i}"), &format!("f{i}.txt"), "F", 2_000, "5d41402abc4b2a76b9719d911017c592", 5)).collect();
+        for i in 0..10 {
+            put(&loc, &format!("f{i}.txt"), "hello", 1_000_000);
+        }
+        let (local, _) = scan::scan(&loc).unwrap();
+        let rows: Vec<(String, &drive::Item, &scan::Local)> = (0..10).map(|i| (format!("f{i}.txt"), &cloud[i], &local[&format!("f{i}.txt")])).collect();
+        state::record_in(&mut conn, 1, Some(link.id), &rows).unwrap();
+        let g = crate::provider::Google::new(String::new());
+        let run = |conn: &mut Connection, allow: bool, max: Option<usize>| {
+            let o = Opts { allow_deletes: allow, allow_max: max, ..opts(Policy::KeepCloud, &[]) };
+            run_link(&g, conn, &link, &items, "R", &o, &Live::default()).unwrap()
+        };
+        assert!(run(&mut conn, true, Some(5)).guard.is_some(), "10 planned, 5 confirmed: stopped again");
+        assert!(run(&mut conn, true, Some(9)).guard.is_some());
+        assert!(run(&mut conn, true, Some(10)).guard.is_none(), "exactly the confirmed number passes");
+        assert!(run(&mut conn, true, None).guard.is_none(), "no number: as before (CLI --allow-deletes)");
+        assert!(run(&mut conn, false, Some(100)).guard.is_some(), "a number alone allows nothing");
+    }
+
+    #[test]
     fn dry_run_mass_deletion_trips_the_guard() {
         let (mut conn, link, loc, items) = setup("guard");
         config::ensure_account(&conn, "t@example.com").unwrap();
@@ -1485,6 +1588,61 @@ mod tests {
         let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
         assert!(r.guard.as_deref().unwrap_or("").starts_with("10 deletions planned against 10 synced items"), "{r:?}");
         assert!(!r.ok());
+    }
+
+    #[test]
+    fn repeated_guard_pass_logs_one_event() {
+        let (mut conn, link, loc, items) = setup("guardonce");
+        config::ensure_account(&conn, "t@example.com").unwrap();
+        let cloud: Vec<drive::Item> = (0..10).map(|i| item(&format!("c{i}"), &format!("f{i}.txt"), "F", 2_000, "5d41402abc4b2a76b9719d911017c592", 5)).collect();
+        for i in 0..10 {
+            put(&loc, &format!("f{i}.txt"), "hello", 1_000_000);
+        }
+        let (local, _) = scan::scan(&loc).unwrap();
+        let rows: Vec<(String, &drive::Item, &scan::Local)> = (0..10).map(|i| (format!("f{i}.txt"), &cloud[i], &local[&format!("f{i}.txt")])).collect();
+        state::record_in(&mut conn, 1, Some(link.id), &rows).unwrap();
+        let o = Opts { apply: true, ..opts(Policy::KeepCloud, &[]) };
+        let live = Live::default();
+        let g = crate::provider::Google::new(String::new());
+        let guards = |c: &Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM events WHERE kind='guard'", [], |r| r.get(0)).unwrap() };
+        for _ in 0..3 {
+            let r = run_link(&g, &mut conn, &link, &items, "R", &o, &live).unwrap();
+            assert!(r.guard.is_some(), "{r:?}");
+        }
+        assert_eq!(guards(&conn), 1, "same stop is logged once");
+        let cur = live.guards_json();
+        assert_eq!(cur.len(), 1);
+        assert_eq!((cur[0]["account"].as_i64(), cur[0]["link"].as_str(), cur[0]["dels"].as_i64()), (Some(link.account_id), Some(link.drive_path.as_str()), Some(10)));
+        // the cloud has everything again: nothing to delete, the stop is lifted
+        let full: Vec<drive::Item> = items.iter().cloned().chain(cloud.iter().cloned()).collect();
+        let r = run_link(&g, &mut conn, &link, &full, "R", &o, &live).unwrap();
+        assert!(r.guard.is_none(), "{r:?}");
+        assert!(live.guards_json().is_empty());
+        // stopped again: a new stop is a new event
+        run_link(&g, &mut conn, &link, &items, "R", &o, &live).unwrap();
+        assert_eq!(guards(&conn), 2);
+    }
+
+    #[test]
+    fn guard_state_tracks_text_identity_and_commit() {
+        let live = Live::default();
+        let l = |id, dir: &str| config::Link { id, account_id: 1, drive_path: "/A".into(), local_dir: dir.into(), pick: false };
+        let a = l(5, "/d/A");
+        assert!(live.guard_is_new(&a, "7 deletions planned"));
+        assert!(live.guard_is_new(&a, "7 deletions planned"), "nothing is remembered before the commit (failed journal write)");
+        live.guard_commit(&a, "7 deletions planned");
+        assert!(!live.guard_is_new(&a, "7 deletions planned"));
+        assert!(live.guard_is_new(&a, "9 deletions planned"), "changed text");
+        assert!(live.guard_is_new(&l(6, "/d/A"), "7 deletions planned"), "re-created link");
+        assert!(live.guard_is_new(&l(5, "/d/B"), "7 deletions planned"), "another folder");
+        // removed / changed links drop their stop
+        live.guards_retain(&[l(5, "/d/B")]);
+        assert!(live.guards_json().is_empty());
+        live.guard_commit(&a, "7 deletions planned");
+        live.guards_retain(&[a.clone(), config::Link { account_id: 2, ..l(9, "/d/Z") }]);
+        assert_eq!(live.guards_json().len(), 1);
+        live.guard_clear(1, "/A");
+        assert!(live.guards_json().is_empty());
     }
 
     // ---- проход с записью, но без сети: только шаги, которым сеть не нужна ----

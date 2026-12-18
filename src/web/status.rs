@@ -54,6 +54,14 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     st["version"] = json!(env!("CARGO_PKG_VERSION"));
     st["lang"] = json!(config::get(&conn, "lang").unwrap_or_else(|_| "auto".into()));
     st["links_list"] = json!(rows);
+    // stops of links that are gone or changed are dropped; the root-files link ("/") counts as a link
+    let mut every = links.clone();
+    every.extend(config::root_files_links(&conn).map_err(|e| (500, e))?);
+    ctx.live.guards_retain(&every);
+    // an account that is signed out (no token) or needs a new login cannot sync: its stops are not shown as actionable
+    let usable: Vec<i64> = config::accounts(&conn).unwrap_or_default().iter().filter(|a| a.state != "needs_reauth" && config::has_token_in(&ctx.dir, a.id)).map(|a| a.id).collect();
+    let guards: Vec<Value> = ctx.live.guards_json().into_iter().filter(|g| g["account"].as_i64().map_or(false, |a| usable.contains(&a))).collect();
+    st["guards"] = json!(guards);
     st["totals"] = json!({"links": links.len(), "items": items_total, "size": size_total, "disk_free": free});
     st["pending_conflicts"] = json!(crate::pending::count(&conn));
     st["root_files"] = json!({"enabled": config::root_files_links(&conn).ok().and_then(|v| v.into_iter().next()).map(|l| l.local_dir)});

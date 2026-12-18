@@ -128,6 +128,7 @@ pub(crate) fn status_json_with(st: &Status, live: &Live, counts: (i64, i64)) -> 
         "watch_failed": st.watch_failed,
         "progress": live.snapshot(),
         "last_pass": st.last,
+        "guards": live.guards_json(),
         "crash": crate::crash::brief(),
     })
 }
@@ -170,6 +171,7 @@ fn parse(req: &Value, reply: Sender<Value>) -> Result<Msg, String> {
                 only: req["path"].as_str().map(String::from),
                 dry_run: req["dry_run"].as_bool().unwrap_or(false),
                 allow_deletes: req["allow_deletes"].as_bool().unwrap_or(false),
+                allow_max: req["allow_max_deletes"].as_u64().map(|n| n as usize),
                 account: match &req["account"] {
                     Value::Null => None,
                     v => Some(v.as_i64().ok_or("account must be an account id (number)")?),

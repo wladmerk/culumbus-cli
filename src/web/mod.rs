@@ -85,7 +85,7 @@ fn body_json(req: &Req) -> Result<Value, (u16, String)> {
 
 /// Поставить проход в очередь (если не пауза); ответа не ждём, ход виден в `progress`.
 fn queue_sync(ctx: &Ctx, only: Option<String>, allow_deletes: bool) -> Result<bool, (u16, String)> {
-    queue_cycle(ctx, CycleOpts { only, dry_run: false, allow_deletes, account: None })
+    queue_cycle(ctx, CycleOpts { only, dry_run: false, allow_deletes, allow_max: None, account: None })
 }
 
 fn queue_cycle(ctx: &Ctx, opts: CycleOpts) -> Result<bool, (u16, String)> {
@@ -255,6 +255,7 @@ fn route(ctx: &Arc<Ctx>, req: &Req) -> Resp {
                     only: b["path"].as_str().map(String::from),
                     dry_run: false,
                     allow_deletes: b["allow_deletes"].as_bool().unwrap_or(false),
+                    allow_max: b["allow_max_deletes"].as_u64().map(|n| n as usize),
                     account,
                 },
             )?;
