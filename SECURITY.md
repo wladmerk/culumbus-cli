@@ -23,6 +23,7 @@
 - Синхронизация не пишет, не удаляет и не переименовывает файлы через симлинки внутри связанной папки. Проверка идёт перед операцией, поэтому локальный процесс, который успеет подменить каталог симлинком между проверкой и записью, обойдёт её. Известное ограничение.
 - `install.sh` берёт контрольную сумму из того же релиза, что и архив: она защищает от повреждения, но не от подмены релиза. Для проверенной установки используйте пакеты deb и rpm из страницы релиза и сверяйте `.sha256` другим путём.
 - Функция «Сообщить о проблеме» создаёт ПУБЛИЧНЫЙ issue на GitHub, и только когда пользователь сам нажимает «Отправить». Поэтому отчёты не должны содержать секретов.
+- `culumbus update` берёт пакет и `.sha256` из одного релиза `wladmerk/culumbus-desktop`: сумма защищает от повреждения, не от подмены релиза; подпись пакетов пока не проверяется (будущая работа). От подмены ссылок защищают привязка к репозиторию и тегу, проверка метаданных пакета (имя, версия, архитектура), запрет отката и подтверждение с вашим sudo.
 
 ---
 
@@ -51,3 +52,4 @@ The project is maintained by one person. Replies are best effort with no fixed S
 - Sync never writes, deletes or renames through a symlink inside a linked folder. The check runs before the operation, so a local process that swaps a directory for a symlink between the check and the write can bypass it. Known limitation.
 - `install.sh` takes the checksum from the same release as the archive: it protects against corruption, not against a tampered release. For a verified install use the deb or rpm packages and check the `.sha256` through another channel.
 - The "report a problem" feature creates a PUBLIC GitHub issue, and only when the user clicks send. Reports must therefore not contain secrets.
+- `culumbus update` takes the package and its `.sha256` from the same release of `wladmerk/culumbus-desktop`: the checksum protects against corruption, not against a tampered release; package signatures are not checked yet (future work). Link tampering is countered by pinning the repository and tag, checking the package metadata (name, version, architecture), refusing downgrades and your sudo confirmation.

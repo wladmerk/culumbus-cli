@@ -420,6 +420,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("ignore-defaults", "on", "built-in ignore list (lock files, temp files, ...): on | off"),
     ("tray", "off", "icon in the system tray (needs a desktop session): on | off"),
     ("tray-style", "auto", "tray icon colours: auto (black or white following the desktop theme) | light | dark | color"),
+    ("update-check", "on", "daily check of GitHub for a new version, shown in `status` (nothing is installed by itself): on | off"),
     ("lang", "auto", "interface language: auto (follow the system) | ru | en | de"),
 ];
 
@@ -447,6 +448,8 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         "tray-style" => Err("tray-style must be `auto`, `light`, `dark` or `color`".into()),
         "lang" if matches!(value, "auto" | "ru" | "en" | "de") => Ok(value.into()),
         "lang" => Err("lang must be `auto`, `ru`, `en` or `de`".into()),
+        "update-check" if matches!(value, "on" | "off") => Ok(value.into()),
+        "update-check" => Err("update-check must be `on` or `off`".into()),
         "tray" if matches!(value, "on" | "off") => Ok(value.into()),
         "tray" => Err("tray must be `on` or `off`".into()),
         "root" => {

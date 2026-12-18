@@ -23,5 +23,6 @@ pub mod state;
 pub mod sync;
 pub mod tray;
 pub mod tree;
+pub mod update;
 pub mod web;
 pub mod watch;

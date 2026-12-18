@@ -42,6 +42,7 @@ fn run(cli: Cli) -> Result<u8, String> {
         Cmd::Tray => tray::run().map(|_| 0),
         Cmd::Service { action } => service(action).map(|_| 0),
         Cmd::SelfUpdate { check } => self_update(check).map(|_| 0),
+        Cmd::Update { check } => update_cmd(check),
         Cmd::Login { client_file, no_login, manual } => login_cmd(json, client_file, no_login, manual),
         Cmd::Logout { account } => logout_cmd(account),
         Cmd::Whoami => whoami_cmd(json),

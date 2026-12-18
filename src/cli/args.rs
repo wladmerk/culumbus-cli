@@ -17,6 +17,7 @@ QUICK START
   culumbus root-files on                            also sync files lying directly in the Drive root
   culumbus service install                          start the daemon at login (or run `culumbus daemon`)
   culumbus status                                   check on it (also: culumbus log, culumbus pause / resume)
+  culumbus update --check                           is a new version out? (`culumbus update` installs it)
 
 HOW IT WORKS
   A link is one Drive folder plus one local folder, kept identical in both directions.
@@ -42,6 +43,7 @@ FILES
 
 EXIT CODES
   0 ok   1 error   2 the pass finished with problems or the delete guard stopped a link
+  10 (`update --check` only) a new version is available
 
 Details for a command: `culumbus help <command>`.";
 
@@ -126,6 +128,21 @@ sign in and agree, and Google sends that browser to an address that does not loa
     )]
     SelfUpdate {
         /// Only check whether an update is available
+        #[arg(long)]
+        check: bool,
+    },
+    /// Check GitHub for a new version and install it (deb or rpm, with your sudo)
+    #[command(
+        long_about = "Look for a newer release of the desktop package on GitHub (public, no account needed). Without \
+                      --check: download the package for this distribution (.deb for Debian/Ubuntu, .rpm for Fedora), \
+                      verify its sha256, ask for confirmation and install it with `sudo apt` or `sudo dnf` (you type \
+                      the password). Nothing is installed without your answer. The daemon also checks once a day \
+                      (setting `update-check`) and `culumbus status` then says that an update is available. \
+                      For a copy installed from a git clone use `culumbus self-update`.",
+        after_long_help = "Examples:\n  culumbus update --check     exit code 0 up to date, 10 update available, 1 error\n  culumbus update"
+    )]
+    Update {
+        /// Only check whether a new version is available
         #[arg(long)]
         check: bool,
     },
@@ -428,6 +445,7 @@ SETTINGS
                                             your own rules: `culumbus ignore`
   tray            off (default) | on        icon in the system tray (own service; `culumbus tray` runs it by hand)
   tray-style      auto (default) | light | dark | color
+  update-check    on (default) | off: daily look on GitHub for a new version (see `culumbus update`)
                                             icon colours: auto follows the desktop theme (white icon on a dark
                                             panel, black on a light one); light = for dark panels, dark = for light panels
   lang            auto (default) | ru | en | de

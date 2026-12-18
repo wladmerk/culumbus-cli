@@ -130,6 +130,7 @@ pub(crate) fn status_json_with(st: &Status, live: &Live, counts: (i64, i64)) -> 
         "last_pass": st.last,
         "guards": live.guards_json(),
         "crash": crate::crash::brief(),
+        "update": crate::update::status_value(),
     })
 }
 
@@ -364,6 +365,13 @@ pub fn run() -> Result<(), String> {
         let tray_on = config::get(&conn, "tray").map_or(false, |v| v == "on");
         std::thread::spawn(move || crate::desktop::heal_units(tray_on));
     }
+    // background check for a new version (setting `update-check`, read on every wake-up)
+    crate::update::spawn_checker(|| {
+        config::db_path()
+            .and_then(|p| state::open_db(&p.to_string_lossy()))
+            .and_then(|c| config::get(&c, "update-check"))
+            .map_or(false, |v| v == "on")
+    });
     // сокет окна (JSON-API, права 0600); сбой не мешает демону
     let mut ui_sock: Option<std::path::PathBuf> = None;
     match config::ui_socket_path().and_then(|p| {
@@ -528,6 +536,7 @@ mod tests {
         let v = status_json_with(&st, &live, (1, 3));
         assert_eq!((v["accounts_paused"].as_i64(), v["accounts_total"].as_i64()), (Some(1), Some(3)));
         assert_eq!(v["paused"], json!(false), "global pause is separate");
+        assert!(v.as_object().unwrap().contains_key("update"), "status always has the `update` key (null without a result)");
     }
 
     #[test]

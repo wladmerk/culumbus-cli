@@ -152,6 +152,9 @@ pub(crate) fn status(conn: &Connection, json: bool) -> Result<(), String> {
     if let Some(f) = live.as_ref().and_then(|d| d["watch_failed"].as_array()).filter(|a| !a.is_empty()) {
         println!("  no live watching (polling only): {}", f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "));
     }
+    if let Some(u) = live.as_ref().map(|d| &d["update"]).filter(|u| u["available"] == true) {
+        println!("update available: {} (run: culumbus update)", u["latest"].as_str().unwrap_or("?"));
+    }
     println!("links   : {}", links.len());
     println!("settings: conflict={}, poll-interval={}s", config::get(conn, "conflict")?, config::get(conn, "poll-interval")?);
     match last {
@@ -170,6 +173,54 @@ pub(crate) fn status(conn: &Connection, json: bool) -> Result<(), String> {
         None => println!("last pass: never"),
     }
     Ok(())
+}
+
+/// `culumbus update [--check]`: exit code 0 up to date / installed, 10 update available (`--check`), 1 error.
+pub(crate) fn update_cmd(check: bool) -> Result<u8, String> {
+    use culumbus::update as up;
+    let (info, rel) = up::check_now(&up::Net::check())?;
+    if !info.available {
+        println!("up to date ({})", info.current);
+        return Ok(0);
+    }
+    if check {
+        println!("update available: {} (installed: {})", info.latest, info.current);
+        return Ok(10);
+    }
+    let kind = up::pkg_kind(&up::read_os_release()).ok_or("cannot tell the package type (/etc/os-release is not Debian-, Ubuntu-, Fedora- or RHEL-like)")?;
+    let (pkg, sha) = up::pick_asset(&rel, kind, std::env::consts::ARCH)
+        .ok_or_else(|| format!("release {} has no package for this system", info.latest))?;
+    let installer = up::installer_for(kind).ok_or("/usr/bin/apt (deb) or /usr/bin/dnf (rpm) not found: install the package by hand")?;
+    let root = unsafe { libc::geteuid() } == 0;
+    let sudo = if root { None } else { Some(up::exe(&["/usr/bin/sudo"]).ok_or("/usr/bin/sudo not found: run this command as root")?) };
+    if unsafe { libc::isatty(0) } != 1 {
+        return Err("`culumbus update` asks for confirmation and a password: run it in a terminal".into());
+    }
+    let base = up::cache_base(std::env::var("XDG_CACHE_HOME").ok().as_deref(), std::env::var("HOME").ok().as_deref())
+        .ok_or("HOME is not set to an absolute path")?;
+    up::remove_stale(&base, Duration::from_secs(86400));
+    let tmp = up::TempDir::create_in(&base)?; // removed on every way out except Ctrl-C (see remove_stale)
+    println!("Downloading {} ...", pkg.name);
+    let (path, sha_text) = up::download_verified(&up::Net::download(), &rel.tag, pkg, sha, &tmp.0)?;
+    let meta = up::read_meta(kind, &path)?;
+    up::check_meta(&meta, kind, &rel, std::env::consts::ARCH, &info.current)?;
+    println!("Checksum and package metadata ok. Installed: {}, new: {}.", info.current, info.latest);
+    print!("Install {} with sudo? [y/N] ", info.latest);
+    std::io::Write::flush(&mut std::io::stdout()).map_err(|e| e.to_string())?;
+    let mut ans = String::new();
+    std::io::stdin().read_line(&mut ans).map_err(|e| e.to_string())?;
+    if !matches!(ans.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        println!("Cancelled.");
+        return Ok(0);
+    }
+    up::verify_file(&path, &sha_text)?; // read again right before the install
+    let cmd = up::install_command(installer, sudo, &path)?;
+    let st = std::process::Command::new(&cmd[0]).args(&cmd[1..]).status().map_err(|e| format!("{}: {e}", cmd[0]))?;
+    if !st.success() {
+        return Err(format!("{installer} install failed ({st})"));
+    }
+    println!("Updated to {}. Restart the window to use the new version.", info.latest);
+    Ok(0)
 }
 
 pub(crate) fn self_update(check: bool) -> Result<(), String> {
