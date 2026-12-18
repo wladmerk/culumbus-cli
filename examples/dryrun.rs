@@ -63,6 +63,6 @@ fn main() -> Result<(), String> {
         e.1 += bytes;
     }
     let s: Vec<String> = counts.iter().map(|(k, (n, b))| format!("{k}: {n} ({b} B)")).collect();
-    println!("ok: cloud {}, local {}, symlinks skipped {skipped}; {}", cloud.len(), local.len(), s.join(", "));
+    println!("ok: cloud {}, local {}, symlinks skipped {}; {}", cloud.len(), local.len(), skipped.len(), s.join(", "));
     Ok(())
 }

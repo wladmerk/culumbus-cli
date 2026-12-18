@@ -142,6 +142,8 @@ pub struct Report {
     pub adopted: usize,
     /// Пути (на диске и в облаке), попавшие под игнор-правила: в проходе не участвуют.
     pub ignored: usize,
+    /// Synced paths replaced by a local symlink: frozen, nothing is downloaded, uploaded or deleted for them.
+    pub symlinks: usize,
     pub conflict_dir: Option<String>,
     /// Сработала защита: проход связи не выполнен.
     pub guard: Option<String>,
@@ -155,7 +157,7 @@ impl Report {
             "link": self.link, "account": self.account, "counts": self.counts, "lines": self.lines, "moves": self.moves,
             "applied": self.applied, "recorded": self.recorded, "deleted": self.deleted,
             "skipped": self.skipped, "errors": self.errors, "conflicts": self.conflicts, "pending": self.pending,
-            "unsupported": self.unsupported, "hot": self.hot, "adopted": self.adopted, "ignored": self.ignored, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
+            "unsupported": self.unsupported, "hot": self.hot, "adopted": self.adopted, "ignored": self.ignored, "symlinks": self.symlinks, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
         })
     }
 
@@ -187,8 +189,9 @@ impl Report {
         let adopted = if self.adopted > 0 { format!(", adopted {} identical", self.adopted) } else { String::new() };
         let ign = if self.ignored > 0 { format!(", {} ignored", self.ignored) } else { String::new() };
         let uns = if self.unsupported > 0 { format!(", {} unsupported skipped", self.unsupported) } else { String::new() };
+        let sym = if self.symlinks > 0 { format!(", {} replaced by symlink (left alone)", self.symlinks) } else { String::new() };
         let pend = if self.pending > 0 { format!(", {} conflict(s) waiting for your decision", self.pending) } else { String::new() };
-        format!("{}: {what}{tail}{errs}{skip}{adopted}{ign}{uns}{pend}", self.link)
+        format!("{}: {what}{tail}{errs}{skip}{adopted}{ign}{uns}{sym}{pend}", self.link)
     }
 }
 
@@ -520,7 +523,7 @@ fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: 
     let n0 = cloud.len();
     cloud.retain(|k, it| !o.rules.is_ignored(k, it.is_folder()));
     rep.ignored = n0 - cloud.len();
-    let (mut local, _) = if flat { scan::scan_flat(Path::new(local_dir)) } else { scan::scan(Path::new(local_dir)) }.map_err(|e| e.to_string())?;
+    let (mut local, links) = if flat { scan::scan_flat(Path::new(local_dir)) } else { scan::scan(Path::new(local_dir)) }.map_err(|e| e.to_string())?;
     let mut base = state::load_base_in(conn, Some(link.id))?;
     if link.pick {
         // «отмеченные файлы»: всё, что не отмечено, выпадает из синхронизации с обеих сторон, как исключённое
@@ -532,6 +535,15 @@ fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: 
     if !ex.is_empty() {
         local.retain(|k, _| !config::is_excluded(k, &ex));
         base.retain(|k, _| !config::is_excluded(k, &ex));
+    }
+    // a synced path replaced by a symlink looks locally absent: freeze it (and its descendants) on both sides
+    let base_ids: Vec<(String, String)> = if links.is_empty() { vec![] } else { base.iter().map(|(k, b)| (k.clone(), b.cl_id.clone())).collect() };
+    rep.symlinks = freeze_symlinked(&mut base, &mut cloud, &links);
+    if rep.symlinks > 0 {
+        // the same cloud object under a new name (renamed in the cloud meanwhile) must stay frozen too, else the
+        // planner would download it as new and `record_in` would re-point the old node at the new path
+        let ids: HashSet<&str> = base_ids.iter().filter(|(k, _)| !base.contains_key(k)).map(|(_, id)| id.as_str()).collect();
+        cloud.retain(|_, it| !ids.contains(it.id.as_str()));
     }
     let n1 = local.len();
     local.retain(|k, l| !o.rules.is_ignored(k, l.dir));
@@ -547,6 +559,20 @@ fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: 
         }
     }
     Ok(Sides { sub_id, cloud, local, base })
+}
+
+/// Drops every path equal to or below a local symlink from `base` and `cloud`, so the planner never sees
+/// a synced path as "deleted locally" just because a symlink took its place. Returns the number of distinct frozen paths.
+fn freeze_symlinked<B, C>(base: &mut HashMap<String, B>, cloud: &mut HashMap<String, C>, links: &[String]) -> usize {
+    if links.is_empty() {
+        return 0;
+    }
+    let set: HashSet<&str> = links.iter().map(String::as_str).collect();
+    let hit = |p: &str| set.contains(p) || p.match_indices('/').any(|(i, _)| set.contains(&p[..i]));
+    let frozen: HashSet<String> = base.keys().chain(cloud.keys()).filter(|p| hit(p)).cloned().collect();
+    base.retain(|k, _| !frozen.contains(k));
+    cloud.retain(|k, _| !frozen.contains(k));
+    frozen.len()
 }
 
 /// Переименования и перемещения идут до плана: узел опознан по cl_id/inode, это не «удалить + создать».
@@ -935,7 +961,7 @@ fn commit(cx: &Pass, conn: &mut Connection, sd: &Sides, jobs: &[Job], adopt: &[S
         }
         tx.commit().map_err(|e| e.to_string())?;
     }
-    let (local2, _) = scan::scan(Path::new(local_dir)).map_err(|e| e.to_string())?;
+    let (local2, _links) = scan::scan(Path::new(local_dir)).map_err(|e| e.to_string())?;
     let mut need: BTreeSet<String> = BTreeSet::new();
     for p in &touched {
         let mut acc = String::new();
@@ -1165,6 +1191,35 @@ pub fn record_pass(conn: &mut Connection, result: &Result<Vec<Report>, String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symlinked_paths_are_frozen_on_both_sides() {
+        let m = |ks: &[&str]| ks.iter().map(|k| (k.to_string(), ())).collect::<HashMap<String, ()>>();
+        let keys = |h: &HashMap<String, ()>| {
+            let mut v: Vec<_> = h.keys().cloned().collect();
+            v.sort();
+            v
+        };
+        // a file replaced by a symlink: frozen in base and cloud, counted once
+        let (mut b, mut c) = (m(&["f.txt", "g.txt"]), m(&["f.txt", "g.txt"]));
+        assert_eq!(freeze_symlinked(&mut b, &mut c, &["f.txt".into()]), 1);
+        assert_eq!((keys(&b), keys(&c)), (vec!["g.txt".to_string()], vec!["g.txt".to_string()]));
+        // a directory replaced by a symlink: all descendants frozen; the prefix trap `ab` stays
+        let all = ["a", "a/x", "a/y/z", "ab", "ab/q", "b/a"];
+        let (mut b, mut c) = (m(&all), m(&["a", "a/x", "ab"]));
+        assert_eq!(freeze_symlinked(&mut b, &mut c, &["a".into()]), 3);
+        assert_eq!(keys(&b), ["ab", "ab/q", "b/a"]);
+        assert_eq!(keys(&c), ["ab"]);
+        // a foreign symlink that is neither synced nor under a synced path changes nothing
+        let (mut b, mut c) = (m(&["a"]), m(&["a"]));
+        assert_eq!(freeze_symlinked(&mut b, &mut c, &["other".into(), "other/deep".into()]), 0);
+        assert_eq!((b.len(), c.len()), (1, 1));
+        // nested symlink inside a synced directory freezes only its subtree
+        let (mut b, mut c) = (m(&["d", "d/l", "d/l/k", "d/m"]), m(&["d", "d/l/k"]));
+        assert_eq!(freeze_symlinked(&mut b, &mut c, &["d/l".into()]), 2);
+        assert_eq!(keys(&b), ["d", "d/m"]);
+        assert_eq!(keys(&c), ["d"]);
+    }
 
     #[test]
     fn account_pause_skips_only_real_passes() {

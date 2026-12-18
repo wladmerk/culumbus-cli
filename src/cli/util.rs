@@ -149,6 +149,7 @@ pub(crate) fn report_from_json(v: &Value) -> Report {
         hot: v["hot"].as_u64().unwrap_or(0) as usize,
         adopted: v["adopted"].as_u64().unwrap_or(0) as usize,
         ignored: v["ignored"].as_u64().unwrap_or(0) as usize,
+        symlinks: v["symlinks"].as_u64().unwrap_or(0) as usize,
         conflict_dir: v["conflict_dir"].as_str().map(String::from),
         guard: v["guard"].as_str().map(String::from),
         error: v["error"].as_str().map(String::from),

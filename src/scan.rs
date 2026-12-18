@@ -1,4 +1,4 @@
-//! Локальный сканер: относительный путь -> (mtime_ns, size, dir). Symlink пропускаются и считаются.
+//! Локальный сканер: относительный путь -> (mtime_ns, size, dir). Symlink пропускаются; их относительные пути возвращаются.
 //! ponytail: не-обычные файлы (сокеты, fifo) считаются файлами; unreadable каталог = ошибка всего скана.
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path, time::UNIX_EPOCH};
 
@@ -17,17 +17,18 @@ pub fn is_tmp(name: &str) -> bool {
     name.starts_with(".culumbus-tmp-") || name.starts_with(".gdsync-tmp-")
 }
 
-pub fn scan_flat(root: &Path) -> io::Result<(HashMap<String, Local>, usize)> {
+/// Returns the files plus the relative paths of skipped symlinks.
+pub fn scan_flat(root: &Path) -> io::Result<(HashMap<String, Local>, Vec<String>)> {
     let mut out = HashMap::new();
-    let mut skipped = 0;
+    let mut skipped = Vec::new();
     for e in fs::read_dir(root)? {
         let e = e?;
         let ft = e.file_type()?;
+        let name = e.file_name().to_string_lossy().into_owned();
         if ft.is_symlink() {
-            skipped += 1;
+            skipped.push(name);
             continue;
         }
-        let name = e.file_name().to_string_lossy().into_owned();
         if !ft.is_file() || is_tmp(&name) {
             continue;
         }
@@ -38,19 +39,20 @@ pub fn scan_flat(root: &Path) -> io::Result<(HashMap<String, Local>, usize)> {
     Ok((out, skipped))
 }
 
-pub fn scan(root: &Path) -> io::Result<(HashMap<String, Local>, usize)> {
+/// Returns entries plus the relative paths of skipped symlinks (a symlink to a directory is not followed).
+pub fn scan(root: &Path) -> io::Result<(HashMap<String, Local>, Vec<String>)> {
     let mut out = HashMap::new();
-    let mut skipped = 0;
+    let mut skipped = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
         for e in fs::read_dir(&dir)? {
             let e = e?;
             let ft = e.file_type()?;
+            let name = e.file_name().to_string_lossy().into_owned();
             if ft.is_symlink() {
-                skipped += 1;
+                skipped.push(if prefix.is_empty() { name } else { format!("{prefix}/{name}") });
                 continue;
             }
-            let name = e.file_name().to_string_lossy().into_owned();
             if is_tmp(&name) {
                 continue; // временный файл нашего же скачивания
             }
@@ -81,13 +83,16 @@ mod tests {
         fs::create_dir_all(d.join("a")).unwrap();
         fs::write(d.join("a/b.txt"), "hi").unwrap();
         std::os::unix::fs::symlink("b.txt", d.join("a/link")).unwrap();
-        let (m, skipped) = scan(&d).unwrap();
+        std::os::unix::fs::symlink("a", d.join("dlink")).unwrap();
+        std::os::unix::fs::symlink("a/b.txt", d.join("top")).unwrap();
+        let (m, mut skipped) = scan(&d).unwrap();
+        skipped.sort();
         fs::remove_dir_all(&d).unwrap();
         let mut k: Vec<_> = m.keys().cloned().collect();
         k.sort();
         assert_eq!(k, ["a", "a/b.txt"]);
         assert_eq!((m["a/b.txt"].size, m["a/b.txt"].dir, m["a"].dir), (2, false, true));
-        assert_eq!(skipped, 1);
+        assert_eq!(skipped, ["a/link", "dlink", "top"], "file, directory and nested symlinks are reported, not followed");
     }
 }
 
@@ -103,7 +108,9 @@ mod flat_tests {
         fs::write(d.join("a.txt"), "a").unwrap();
         fs::write(d.join("sub/b.txt"), "b").unwrap();
         fs::write(d.join(".culumbus-tmp-x"), "t").unwrap();
-        let (m, _) = scan_flat(&d).unwrap();
+        std::os::unix::fs::symlink("a.txt", d.join("l.txt")).unwrap();
+        let (m, sl) = scan_flat(&d).unwrap();
+        assert_eq!(sl, ["l.txt"]);
         assert_eq!(m.keys().collect::<Vec<_>>(), vec!["a.txt"], "ни подпапок, ни их файлов, ни временных");
         assert_eq!(scan(&d).unwrap().0.len(), 3, "обычный скан видит и подпапки");
         let _ = fs::remove_dir_all(&d);
