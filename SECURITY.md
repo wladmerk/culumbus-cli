@@ -20,6 +20,8 @@
 
 - Демон слушает только unix-сокеты в `$XDG_RUNTIME_DIR` (права 0600). Постоянного сетевого порта нет; адрес 127.0.0.1 открывается только на время входа в Google.
 - Идентификатор и секрет клиента для входа, встроенные в сборки выпусков, относятся к типу Google «приложение для компьютера» и не являются секретом в криптографическом смысле.
+- Синхронизация не пишет, не удаляет и не переименовывает файлы через симлинки внутри связанной папки. Проверка идёт перед операцией, поэтому локальный процесс, который успеет подменить каталог симлинком между проверкой и записью, обойдёт её. Известное ограничение.
+- `install.sh` берёт контрольную сумму из того же релиза, что и архив: она защищает от повреждения, но не от подмены релиза. Для проверенной установки используйте пакеты deb и rpm из страницы релиза и сверяйте `.sha256` другим путём.
 - Функция «Сообщить о проблеме» создаёт ПУБЛИЧНЫЙ issue на GitHub, и только когда пользователь сам нажимает «Отправить». Поэтому отчёты не должны содержать секретов.
 
 ---
@@ -46,4 +48,6 @@ The project is maintained by one person. Replies are best effort with no fixed S
 
 - The daemon listens only on unix sockets in `$XDG_RUNTIME_DIR` (mode 0600). There is no permanent network port; 127.0.0.1 is opened only during Google sign-in.
 - The sign-in client id and secret embedded in release builds belong to a Google "desktop app" client and are not a secret in the cryptographic sense.
+- Sync never writes, deletes or renames through a symlink inside a linked folder. The check runs before the operation, so a local process that swaps a directory for a symlink between the check and the write can bypass it. Known limitation.
+- `install.sh` takes the checksum from the same release as the archive: it protects against corruption, not against a tampered release. For a verified install use the deb or rpm packages and check the `.sha256` through another channel.
 - The "report a problem" feature creates a PUBLIC GitHub issue, and only when the user clicks send. Reports must therefore not contain secrets.

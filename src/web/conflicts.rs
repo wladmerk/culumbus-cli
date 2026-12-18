@@ -62,6 +62,16 @@ pub(super) fn api_conflict_resolve(ctx: &Ctx, req: &Req) -> Result<Value, (u16, 
     Ok(json!({"ok": true, "choice": choice, "queued": queued}))
 }
 
+/// The restore target must lie inside a linked folder and not pass through a symlink: nothing outside is written or read.
+fn check_restore_dest(link_dirs: &[String], dest: &std::path::Path) -> Result<(), (u16, String)> {
+    let root = link_dirs
+        .iter()
+        .filter(|d| dest.starts_with(d.as_str()))
+        .max_by_key(|d| d.len())
+        .ok_or((409, format!("{} is not inside any linked folder", dest.display())))?;
+    crate::apply::check_inside(std::path::Path::new(root), dest).map_err(|e| (409, e))
+}
+
 /// Вернуть сохранённую копию на место: текущий файл сам уходит в новую копию (ничего не теряется), проход ставится в очередь.
 pub(super) fn api_conflict_restore(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let b = body_json(req)?;
@@ -74,6 +84,13 @@ pub(super) fn api_conflict_restore(ctx: &Ctx, req: &Req) -> Result<Value, (u16, 
         return Err((404, "the copy is gone".into()));
     }
     let dest = std::path::PathBuf::from(crate::sync::origin_of(&cdir, side, rel).ok_or((409, "this copy is too old: its place was not recorded; take the file from the conflicts folder by hand".to_string()))?);
+    let conn = db(ctx)?;
+    // every kind of link can own the file: folders, picked files, root files
+    let mut all = config::links(&conn).map_err(|e| (500, e))?;
+    all.extend(config::pick_links(&conn).map_err(|e| (500, e))?);
+    all.extend(config::root_files_links(&conn).map_err(|e| (500, e))?);
+    let dirs: Vec<String> = all.into_iter().map(|l| l.local_dir).collect();
+    check_restore_dest(&dirs, &dest)?;
     if dest.is_dir() {
         return Err((409, format!("{} is a folder", dest.display())));
     }
@@ -110,3 +127,29 @@ pub(super) fn api_conflicts_clear(ctx: &Ctx) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true, "removed": n}))
 }
 
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_through_symlink_is_refused() {
+        let base = std::env::temp_dir().join(format!("culumbus-restore-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, out) = (base.join("root"), base.join("out"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("ext.txt"), "orig").unwrap();
+        std::os::unix::fs::symlink(out.join("ext.txt"), root.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(&out, root.join("dirlink")).unwrap();
+        let dirs = vec![root.to_string_lossy().into_owned()];
+        assert!(check_restore_dest(&dirs, &root.join("a/b.txt")).is_ok());
+        assert_eq!(check_restore_dest(&dirs, &root.join("link.txt")).unwrap_err().0, 409);
+        assert!(check_restore_dest(&dirs, &root.join("dirlink/new.txt")).is_err());
+        assert!(check_restore_dest(&dirs, &out.join("ext.txt")).is_err(), "outside any link");
+        assert_eq!(std::fs::read(out.join("ext.txt")).unwrap(), b"orig");
+        assert!(!out.join("new.txt").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

@@ -436,6 +436,23 @@ fn journal_clear_live_and_fs_api() {
     assert_eq!(v["copies"][0]["restorable"], false, "без записи о месте восстановить нельзя");
     assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"dir/f.txt"}"#).0, 409);
     crate::sync::record_dest(&cdir, "cloud", "dir/f.txt", &target);
+    // a destination outside every linked folder is refused, nothing is written
+    assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"dir/f.txt"}"#).0, 409);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "current");
+    config::add_link(&conn, 1, "B", &d.join("restore").to_string_lossy()).unwrap();
+    // restore through a symlink inside the link is refused, the outside file stays untouched
+    #[cfg(unix)]
+    {
+        let outside = d.join("outside.txt");
+        std::fs::write(&outside, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, d.join("restore/sl.txt")).unwrap();
+        std::fs::write(cdir.join("cloud/sl.txt"), "evil").unwrap();
+        crate::sync::record_dest(&cdir, "cloud", "sl.txt", &d.join("restore/sl.txt"));
+        let (st, _) = call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"sl.txt"}"#);
+        assert_eq!(st, 409);
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "secret");
+        assert!(cdir.join("cloud/sl.txt").exists());
+    }
     assert_eq!(call(&c, "GET", "/api/conflicts", "").1["copies"][0]["restorable"], true);
     assert_eq!(call(&c, "POST", "/api/conflicts/restore", r#"{"ts":100,"side":"cloud","path":"../x"}"#).0, 400);
     assert_eq!(call(&c, "POST", "/api/open-url", r#"{"url":"file:///etc/passwd"}"#).0, 502, "только http и https");

@@ -142,27 +142,77 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
 /// Папка синхронизации не должна содержать каталоги настроек и данных программы (в них вход в Google и токен интерфейса:
 /// они ушли бы на Drive) и лежать внутри них. Пути сравниваются после разрешения ссылок.
 pub fn check_not_app_dir(local_dir: &str) -> Result<(), String> {
-    check_not_in(local_dir, &[dir()?, data_dir()?])
+    check_not_in(local_dir, &[dir()?, data_dir()?])?;
+    check_not_sensitive(local_dir, &home()?)
+}
+
+/// Create a link folder only after it passed the app-dir and secret-folder checks (nothing is created on refusal).
+pub fn create_checked_dir(local_dir: &str) -> Result<(), String> {
+    create_checked_dir_with(local_dir, &[dir()?, data_dir()?], &home()?)
+}
+
+fn create_checked_dir_with(local_dir: &str, app_dirs: &[PathBuf], home: &Path) -> Result<(), String> {
+    check_not_in(local_dir, app_dirs)?;
+    check_not_sensitive(local_dir, home)?;
+    std::fs::create_dir_all(local_dir).map_err(|e| format!("{local_dir}: {e}"))
+}
+
+/// Real path of the deepest existing ancestor plus the non-existing tail (resolves symlinks where possible).
+fn real(p: &Path) -> PathBuf {
+    let mut tail = vec![];
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&cur) {
+            return tail.iter().rev().fold(c, |a, t| a.join(t));
+        }
+        match (cur.file_name().map(|n| n.to_os_string()), cur.parent().map(Path::to_path_buf)) {
+            (Some(n), Some(par)) => {
+                tail.push(n);
+                cur = par;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// Folders (relative to `$HOME`) that hold keys, passwords or credentials. They are never allowed as a sync folder,
+/// neither themselves, nor inside them, nor a parent that contains them. `.config` is forbidden only as a whole
+/// (its other subfolders, such as `~/.config/Code`, are allowed; the program's own folder is checked separately).
+const SENSITIVE_DIRS: &[(&str, bool)] = &[
+    // (path relative to $HOME, forbid subfolders too)
+    (".ssh", true),
+    (".gnupg", true),
+    (".aws", true),
+    (".kube", true),
+    (".docker", true),
+    (".config", false),
+    (".local/share/keyrings", true),
+    (".password-store", true),
+    (".mozilla", true),
+    (".thunderbird", true),
+];
+
+fn check_not_sensitive(local_dir: &str, home: &Path) -> Result<(), String> {
+    let l = real(Path::new(local_dir));
+    let l_lex = Path::new(local_dir);
+    for (rel, subdirs) in SENSITIVE_DIRS {
+        let lex = home.join(rel);
+        let s = real(&lex);
+        // equal, or a parent that contains it (either by real or by lexical path)
+        let contains = s.starts_with(&l) || lex.starts_with(l_lex);
+        // inside it (only for folders that are forbidden together with their subfolders)
+        let inside = *subdirs && (l.starts_with(&s) || l_lex.starts_with(&lex));
+        if contains || inside {
+            return Err(format!(
+                "`{local_dir}` is or touches {} (it holds keys, passwords or credentials that would be uploaded to Drive): choose another folder",
+                lex.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_not_in(local_dir: &str, app_dirs: &[PathBuf]) -> Result<(), String> {
-    // реальный путь самого глубокого существующего предка плюс несуществующий хвост
-    fn real(p: &Path) -> PathBuf {
-        let mut tail = vec![];
-        let mut cur = p.to_path_buf();
-        loop {
-            if let Ok(c) = std::fs::canonicalize(&cur) {
-                return tail.iter().rev().fold(c, |a, t| a.join(t));
-            }
-            match (cur.file_name().map(|n| n.to_os_string()), cur.parent().map(Path::to_path_buf)) {
-                (Some(n), Some(par)) => {
-                    tail.push(n);
-                    cur = par;
-                }
-                _ => return p.to_path_buf(),
-            }
-        }
-    }
     let l = real(Path::new(local_dir));
     for app in app_dirs {
         let a = real(app);
@@ -1352,6 +1402,59 @@ mod tests {
         for bad in [base.join("home"), base.join("home/.config"), cfg.clone(), cfg.join("sub"), data.clone(), base.join("home/.local/share")] {
             assert!(check_not_in(&bad.to_string_lossy(), &apps).is_err(), "{}", bad.display());
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sync_folder_cannot_hold_secrets() {
+        let base = std::env::temp_dir().join(format!("culumbus-sensitive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join(".config/Code")).unwrap();
+        let check = |p: &Path| check_not_sensitive(&p.to_string_lossy(), &home);
+        // the folders themselves, their subfolders (existing or not)
+        for rel in [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".local/share/keyrings", ".password-store", ".mozilla", ".thunderbird"] {
+            assert!(check(&home.join(rel)).is_err(), "{rel}");
+            assert!(check(&home.join(rel).join("x/y")).is_err(), "{rel}/x/y");
+        }
+        // ~/.config itself is forbidden, but its other subfolders are fine
+        assert!(check(&home.join(".config")).is_err());
+        assert!(check(&home.join(".config/Code")).is_ok());
+        assert!(check(&home.join(".config/other/deep")).is_ok());
+        // parents that contain a secret folder
+        for p in [home.clone(), home.join(".local"), home.join(".local/share"), base.clone()] {
+            assert!(check(&p).is_err(), "{}", p.display());
+        }
+        // ordinary folders
+        for p in [home.join("Documents"), home.join("GoogleDrive/x"), home.join(".local/share/other"), home.join(".sshx")] {
+            assert!(check(&p).is_ok(), "{}", p.display());
+        }
+        // a symlink to ~/.ssh is resolved
+        let link = home.join("GoogleDrive");
+        std::fs::create_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), link.join("keys")).unwrap();
+        assert!(check(&link.join("keys")).is_err());
+        assert!(check(&link.join("keys/sub")).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn checked_dir_is_not_created_on_refusal() {
+        let base = std::env::temp_dir().join(format!("culumbus-chkdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let app = vec![home.join(".config/culumbus")];
+        let bad = home.join(".ssh/new");
+        assert!(create_checked_dir_with(&bad.to_string_lossy(), &app, &home).is_err());
+        assert!(!bad.exists(), "refused folder must not be created");
+        let bad2 = home.join(".config/culumbus/sub");
+        assert!(create_checked_dir_with(&bad2.to_string_lossy(), &app, &home).is_err());
+        assert!(!bad2.exists());
+        let ok = home.join("Docs/new");
+        create_checked_dir_with(&ok.to_string_lossy(), &app, &home).unwrap();
+        assert!(ok.is_dir());
         let _ = std::fs::remove_dir_all(&base);
     }
 

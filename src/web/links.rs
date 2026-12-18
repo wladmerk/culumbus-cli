@@ -44,8 +44,7 @@ pub(super) fn api_link_add(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)>
         }
     }
     config::check_pick_overlap(&conn, acc, &dp, &local).map_err(|e| (400, e))?;
-    config::check_not_app_dir(&local).map_err(|e| (400, e))?;
-    std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
+    config::create_checked_dir(&local).map_err(|e| (400, e))?;
     let (link, _) = config::add_link(&conn, acc, &dp, &local).map_err(|e| (400, e))?;
     for rel in &rels {
         config::add_exclusion(&conn, &link, rel).map_err(|e| (400, e))?;
@@ -108,7 +107,7 @@ pub(super) fn api_file_select(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Strin
             return Err((400, "set the root folder first (`culumbus root set <dir>`)".to_string()));
         }
         let local = format!("{}/{folder}", root.trim_end_matches('/'));
-        std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
+        config::create_checked_dir(&local).map_err(|e| (400, e))?;
         config::add_pick(&conn, acc, folder, &local, name).map_err(|e| (400, e))?;
         let queued = queue_sync(ctx, Some(folder.to_string()), false)?;
         return Ok(json!({"ok": true, "picked": true, "queued": queued}));
@@ -145,7 +144,7 @@ pub(super) fn api_files_select_all(ctx: &Ctx, req: &Req) -> Result<Value, (u16, 
         return Err((400, "set the root folder first (`culumbus root set <dir>`)".to_string()));
     }
     let local = format!("{}/{folder}", root.trim_end_matches('/'));
-    std::fs::create_dir_all(&local).map_err(|e| (400, format!("{local}: {e}")))?;
+    config::create_checked_dir(&local).map_err(|e| (400, e))?;
     for f in &files {
         config::add_pick(&conn, acc, &folder, &local, f).map_err(|e| (400, e))?;
     }

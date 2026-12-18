@@ -115,7 +115,7 @@ pub(crate) fn add_cmd(json: bool, drive_path: String, to: Option<PathBuf>, exclu
             rels.push(rel);
         }
     }
-    std::fs::create_dir_all(&local).map_err(|e| format!("{}: {e}", local.display()))?;
+    config::create_checked_dir(&local.to_string_lossy())?;
     let (link, adopted) = config::add_link(&conn, acc, &dp, &local.to_string_lossy())?;
     for rel in &rels {
         config::add_exclusion(&conn, &link, rel)?;

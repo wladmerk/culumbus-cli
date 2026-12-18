@@ -324,6 +324,8 @@ fn do_move(
         state::MoveSide::Cloud => {
             if apply_it {
                 let to = Path::new(local_dir).join(&m.to);
+                apply::check_inside(Path::new(local_dir), &Path::new(local_dir).join(&m.from))?;
+                apply::check_inside(Path::new(local_dir), &to)?;
                 if let Some(d) = to.parent() {
                     std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
                 }
@@ -548,6 +550,13 @@ fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: 
 }
 
 /// Переименования и перемещения идут до плана: узел опознан по cl_id/inode, это не «удалить + создать».
+/// Both ends of a move replayed on disk must lie inside the linked folder without passing through a symlink.
+fn check_cloud_move(local_dir: &str, m: &state::Move) -> Result<(), String> {
+    let root = Path::new(local_dir);
+    apply::check_inside(root, &root.join(&m.from))?;
+    apply::check_inside(root, &root.join(&m.to))
+}
+
 fn replay_moves(cx: &Pass, conn: &Connection, s: &mut Sides, rep: &mut Report, evs: &mut Vec<Ev>) -> Result<(), String> {
     let (p, o, mode, t_now) = (cx.p, cx.o, cx.mode, cx.t_now);
     let local_dir = cx.link.local_dir.as_str();
@@ -557,6 +566,14 @@ fn replay_moves(cx: &Pass, conn: &Connection, s: &mut Sides, rep: &mut Report, e
     };
     for m in &moves {
         rep.lines.push(format!("Move({:?}) {} -> {}", m.side, m.from, m.to));
+        // a cloud-side move that would go through a symlink is refused for this path only: log it, go on with the rest
+        if o.apply && matches!(m.side, state::MoveSide::Cloud) {
+            if let Err(e) = check_cloud_move(local_dir, m) {
+                rep.lines.push(format!("  refused: {e}"));
+                evs.push(Ev::new(t_now, &rep.link, "error", &m.to, &format!("move {} -> {}: {e}", m.from, m.to), "error"));
+                continue;
+            }
+        }
         // ошибка прерывает проход: откат к «удалить + создать» после сбоя сети мог бы выбросить документ в корзину
         if do_move(p, cx.link.account_id, conn, m, &mut s.base, &mut s.cloud, &mut s.local, &s.sub_id, local_dir, mode, o.apply)? {
             rep.moves += 1;
@@ -774,6 +791,14 @@ fn apply_jobs(
 fn exec_step(cx: &Pass, sd: &mut Sides, ap: &mut Applied, skipped: &mut Vec<String>, steps: &[Step], p: &String, s: &Step, dest: &Path) -> Result<(), String> {
     let (pr, mode) = (cx.p, cx.mode);
     let local_dir = cx.link.local_dir.as_str();
+    // never write, replace, rename or delete through a symlink inside the linked folder
+    match s {
+        Step::Download | Step::RenameLocal | Step::TrashLocal => apply::check_inside(Path::new(local_dir), dest)?,
+        _ => {}
+    }
+    if let Step::RenameLocal = s {
+        apply::check_inside(Path::new(local_dir), &Path::new(local_dir).join(conflict::conflict_name(p, ap.stamp)))?;
+    }
     match s {
         Step::Download => {
             let mut it = sd.cloud.get(p).ok_or("no cloud item")?.clone();
@@ -1496,4 +1521,22 @@ mod tests {
         assert!(r.skipped.iter().any(|s| s.starts_with("paused: 2 action(s) left")), "{r:?}");
         assert_eq!((r.recorded, r.deleted), (0, 0));
     }
+    #[cfg(unix)]
+    #[test]
+    fn cloud_move_through_symlink_is_refused_per_path() {
+        let base = std::env::temp_dir().join(format!("culumbus-mv-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, out) = (base.join("root"), base.join("out"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&out, root.join("dl")).unwrap();
+        std::fs::write(root.join("a.txt"), "x").unwrap();
+        let mv = |from: &str, to: &str| state::Move { side: state::MoveSide::Cloud, from: from.into(), to: to.into(), node: 1 };
+        let rd = root.to_string_lossy().into_owned();
+        assert!(check_cloud_move(&rd, &mv("a.txt", "b.txt")).is_ok());
+        assert!(check_cloud_move(&rd, &mv("a.txt", "dl/b.txt")).is_err());
+        assert!(check_cloud_move(&rd, &mv("dl/a.txt", "b.txt")).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }

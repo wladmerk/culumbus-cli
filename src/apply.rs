@@ -25,6 +25,23 @@ impl<W: Write> Write for HashW<W> {
     }
 }
 
+/// Refuse paths that would leave the link root through a symlink. The root itself may be a symlink;
+/// every component of `target` below it (including `target`) must not be one. Missing components are fine.
+pub fn check_inside(root: &Path, target: &Path) -> Result<(), String> {
+    let rel = target.strip_prefix(root).map_err(|_| format!("path outside the linked folder: {}", target.display()))?;
+    let mut cur = root.to_path_buf();
+    for c in rel.components() {
+        cur.push(c);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => return Err(format!("refusing to touch a path through a symlink: {}", cur.display())),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
 type Fill<'a> = &'a mut dyn FnMut(&mut HashW<fs::File>) -> Result<u64, String>;
 
 fn put(dest: &Path, id: &str, mtime_ms: i64, expect: Option<&str>, kind: HashKind, overwrite: bool, fill: Fill) -> Result<u64, String> {
@@ -120,5 +137,36 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), b"xy");
         assert!(store_over(&d.join("x"), "i6", 0, None, HashKind::Md5, xy).unwrap_err().starts_with("exists"));
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_refused() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("culumbus-apply-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, out) = (base.join("root"), base.join("out"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("ext.txt"), "orig").unwrap();
+        symlink(out.join("ext.txt"), root.join("link.txt")).unwrap();
+        symlink(&out, root.join("dirlink")).unwrap();
+        // plain and not-yet-existing paths pass
+        assert!(check_inside(&root, &root.join("a/b/c.txt")).is_ok());
+        // symlink to a file: target itself
+        assert!(check_inside(&root, &root.join("link.txt")).unwrap_err().contains("symlink"));
+        // symlink as a parent directory
+        assert!(check_inside(&root, &root.join("dirlink/new.txt")).is_err());
+        assert!(!out.join("new.txt").exists());
+        // delete/rename guards use the same check: external file untouched
+        assert_eq!(fs::read(out.join("ext.txt")).unwrap(), b"orig");
+        // a symlinked root is fine
+        let rl = base.join("rootlink");
+        symlink(&root, &rl).unwrap();
+        assert!(check_inside(&rl, &rl.join("sub/f.txt")).is_ok());
+        assert!(check_inside(&rl, &rl.join("dirlink/f.txt")).is_err());
+        // outside the root
+        assert!(check_inside(&root, &out.join("x")).is_err());
+        fs::remove_dir_all(&base).unwrap();
     }
 }
