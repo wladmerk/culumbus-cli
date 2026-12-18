@@ -31,12 +31,36 @@ pub fn load_client(json: &str) -> Result<Client, String> {
             .map(String::from)
             .ok_or(format!("missing {k}"))
     };
-    Ok(Client {
-        id: g("client_id")?,
-        secret: g("client_secret")?,
-        auth_uri: g("auth_uri")?,
-        token_uri: g("token_uri")?,
-    })
+    let (auth_uri, token_uri) = (g("auth_uri")?, g("token_uri")?);
+    check_google_uri("auth_uri", &auth_uri)?;
+    check_google_uri("token_uri", &token_uri)?;
+    Ok(Client { id: g("client_id")?, secret: g("client_secret")?, auth_uri, token_uri })
+}
+
+/// Hosts Google uses for OAuth endpoints. Codes and tokens are sent to these URIs, so nothing else is accepted.
+const GOOGLE_HOSTS: [&str; 3] = ["accounts.google.com", "oauth2.googleapis.com", "www.googleapis.com"];
+
+/// Requires `https://<allowed host>` with an optional path/query, no userinfo, port or backslash (pure, tested).
+fn check_google_uri(name: &str, uri: &str) -> Result<(), String> {
+    let bad = || format!("{name} must be an https URL on a Google host ({}), got {uri:?}", GOOGLE_HOSTS.join(", "));
+    let rest = uri.strip_prefix("https://").ok_or_else(bad)?;
+    if uri.contains('\\') || uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(bad());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') || authority.contains(':') {
+        return Err(bad());
+    }
+    if GOOGLE_HOSTS.iter().any(|h| authority.eq_ignore_ascii_case(h)) {
+        Ok(())
+    } else {
+        Err(bad())
+    }
+}
+
+/// Constant-time string comparison (state values).
+pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 /// Google endpoints used for a client built from bare id and secret (same as `/api/google/client`).
@@ -155,7 +179,7 @@ pub fn auth_url(c: &Client, redirect: &str, challenge: &str, state: &str, mode: 
     )
 }
 
-/// Разбор первой строки HTTP-запроса loopback: возвращает code. "no code" = посторонний запрос (favicon).
+/// Parses the first line of a loopback HTTP request and returns the code. "no code" = foreign request (favicon, wrong or missing state): keep waiting.
 pub fn parse_callback(req: &str, state: &str) -> Result<String, String> {
     let line = req.lines().next().unwrap_or("");
     let target = line.split_whitespace().nth(1).ok_or("bad request")?;
@@ -171,31 +195,56 @@ pub fn parse_callback(req: &str, state: &str) -> Result<String, String> {
             }
         }
     }
-    if let Some(e) = err {
-        return Err(e);
-    }
-    if code.is_none() {
+    // A request without the right state is foreign: ignore it ("no code"), never let it end the sign-in.
+    if !st.as_deref().is_some_and(|s| ct_eq(s, state)) {
         return Err("no code".into());
     }
-    if st.as_deref() != Some(state) {
-        return Err("state mismatch".into());
+    if let Some(e) = err {
+        return Err(e);
     }
     code.ok_or_else(|| "no code".into())
 }
 
+/// How long a sign-in may wait for the browser (same as the daemon sign-in).
+const LOGIN_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
+/// A client that connects and stays silent must not block the sign-in.
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn wait_code(l: &TcpListener, state: &str) -> Result<String, String> {
+    wait_code_until(l, state, std::time::Instant::now() + LOGIN_WAIT)
+}
+
+fn wait_code_until(l: &TcpListener, state: &str, deadline: std::time::Instant) -> Result<String, String> {
+    l.set_nonblocking(true).map_err(|e| e.to_string())?;
     loop {
-        let (mut s, _) = l.accept().map_err(|e| e.to_string())?;
+        if std::time::Instant::now() >= deadline {
+            return Err("sign-in timed out".into());
+        }
+        let mut s = match l.accept() {
+            Ok((s, _)) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let _ = s.set_nonblocking(false);
+        let _ = s.set_read_timeout(Some(READ_WAIT));
+        let _ = s.set_write_timeout(Some(READ_WAIT));
         let mut buf = [0u8; 4096];
-        let n = s.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = match s.read(&mut buf) {
+            Ok(n) => n,
+            Err(_) => continue, // timeout or reset: next connection
+        };
         let r = parse_callback(&String::from_utf8_lossy(&buf[..n]), state);
+        if matches!(&r, Err(e) if e == "no code") {
+            let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nBad request.");
+            continue;
+        }
         let _ = s.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nOK, you can close this tab.",
         );
-        match r {
-            Err(e) if e == "no code" => continue,
-            r => return r,
-        }
+        return r;
     }
 }
 
@@ -329,7 +378,10 @@ mod tests {
     fn callback() {
         let ok = "GET /?code=4%2F0Ab&state=S&scope=x HTTP/1.1\r\nHost: x\r\n\r\n";
         assert_eq!(parse_callback(ok, "S").unwrap(), "4/0Ab");
-        assert_eq!(parse_callback(ok, "T").unwrap_err(), "state mismatch");
+        assert_eq!(parse_callback(ok, "T").unwrap_err(), "no code", "wrong state is ignored");
+        assert_eq!(parse_callback("GET /?code=x HTTP/1.1", "S").unwrap_err(), "no code", "code without state is ignored");
+        assert_eq!(parse_callback("GET /?error=x HTTP/1.1", "S").unwrap_err(), "no code", "error without state is ignored");
+        assert_eq!(parse_callback("GET /?error=x&state=Z HTTP/1.1", "S").unwrap_err(), "no code", "error with foreign state is ignored");
         assert_eq!(
             parse_callback("GET /?error=access_denied&state=S HTTP/1.1", "S").unwrap_err(),
             "access_denied"
@@ -352,9 +404,9 @@ mod tests {
 
     #[test]
     fn client_file() {
-        let j = r#"{"installed":{"client_id":"id","client_secret":"s","auth_uri":"https://a","token_uri":"https://t"}}"#;
+        let j = r#"{"installed":{"client_id":"id","client_secret":"s","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token"}}"#;
         let c = load_client(j).unwrap();
-        assert_eq!((c.id.as_str(), c.token_uri.as_str()), ("id", "https://t"));
+        assert_eq!((c.id.as_str(), c.token_uri.as_str()), ("id", "https://oauth2.googleapis.com/token"));
         assert!(load_client(r#"{"web":{}}"#).is_err());
         // pick_client / builtin_client_from: pure resolution
         assert!(builtin_client_from(None, Some("s")).is_none());
@@ -381,5 +433,50 @@ mod tests {
             let u = auth_url(&c, "http://127.0.0.1:1", "CH", "ST", &m);
             assert!(u.ends_with("access_type=offline&prompt=consent"), "{u}");
         }
+    }
+
+    #[test]
+    fn client_uris_are_restricted() {
+        let mk = |a: &str, t: &str| format!(r#"{{"installed":{{"client_id":"i","client_secret":"s","auth_uri":"{}","token_uri":"{}"}}}}"#, a.replace('\\', "\\\\"), t.replace('\\', "\\\\"));
+        let (a, t) = ("https://accounts.google.com/o/oauth2/auth", "https://oauth2.googleapis.com/token");
+        assert!(load_client(&mk(a, t)).is_ok());
+        assert!(load_client(&mk(a, "https://www.googleapis.com/oauth2/v4/token")).is_ok());
+        for bad in [
+            "http://accounts.google.com/o",
+            "https://evil.com/token",
+            "https://accounts.google.com.evil.com/o",
+            "https://accounts.google.com@evil.com/",
+            "https://evil.com\\@accounts.google.com/",
+            "https://accounts.google.com:444/o",
+            "https://a",
+            "accounts.google.com",
+        ] {
+            let e = load_client(&mk(a, bad)).err().unwrap();
+            assert!(e.contains("token_uri"), "{bad}: {e}");
+            assert!(load_client(&mk(bad, t)).err().unwrap().contains("auth_uri"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn wait_code_ignores_foreign_and_silent_clients() {
+        use std::net::TcpStream;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let _silent = TcpStream::connect(("127.0.0.1", port)).unwrap(); // never sends
+            for q in ["GET /?error=x HTTP/1.1\r\n\r\n", "GET /?code=bad&state=W HTTP/1.1\r\n\r\n", "GET /?code=good&state=S HTTP/1.1\r\n\r\n"] {
+                let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                c.write_all(q.as_bytes()).unwrap();
+                let mut r = String::new();
+                let _ = c.read_to_string(&mut r);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        });
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        assert_eq!(wait_code_until(&l, "S", dl).unwrap(), "good");
+        h.join().unwrap();
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let e = wait_code_until(&l2, "S", std::time::Instant::now() + std::time::Duration::from_millis(300)).unwrap_err();
+        assert_eq!(e, "sign-in timed out");
     }
 }
