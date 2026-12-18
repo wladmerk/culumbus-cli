@@ -6,13 +6,18 @@ name: release
 on:
   push:
     tags: ["v*"]
+# Токен записи нужен только заданию release, которое ничего не собирает и не выполняет код из репозитория.
 permissions:
-  contents: write
+  contents: read
 jobs:
-  build:
+  package:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Проверка версии
         run: |
           v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
@@ -43,9 +48,31 @@ jobs:
           }
           pack x86_64 target/release/culumbus
           if [ "${{ steps.arm.outcome }}" = success ]; then pack aarch64 target/aarch64-unknown-linux-gnu/release/culumbus; else echo "::warning::сборка aarch64 не удалась, выпуск только для x86_64"; fi
+      - name: Файлы для публикации
+        run: |
+          mkdir dist
+          files="$(ls culumbus*.tar.gz culumbus*.sha256 2>/dev/null | sort -u)"
+          mv $files dist/
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+  release:
+    needs: package
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
       - name: Релиз
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cd dist
           files="$(ls culumbus*.tar.gz culumbus*.sha256 2>/dev/null | sort -u)"
-          gh release create "$GITHUB_REF_NAME" $files --title "$GITHUB_REF_NAME" --generate-notes
+          gh release create "$GITHUB_REF_NAME" $files --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
