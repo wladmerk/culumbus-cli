@@ -356,6 +356,37 @@ fn watcher_owner() -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// Seconds after the first registration at which the icon is announced again (once each).
+const REANNOUNCE_AT: [u64; 2] = [5, 20];
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Reannounce {
+    Timed,
+    DaemonUp,
+}
+
+impl Reannounce {
+    fn name(self) -> &'static str {
+        match self {
+            Reannounce::Timed => "timed",
+            Reannounce::DaemonUp => "daemon up",
+        }
+    }
+}
+
+/// Why the icon should be announced again now, if at all: `elapsed` seconds since registration, `timed_done`
+/// scheduled announcements already made, `came_up` the daemon answered for the first time after being unreachable.
+fn reannounce_reason(elapsed: u64, timed_done: usize, came_up: bool) -> Option<Reannounce> {
+    if came_up {
+        return Some(Reannounce::DaemonUp);
+    }
+    REANNOUNCE_AT.get(timed_done).filter(|&&at| elapsed >= at).map(|_| Reannounce::Timed)
+}
+
+fn spawn_tray(tray: GdTray) -> Result<ksni::blocking::Handle<GdTray>, String> {
+    tray.spawn().map_err(|e| format!("cannot show the tray icon: {e} (a StatusNotifier host is needed: GNOME requires the AppIndicator extension)"))
+}
+
 /// `culumbus tray`: работает, пока настройка `tray` равна `on`; сам завершается, когда её выключают.
 pub fn run() -> Result<(), String> {
     let conn = state::open_db(&config::db_path()?.to_string_lossy())?;
@@ -363,10 +394,14 @@ pub fn run() -> Result<(), String> {
     let style_now = |conn: &rusqlite::Connection| config::get(conn, "tray-style").unwrap_or_else(|_| "auto".into());
     let lang0 = crate::i18n::current(&conn);
     let tray = GdTray { lang: lang0, look: Look::Offline, text: crate::i18n::tr(lang0, "Запуск…"), pal: palette(&style_now(&conn), dark) };
-    let handle = tray
-        .spawn()
-        .map_err(|e| format!("cannot show the tray icon: {e} (a StatusNotifier host is needed: GNOME requires the AppIndicator extension)"))?;
+    let mut handle = spawn_tray(tray)?;
+    eprintln!("tray: icon registered");
     let mut last = (Look::Offline, String::new(), tray_pal(&handle), lang0);
+    let mut announced = 0usize; // re-announcements made in total (for the log)
+    let mut timed_done = 0usize; // scheduled ones (5 s, 20 s) made
+    let mut was_down = false; // the daemon did not answer at some tick
+    let mut up_done = false; // the one re-announcement for "daemon came up" was made
+    let mut daemon_seen = false;
     let mut tick = 0u32;
     let started = std::time::Instant::now();
     let watcher0 = watcher_owner();
@@ -377,6 +412,14 @@ pub fn run() -> Result<(), String> {
         }
         let pal = palette(&style_now(&conn), dark);
         let status = daemon::request(&json!({"cmd": "status"}), Duration::from_secs(2)).ok();
+        if status.is_none() {
+            was_down = true;
+        }
+        let came_up = status.is_some() && was_down && !up_done;
+        if status.is_some() && !daemon_seen {
+            daemon_seen = true;
+            eprintln!("tray: daemon ready after {}s", started.elapsed().as_secs());
+        }
         let signed_in = config::dir().map_or(false, |d| config::any_token_in(&d));
         let (mut look0, mut text0) = classify(status.as_ref(), signed_in);
         // проблема в одном из аккаунтов (нужен вход или сбой прохода) важнее «всё синхронизировано»
@@ -407,6 +450,18 @@ pub fn run() -> Result<(), String> {
         if !tray_enabled(&conn) {
             handle.shutdown().wait();
             return Ok(());
+        }
+        // some hosts (GNOME AppIndicator) keep a registered icon invisible after a restart: announce it again twice
+        if let Some(reason) = reannounce_reason(started.elapsed().as_secs(), timed_done, came_up) {
+            announced += 1;
+            match reason {
+                Reannounce::DaemonUp => up_done = true,
+                Reannounce::Timed => timed_done += 1,
+            }
+            handle.shutdown().wait();
+            let (look, text, pal, lang) = last.clone();
+            handle = spawn_tray(GdTray { lang, look, text, pal })?;
+            eprintln!("tray: re-announced icon ({announced}, {})", reason.name());
         }
         // панель (waybar и др.) могла стартовать или перезапуститься уже после нас: наш значок остался у прежнего
         // владельца и нигде не виден. Владелец watcher сменился: выходим с ошибкой, служба поднимет значок заново
@@ -469,6 +524,19 @@ pub fn remove_unit() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reannounce_schedule() {
+        use Reannounce::*;
+        assert_eq!(reannounce_reason(0, 0, false), None);
+        assert_eq!(reannounce_reason(4, 0, false), None, "too early for the first");
+        assert_eq!(reannounce_reason(5, 0, false), Some(Timed));
+        assert_eq!(reannounce_reason(19, 1, false), None);
+        assert_eq!(reannounce_reason(20, 1, false), Some(Timed), "second one at 20 s");
+        assert_eq!(reannounce_reason(1000, 2, false), None, "only two scheduled");
+        assert_eq!(reannounce_reason(2, 0, true), Some(DaemonUp), "daemon came up: at any time");
+        assert_eq!(reannounce_reason(1000, 2, true), Some(DaemonUp), "even after the schedule ran out");
+    }
 
     #[test]
     fn states_from_daemon_status() {

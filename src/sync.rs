@@ -41,6 +41,16 @@ pub struct Live {
     prog: Mutex<Prog>,
     /// Links the mass-deletion guard is stopping right now: (account, link) -> what it said.
     guards: Mutex<std::collections::BTreeMap<(i64, String), GuardInfo>>,
+    /// Symlink refusals already written to the journal: (account, link) -> the link row and the `path|kind` keys.
+    symlinks: Mutex<std::collections::BTreeMap<(i64, String), SymState>>,
+}
+
+/// Journalled symlink notices of one link (see `Live::symlink_is_new`).
+#[derive(Default)]
+struct SymState {
+    link_id: i64,
+    local_dir: String,
+    keys: BTreeSet<String>,
 }
 
 /// One current stop of the mass-deletion guard.
@@ -68,7 +78,7 @@ struct Prog {
 
 impl Live {
     pub fn new(paused: bool) -> Live {
-        Live { paused: AtomicBool::new(paused), prog: Mutex::new(Prog::default()), guards: Default::default() }
+        Live { paused: AtomicBool::new(paused), prog: Mutex::new(Prog::default()), guards: Default::default(), symlinks: Default::default() }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -99,11 +109,41 @@ impl Live {
         self.guards.lock().unwrap_or_else(|e| e.into_inner()).insert((link.account_id, link.drive_path.clone()), info);
     }
 
+    /// True when this symlink notice (`path|kind`) of the link was not journalled yet. Like `guard_is_new`: the caller
+    /// writes the event first and calls `symlink_commit` only when that worked.
+    pub fn symlink_is_new(&self, link: &Link, key: &str) -> bool {
+        let g = self.symlinks.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(&(link.account_id, link.drive_path.clone()))
+            .map_or(true, |s| s.link_id != link.id || s.local_dir != link.local_dir || !s.keys.contains(key))
+    }
+
+    /// Remembers exactly the notices of this pass (after the journal write worked): new ones are added, those that
+    /// vanished from the pass are dropped, so a symlink that comes back later is journalled again.
+    /// With `merge` (a paused pass, which may have skipped steps) nothing is forgotten, new keys are only added.
+    pub fn symlink_commit(&self, link: &Link, current: &BTreeSet<String>, merge: bool) {
+        let mut g = self.symlinks.lock().unwrap_or_else(|e| e.into_inner());
+        let k = (link.account_id, link.drive_path.clone());
+        if merge {
+            let st = g.entry(k).or_default();
+            if st.link_id != link.id || st.local_dir != link.local_dir {
+                *st = SymState { link_id: link.id, local_dir: link.local_dir.clone(), keys: BTreeSet::new() };
+            }
+            st.keys.extend(current.iter().cloned());
+        } else if current.is_empty() {
+            g.remove(&k);
+        } else {
+            g.insert(k, SymState { link_id: link.id, local_dir: link.local_dir.clone(), keys: current.clone() });
+        }
+    }
+
     /// Known limits: a link removed and re-created with the same id, path and folder between two status/pass calls keeps
     /// its stop, and the check runs per status call, not at the moment of removal (rare races, accepted).
     /// Drops stops of links that are gone or changed (removed link, other folder, signed-out account).
     pub fn guards_retain(&self, links: &[Link]) {
         self.guards.lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, p), i| {
+            links.iter().any(|l| l.account_id == *a && l.drive_path == *p && l.id == i.link_id && l.local_dir == i.local_dir)
+        });
+        self.symlinks.lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, p), i| {
             links.iter().any(|l| l.account_id == *a && l.drive_path == *p && l.id == i.link_id && l.local_dir == i.local_dir)
         });
     }
@@ -200,6 +240,10 @@ pub struct Report {
     pub ignored: usize,
     /// Synced paths replaced by a local symlink: frozen, nothing is downloaded, uploaded or deleted for them.
     pub symlinks: usize,
+    /// Synced paths frozen because of a local symlink (the paths themselves and everything below them).
+    pub frozen: HashSet<String>,
+    /// Journal notices about symlinks of this pass as (`path|kind`, event); written once per appearance by `write_events`.
+    pub sym_events: Vec<(String, Ev)>,
     pub conflict_dir: Option<String>,
     /// Сработала защита: проход связи не выполнен.
     pub guard: Option<String>,
@@ -521,7 +565,9 @@ pub fn run_link(
             if new {
                 evs.push(Ev::new(t_now, &rep.link, "guard", "", text, "warn"));
             }
-            events::add_many(conn, &events::compact(evs, 30).into_iter().map(|e| e.for_account(link.account_id)).collect::<Vec<_>>())?;
+            // Known limit: symlink notices from apply steps are not produced on a guard-stopped pass (nothing is applied);
+            // only the frozen-path notices of the scan are written here.
+            write_events(conn, live, link, rep.sym_events.drain(..).collect(), evs)?;
             // remembered only after the journal write worked: a failed write must not silence the event for good
             live.guard_commit(link, text);
         }
@@ -542,7 +588,11 @@ pub fn run_link(
     deletes.sort_by(|a, b| b.0.cmp(&a.0));
     let jobs: Vec<_> = rest.into_iter().chain(deletes).collect();
     if o.apply {
-        pending::retain_only(conn, link.id, &ask_paths)?; // конфликт ушёл (правка вручную, совпало): строку убираем
+        // a path frozen as a symlink has no plan entry in this pass: its pending decision stays until the symlink is gone
+        // Known limit: only paths present in base or cloud are frozen, a pending row for any other path is still cleaned.
+        let mut keep = ask_paths.clone();
+        keep.extend(rep.frozen.iter().cloned());
+        pending::retain_only(conn, link.id, &keep)?; // конфликт ушёл (правка вручную, совпало): строку убираем
     }
 
     let applied = apply_jobs(&cx, &mut sides, &jobs, &adopt, &chosen, &mut skipped, &mut rep, &mut evs)?;
@@ -606,8 +656,15 @@ fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: 
     }
     // a synced path replaced by a symlink looks locally absent: freeze it (and its descendants) on both sides
     let base_ids: Vec<(String, String)> = if links.is_empty() { vec![] } else { base.iter().map(|(k, b)| (k.clone(), b.cl_id.clone())).collect() };
+    rep.frozen = frozen_set(&base, &cloud, &links);
     rep.symlinks = freeze_symlinked(&mut base, &mut cloud, &links);
     if rep.symlinks > 0 {
+        let mut shown: Vec<&String> = links.iter().filter(|l| rep.frozen.iter().any(|f| f == *l || f.starts_with(&format!("{l}/")))).collect();
+        shown.sort();
+        for l in shown {
+            let ev = Ev::new(cx.t_now, &rep.link, "symlink", l, "replaced by a symlink: left alone, nothing is synced for it until it is a regular file or folder again", "warn");
+            rep.sym_events.push((format!("{l}|frozen"), ev));
+        }
         // the same cloud object under a new name (renamed in the cloud meanwhile) must stay frozen too, else the
         // planner would download it as new and `record_in` would re-point the old node at the new path
         let ids: HashSet<&str> = base_ids.iter().filter(|(k, _)| !base.contains_key(k)).map(|(_, id)| id.as_str()).collect();
@@ -632,15 +689,20 @@ fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: 
 /// Drops every path equal to or below a local symlink from `base` and `cloud`, so the planner never sees
 /// a synced path as "deleted locally" just because a symlink took its place. Returns the number of distinct frozen paths.
 fn freeze_symlinked<B, C>(base: &mut HashMap<String, B>, cloud: &mut HashMap<String, C>, links: &[String]) -> usize {
-    if links.is_empty() {
-        return 0;
-    }
-    let set: HashSet<&str> = links.iter().map(String::as_str).collect();
-    let hit = |p: &str| set.contains(p) || p.match_indices('/').any(|(i, _)| set.contains(&p[..i]));
-    let frozen: HashSet<String> = base.keys().chain(cloud.keys()).filter(|p| hit(p)).cloned().collect();
+    let frozen = frozen_set(base, cloud, links);
     base.retain(|k, _| !frozen.contains(k));
     cloud.retain(|k, _| !frozen.contains(k));
     frozen.len()
+}
+
+/// Paths of `base` and `cloud` equal to or below a local symlink.
+fn frozen_set<B, C>(base: &HashMap<String, B>, cloud: &HashMap<String, C>, links: &[String]) -> HashSet<String> {
+    if links.is_empty() {
+        return HashSet::new();
+    }
+    let set: HashSet<&str> = links.iter().map(String::as_str).collect();
+    let hit = |p: &str| set.contains(p) || p.match_indices('/').any(|(i, _)| set.contains(&p[..i]));
+    base.keys().chain(cloud.keys()).filter(|p| hit(p)).cloned().collect()
 }
 
 /// Переименования и перемещения идут до плана: узел опознан по cl_id/inode, это не «удалить + создать».
@@ -664,7 +726,12 @@ fn replay_moves(cx: &Pass, conn: &Connection, s: &mut Sides, rep: &mut Report, e
         if o.apply && matches!(m.side, state::MoveSide::Cloud) {
             if let Err(e) = check_cloud_move(local_dir, m) {
                 rep.lines.push(format!("  refused: {e}"));
-                evs.push(Ev::new(t_now, &rep.link, "error", &m.to, &format!("move {} -> {}: {e}", m.from, m.to), "error"));
+                let ev = Ev::new(t_now, &rep.link, "error", &m.to, &format!("move {} -> {}: {e}", m.from, m.to), "error");
+                if e.starts_with(apply::SYMLINK_REFUSAL) {
+                    rep.sym_events.push((format!("{}|move", m.to), ev)); // journalled once, not on every pass
+                } else {
+                    evs.push(ev);
+                }
                 continue;
             }
         }
@@ -869,7 +936,12 @@ fn apply_jobs(
                     }
                 }
                 Err(e) => {
-                    evs.push(Ev::new(t_now, &rep.link, "error", p, &format!("{s:?}: {e}"), "error"));
+                    let ev = Ev::new(t_now, &rep.link, "error", p, &format!("{s:?}: {e}"), "error");
+                    if e.starts_with(apply::SYMLINK_REFUSAL) {
+                        rep.sym_events.push((format!("{p}|{s:?}"), ev)); // journalled once, not on every pass
+                    } else {
+                        evs.push(ev);
+                    }
                     ap.errs.push(format!("{p}: {s:?}: {e}"));
                     break; // после сбоя сохранения копии разрушающие шаги не выполняем
                 }
@@ -1072,7 +1144,23 @@ fn commit(cx: &Pass, conn: &mut Connection, sd: &Sides, jobs: &[Job], adopt: &[S
             evs.push(Ev::new(t_now, &rep.link, "adopt", p, "identical on both sides: nothing transferred", "ok"));
         }
     }
+    write_events(conn, live, link, std::mem::take(&mut rep.sym_events), evs)
+}
+
+/// Writes the pass events plus the symlink notices that are new for this link (a notice that was journalled on an
+/// earlier pass and is still present adds nothing). Symlink state is updated only after the write worked; on a paused
+/// pass it is only extended (skipped steps would look like vanished notices).
+fn write_events(conn: &mut Connection, live: &Live, link: &Link, sym: Vec<(String, Ev)>, mut evs: Vec<Ev>) -> Result<(), String> {
+    let mut current = BTreeSet::new();
+    for (key, ev) in sym {
+        if live.symlink_is_new(link, &key) {
+            evs.push(ev);
+        }
+        current.insert(key);
+    }
     events::add_many(conn, &events::compact(evs, 30).into_iter().map(|e| e.for_account(link.account_id)).collect::<Vec<_>>())?;
+    // events are in the journal now: remember them whatever the pause says; a paused pass only adds keys
+    live.symlink_commit(link, &current, live.is_paused());
     Ok(())
 }
 
@@ -1621,6 +1709,108 @@ mod tests {
         // stopped again: a new stop is a new event
         run_link(&g, &mut conn, &link, &items, "R", &o, &live).unwrap();
         assert_eq!(guards(&conn), 2);
+    }
+
+    /// Base + cloud know `f.txt`; on disk it is replaced by a symlink (or restored). Returns what the test needs.
+    fn symlink_setup(name: &str) -> (Connection, Link, std::path::PathBuf, Vec<drive::Item>) {
+        let (mut conn, link, loc, mut items) = setup(name);
+        put(&loc, "f.txt", "hello", 1_000_000);
+        let it = item("c1", "f.txt", "F", 1_000, "5d41402abc4b2a76b9719d911017c592", 5);
+        let (local, _) = scan::scan(&loc).unwrap();
+        state::record_in(&mut conn, 1, Some(link.id), &[("f.txt".to_string(), &it, &local["f.txt"])]).unwrap();
+        items.push(it);
+        (conn, link, loc, items)
+    }
+
+    fn to_symlink(loc: &std::path::Path) {
+        let target = loc.parent().unwrap().join("outside.txt");
+        std::fs::write(&target, "x").unwrap();
+        std::fs::remove_file(loc.join("f.txt")).unwrap();
+        std::os::unix::fs::symlink(&target, loc.join("f.txt")).unwrap();
+    }
+
+    fn sym_events(c: &Connection) -> i64 {
+        c.query_row("SELECT COUNT(*) FROM events WHERE kind='symlink'", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn symlink_notice_is_journalled_once_per_appearance() {
+        let (mut conn, link, loc, items) = symlink_setup("symonce");
+        let live = Live::default();
+        let g = crate::provider::Google::new(String::new());
+        to_symlink(&loc);
+        for _ in 0..3 {
+            let r = run_link(&g, &mut conn, &link, &items, "R", &apply_opts(), &live).unwrap();
+            assert_eq!(r.symlinks, 1, "{r:?}");
+        }
+        assert_eq!(sym_events(&conn), 1, "three passes, one event");
+        // the symlink goes away: the notice is forgotten
+        std::fs::remove_file(loc.join("f.txt")).unwrap();
+        put(&loc, "f.txt", "hello", 1_000_000);
+        let r = run_link(&g, &mut conn, &link, &items, "R", &apply_opts(), &live).unwrap();
+        assert_eq!(r.symlinks, 0, "{r:?}");
+        assert_eq!(sym_events(&conn), 1);
+        // it comes back: a new event
+        to_symlink(&loc);
+        run_link(&g, &mut conn, &link, &items, "R", &apply_opts(), &live).unwrap();
+        assert_eq!(sym_events(&conn), 2, "reappeared symlink is journalled again");
+        run_link(&g, &mut conn, &link, &items, "R", &apply_opts(), &live).unwrap();
+        assert_eq!(sym_events(&conn), 2);
+    }
+
+    #[test]
+    fn symlink_notice_state_is_per_link_and_committed_explicitly() {
+        let live = Live::default();
+        let l = |id, dir: &str| config::Link { id, account_id: 1, drive_path: "/A".into(), local_dir: dir.into(), pick: false };
+        let a = l(5, "/d/A");
+        assert!(live.symlink_is_new(&a, "f|frozen"));
+        assert!(live.symlink_is_new(&a, "f|frozen"), "nothing remembered before the commit");
+        live.symlink_commit(&a, &["f|frozen".to_string()].into_iter().collect(), false);
+        assert!(!live.symlink_is_new(&a, "f|frozen"));
+        assert!(live.symlink_is_new(&a, "g|frozen"));
+        assert!(live.symlink_is_new(&l(6, "/d/A"), "f|frozen"), "re-created link");
+        live.guards_retain(&[l(5, "/d/B")]);
+        assert!(live.symlink_is_new(&a, "f|frozen"), "changed folder drops the state");
+    }
+
+    #[test]
+    fn pending_decision_of_a_frozen_path_waits_for_the_symlink_to_go() {
+        let (mut conn, link, loc, items) = symlink_setup("symheld");
+        let live = Live::default();
+        let g = crate::provider::Google::new(String::new());
+        let ask = Opts { policy: Policy::Ask, ..apply_opts() };
+        pending::upsert(&conn, link.id, "f.txt", "LocalEditCloudEdit", 100, None, None).unwrap();
+        pending::set_choice(&conn, link.id, "f.txt", "local").unwrap();
+        to_symlink(&loc);
+        for _ in 0..2 {
+            run_link(&g, &mut conn, &link, &items, "R", &ask, &live).unwrap();
+            assert_eq!(pending::choice(&conn, link.id, "f.txt").as_deref(), Some("local"), "decision kept while frozen");
+        }
+        assert!(std::fs::symlink_metadata(loc.join("f.txt")).unwrap().file_type().is_symlink(), "symlink untouched");
+        // symlink gone, file equal to the base: no conflict any more, the stale row is cleaned as before
+        std::fs::remove_file(loc.join("f.txt")).unwrap();
+        put(&loc, "f.txt", "hello", 1_000_000);
+        run_link(&g, &mut conn, &link, &items, "R", &ask, &live).unwrap();
+        assert_eq!(pending::choice(&conn, link.id, "f.txt"), None);
+    }
+
+    #[test]
+    fn pause_after_gather_does_not_duplicate_symlink_events() {
+        let (mut conn, link, _loc, _items) = symlink_setup("sympause");
+        let live = Live::default();
+        let ev = || Ev::new(1, &link.drive_path, "symlink", "f.txt", "x", "warn");
+        live.set_paused(true); // paused after the notices were collected, before they are written
+        write_events(&mut conn, &live, &link, vec![("f.txt|frozen".into(), ev())], vec![]).unwrap();
+        assert_eq!(sym_events(&conn), 1);
+        live.set_paused(false);
+        write_events(&mut conn, &live, &link, vec![("f.txt|frozen".into(), ev())], vec![]).unwrap();
+        assert_eq!(sym_events(&conn), 1, "already journalled: not written again after resume");
+        // a paused pass that skipped the notice does not make it look new
+        live.set_paused(true);
+        write_events(&mut conn, &live, &link, vec![], vec![]).unwrap();
+        live.set_paused(false);
+        write_events(&mut conn, &live, &link, vec![("f.txt|frozen".into(), ev())], vec![]).unwrap();
+        assert_eq!(sym_events(&conn), 1);
     }
 
     #[test]

@@ -25,6 +25,9 @@ impl<W: Write> Write for HashW<W> {
     }
 }
 
+/// Start of the error text `check_inside` gives for a symlink (callers match it to journal the refusal once).
+pub const SYMLINK_REFUSAL: &str = "refusing to touch a path through a symlink";
+
 /// Refuse paths that would leave the link root through a symlink. The root itself may be a symlink;
 /// every component of `target` below it (including `target`) must not be one. Missing components are fine.
 pub fn check_inside(root: &Path, target: &Path) -> Result<(), String> {
@@ -33,7 +36,7 @@ pub fn check_inside(root: &Path, target: &Path) -> Result<(), String> {
     for c in rel.components() {
         cur.push(c);
         match fs::symlink_metadata(&cur) {
-            Ok(m) if m.file_type().is_symlink() => return Err(format!("refusing to touch a path through a symlink: {}", cur.display())),
+            Ok(m) if m.file_type().is_symlink() => return Err(format!("{SYMLINK_REFUSAL}: {}", cur.display())),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => break,
             Err(e) => return Err(e.to_string()),
