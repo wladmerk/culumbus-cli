@@ -44,7 +44,7 @@ const GOOGLE_HOSTS: [&str; 3] = ["accounts.google.com", "oauth2.googleapis.com",
 fn check_google_uri(name: &str, uri: &str) -> Result<(), String> {
     let bad = || format!("{name} must be an https URL on a Google host ({}), got {uri:?}", GOOGLE_HOSTS.join(", "));
     let rest = uri.strip_prefix("https://").ok_or_else(bad)?;
-    if uri.contains('\\') || uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if uri.contains('\\') || uri.contains('#') || uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(bad());
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -229,15 +229,18 @@ fn wait_code_until(l: &TcpListener, state: &str, deadline: std::time::Instant) -
             Err(e) => return Err(e.to_string()),
         };
         let _ = s.set_nonblocking(false);
-        let _ = s.set_read_timeout(Some(READ_WAIT));
-        let _ = s.set_write_timeout(Some(READ_WAIT));
+        // never wait past the overall deadline
+        let left = deadline.saturating_duration_since(std::time::Instant::now()).max(std::time::Duration::from_millis(50));
+        let _ = s.set_read_timeout(Some(READ_WAIT.min(left)));
+        let _ = s.set_write_timeout(Some(READ_WAIT.min(left)));
         let mut buf = [0u8; 4096];
         let n = match s.read(&mut buf) {
             Ok(n) => n,
             Err(_) => continue, // timeout or reset: next connection
         };
         let r = parse_callback(&String::from_utf8_lossy(&buf[..n]), state);
-        if matches!(&r, Err(e) if e == "no code") {
+        // "bad request" (empty or garbled request) is foreign too: it must not end the sign-in
+        if matches!(&r, Err(e) if e == "no code" || e == "bad request") {
             let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nBad request.");
             continue;
         }
@@ -450,6 +453,7 @@ mod tests {
             "https://accounts.google.com:444/o",
             "https://a",
             "accounts.google.com",
+            "https://accounts.google.com#@evil.com",
         ] {
             let e = load_client(&mk(a, bad)).err().unwrap();
             assert!(e.contains("token_uri"), "{bad}: {e}");
@@ -464,7 +468,7 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         let h = std::thread::spawn(move || {
             let _silent = TcpStream::connect(("127.0.0.1", port)).unwrap(); // never sends
-            for q in ["GET /?error=x HTTP/1.1\r\n\r\n", "GET /?code=bad&state=W HTTP/1.1\r\n\r\n", "GET /?code=good&state=S HTTP/1.1\r\n\r\n"] {
+            for q in ["GET\r\n\r\n", "GET /?error=x HTTP/1.1\r\n\r\n", "GET /?code=bad&state=W HTTP/1.1\r\n\r\n", "GET /?code=good&state=S HTTP/1.1\r\n\r\n"] {
                 let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
                 c.write_all(q.as_bytes()).unwrap();
                 let mut r = String::new();
