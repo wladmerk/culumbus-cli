@@ -9,6 +9,7 @@ pub const REPO: &str = "wladmerk/culumbus-cli";
 /// Сколько символов тела помещаем в адрес страницы нового issue (длиннее браузеры не берут).
 const URL_BODY_MAX: usize = 5500;
 
+#[derive(Debug)]
 pub struct Report {
     pub title: String,
     pub body: String,
@@ -47,21 +48,50 @@ pub fn scrub(text: &str, home: &str, user: &str, extra: &[String]) -> String {
     out
 }
 
-fn scrub_word(w: &str, user: &str) -> String {
+/// True if a bare value (no key) looks like a credential.
+fn secret_value(w: &str) -> bool {
     let lower = w.to_ascii_lowercase();
-    let secret = lower.starts_with("ya29.")
+    lower.starts_with("ya29.")
         || lower.starts_with("1//")
         || lower.starts_with("gocspx-")
         || lower.contains(".apps.googleusercontent.com")
         || lower.starts_with("ghp_")
         || lower.starts_with("github_pat_")
         || lower.starts_with("bearer")
-        || lower.starts_with("token=")
-        || lower.starts_with("code=")
         || (w.len() >= 32 && w.chars().all(|c| c.is_ascii_hexdigit()))
-        || (w.len() >= 40 && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) && w.chars().any(|c| c.is_ascii_digit()));
+        || (w.len() >= 40 && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) && w.chars().any(|c| c.is_ascii_digit()))
+}
+
+/// True if a key name says its value is a credential, whatever the value looks like.
+fn secret_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    ["password", "passwd", "secret", "token", "apikey", "api_key", "authorization"].iter().any(|n| k.contains(n))
+}
+
+/// `key=value` / `key:value` words: masks the value (keeping the key) when the key names a credential
+/// or the value itself looks like one. Returns None when nothing needs masking.
+fn scrub_pair(w: &str) -> Option<String> {
+    // trailing `=` is base64 padding, not a separator
+    let t = w.trim_end_matches('=');
+    let i = t.rfind(['=', ':'])?;
+    let (key, val) = (&t[..i], &w[i + 1..]);
+    if val.is_empty() || key.is_empty() {
+        return None;
+    }
+    if secret_key(key) || secret_value(val) {
+        return Some(format!("{}{}<секрет>", key, &w[i..i + 1]));
+    }
+    None
+}
+
+fn scrub_word(w: &str, user: &str) -> String {
+    let lower = w.to_ascii_lowercase();
+    let secret = secret_value(w) || lower.starts_with("token=") || lower.starts_with("code=");
     if secret {
         return "<секрет>".into();
+    }
+    if let Some(r) = scrub_pair(w) {
+        return r;
     }
     if let Some(at) = w.find('@') {
         if at > 0 && w[at + 1..].contains('.') {
@@ -265,6 +295,45 @@ pub fn build(conn: &Connection, status: Option<&Value>, title: &str, note: &str,
     Report { title, body }
 }
 
+/// Limits of a submitted report (characters): GitHub allows 256 for a title and 65536 for a body.
+pub const SUBMIT_TITLE_MAX: usize = 256;
+pub const SUBMIT_BODY_MAX: usize = 60_000;
+
+/// Checks the size of a finished report; scrubbing can lengthen text, so this runs on the final text.
+pub fn check_limits(r: &Report) -> Result<(), String> {
+    if r.title.chars().count() > SUBMIT_TITLE_MAX {
+        return Err(format!("title is longer than {SUBMIT_TITLE_MAX} characters"));
+    }
+    if r.body.chars().count() > SUBMIT_BODY_MAX {
+        return Err(format!("body is longer than {SUBMIT_BODY_MAX} characters"));
+    }
+    Ok(())
+}
+
+/// Takes the exact text the person saw (`title`, `body`) and scrubs it again on the server with the same rules
+/// as `build`, so a client cannot smuggle secrets in. Over-long or empty input is an error; limits are checked
+/// before and after scrubbing (scrubbing can lengthen text).
+/// Intentional behaviour: the title is trimmed, and an empty title becomes "Проблема в culumbus".
+pub fn prepare_submitted(conn: &Connection, title: &str, body: &str) -> Result<Report, String> {
+    if title.chars().count() > SUBMIT_TITLE_MAX {
+        return Err(format!("title is longer than {SUBMIT_TITLE_MAX} characters"));
+    }
+    if body.chars().count() > SUBMIT_BODY_MAX {
+        return Err(format!("body is longer than {SUBMIT_BODY_MAX} characters"));
+    }
+    if body.trim().is_empty() {
+        return Err("empty report".into());
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let user = std::env::var("USER").unwrap_or_default();
+    let extra = secret_values(conn);
+    let title = scrub(title.trim(), &home, &user, &extra);
+    let title = if title.is_empty() { "Проблема в culumbus".to_string() } else { title };
+    let r = Report { title, body: scrub(body, &home, &user, &extra) };
+    check_limits(&r)?;
+    Ok(r)
+}
+
 fn pct(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
@@ -355,6 +424,45 @@ mod tests {
         assert!(!s.contains("mypc"), "{s}");
         assert!(!s.contains("/home/ann"), "{s}");
         assert!(s.contains("~/Docs/план.docx"), "{s}");
+    }
+
+    #[test]
+    fn submitted_text_is_scrubbed_again_and_limited() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::db::SCHEMA).unwrap();
+        let r = prepare_submitted(&c, " Title ya29.A0AbCdEf_ghij ", "text\nmail ann.k@gmail.com\nGOCSPX-abc123").unwrap();
+        assert!(r.title.starts_with("Title ") && !r.title.contains("ya29"), "{}", r.title);
+        assert!(r.body.contains("text") && !r.body.contains("ann.k") && !r.body.contains("GOCSPX"), "{}", r.body);
+        assert_eq!(prepare_submitted(&c, "", "ok").unwrap().title, "Проблема в culumbus");
+        assert!(prepare_submitted(&c, "t", "  ").is_err());
+        assert!(prepare_submitted(&c, &"a".repeat(SUBMIT_TITLE_MAX + 1), "b").is_err());
+        assert!(prepare_submitted(&c, "t", &"b ".repeat(SUBMIT_BODY_MAX)).is_err());
+        // multibyte text is counted in characters, not bytes
+        assert!(prepare_submitted(&c, &"я".repeat(SUBMIT_TITLE_MAX), &"ж".repeat(SUBMIT_BODY_MAX)).is_ok());
+        assert!(prepare_submitted(&c, &"я".repeat(SUBMIT_TITLE_MAX + 1), "b").is_err());
+        // scrubbing lengthens "ghp_x" (5 chars) to "<секрет>" (8): passes the input check, fails the output check
+        let grow = "ghp_x ".repeat(SUBMIT_BODY_MAX / 6 - 100);
+        assert!(grow.chars().count() <= SUBMIT_BODY_MAX);
+        assert!(prepare_submitted(&c, "t", &grow).unwrap_err().contains("body"));
+        let grow_t = "ghp_x ".repeat(SUBMIT_TITLE_MAX / 6);
+        assert!(prepare_submitted(&c, &grow_t, "b").unwrap_err().contains("title"));
+    }
+
+    #[test]
+    fn key_value_words_are_scrubbed() {
+        let sc = |t: &str| scrub(t, "/home/zz", "zz", &[]);
+        assert_eq!(sc("access_token=ya29.A0AbCdEf_ghij"), "access_token=<секрет>");
+        assert_eq!(sc("url?x=1&refresh=1//0gAbCdEf"), "url?x=1&refresh=<секрет>");
+        assert_eq!(sc("password=hunter2 ok"), "password=<секрет> ok");
+        assert_eq!(sc("API_KEY:abc"), "API_KEY:<секрет>");
+        assert_eq!(sc("Authorization=x"), "Authorization=<секрет>");
+        assert_eq!(sc("client_secret=GOCSPX-abc123"), "client_secret=<секрет>");
+        assert_eq!(sc("k=ghp_abcdef"), "k=<секрет>");
+        // ordinary text and paths stay intact
+        assert_eq!(sc("a/b=c"), "a/b=c");
+        assert_eq!(sc("mode=fast path:/tmp/x error: 5"), "mode=fast path:/tmp/x error: 5");
+        assert_eq!(sc("password= token:"), "password= token:");
+        assert_eq!(sc("see https://example.org/a?b=c"), "see https://example.org/a?b=c");
     }
 
     #[test]

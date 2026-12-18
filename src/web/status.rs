@@ -104,13 +104,52 @@ pub(super) fn api_report(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     Ok(json!({"ok": true, "title": r.title, "body": r.body, "url": crate::report::new_issue_url(&r), "repo": crate::report::REPO, "gh": crate::report::gh_ready()}))
 }
 
-/// Создаёт обращение через `gh`: только по нажатию кнопки, текст тот же, что человек видел в окне.
+/// Создаёт обращение через `gh`: только по нажатию кнопки. Если окно прислало `body` (и `title`), уходит именно этот текст,
+/// заново очищенный от секретов; без `body` отчёт собирается заново, как раньше. Обращение публичное (репозиторий открытый).
 pub(super) fn api_report_submit(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let b = body_json(req)?;
-    let st = daemon::status_json(&ctx.shared, &ctx.live);
-    let r = crate::report::build(&db(ctx)?, Some(&st), b["title"].as_str().unwrap_or(""), b["note"].as_str().unwrap_or(""), b["with_paths"].as_bool().unwrap_or(false));
+    let conn = db(ctx)?;
+    let r = submit_report(&conn, &b, || daemon::status_json(&ctx.shared, &ctx.live))?;
     let url = crate::report::submit_gh(&r).map_err(|e| (502, e))?;
     Ok(json!({"ok": true, "url": url}))
+}
+
+/// A string field of a JSON object: absent gives "", any other type (including null) is a 400.
+fn str_field<'a>(b: &'a Value, key: &str) -> Result<&'a str, (u16, String)> {
+    match b.get(key) {
+        None => Ok(""),
+        Some(Value::String(t)) => Ok(t.as_str()),
+        Some(_) => Err((400, format!("{key}: string"))),
+    }
+}
+
+/// The report to publish: the submitted text (scrubbed again, limited) when `body` is present, otherwise (legacy
+/// form, only for an object without a `body` key) a fresh build. Anything else is a 400.
+fn submit_report(conn: &rusqlite::Connection, b: &Value, status: impl FnOnce() -> Value) -> Result<crate::report::Report, (u16, String)> {
+    use crate::report::{SUBMIT_BODY_MAX, SUBMIT_TITLE_MAX};
+    let obj = b.as_object().ok_or((400, "body must be a JSON object".to_string()))?;
+    if obj.contains_key("body") {
+        let body = str_field(b, "body")?;
+        let title = str_field(b, "title")?;
+        return crate::report::prepare_submitted(conn, title, body).map_err(|e| (400, e));
+    }
+    let title = str_field(b, "title")?;
+    let note = str_field(b, "note")?;
+    let with_paths = match obj.get("with_paths") {
+        None => false,
+        Some(Value::Bool(v)) => *v,
+        Some(_) => return Err((400, "with_paths: boolean".into())),
+    };
+    if title.chars().count() > SUBMIT_TITLE_MAX {
+        return Err((400, format!("title is longer than {SUBMIT_TITLE_MAX} characters")));
+    }
+    if note.chars().count() > SUBMIT_BODY_MAX {
+        return Err((400, format!("note is longer than {SUBMIT_BODY_MAX} characters")));
+    }
+    let st = status();
+    let r = crate::report::build(conn, Some(&st), title, note, with_paths);
+    crate::report::check_limits(&r).map_err(|e| (400, e))?;
+    Ok(r)
 }
 
 pub(super) fn api_crash_dismiss() -> Result<Value, (u16, String)> {
@@ -142,6 +181,42 @@ fn find_report(reports: &[Value], path: &str, account: i64) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn submit_sends_given_text_scrubbed_and_limits_length() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::db::SCHEMA).unwrap();
+        let no_status = || -> Value { panic!("must not rebuild when body is given") };
+        let r = submit_report(&c, &json!({"title": "T", "body": "my text ya29.A0AbCdEf_ghij tail"}), no_status).unwrap();
+        assert_eq!((r.title.as_str(), r.body.contains("my text") && r.body.contains("tail")), ("T", true));
+        assert!(!r.body.contains("ya29"), "{}", r.body);
+        let long = "x ".repeat(crate::report::SUBMIT_BODY_MAX);
+        assert_eq!(submit_report(&c, &json!({"title": "T", "body": long}), no_status).unwrap_err().0, 400);
+        let long_t = "t".repeat(crate::report::SUBMIT_TITLE_MAX + 1);
+        assert_eq!(submit_report(&c, &json!({"title": long_t, "body": "b"}), no_status).unwrap_err().0, 400);
+        assert_eq!(submit_report(&c, &json!({"body": " "}), no_status).unwrap_err().0, 400);
+        assert_eq!(submit_report(&c, &json!({"body": 5}), no_status).unwrap_err().0, 400);
+        for bad in [json!({"body": null}), json!({"body": null, "note": "x"}), json!({"body": ["a"]}), json!([]), json!(null), json!(7), json!("s"), json!({"body": "b", "title": 3}), json!({"body": "b", "title": null})] {
+            assert_eq!(submit_report(&c, &bad, no_status).unwrap_err().0, 400, "{bad}");
+        }
+        // legacy form: wrong field types are errors, not defaults
+        let st = || -> Value { panic!("must fail before building") };
+        for bad in [json!({"title": 1}), json!({"note": []}), json!({"with_paths": "yes"}), json!({"note": null}), json!({"with_paths": 1})] {
+            assert_eq!(submit_report(&c, &bad, st).unwrap_err().0, 400, "{bad}");
+        }
+        // legacy limits: before the build and on the result
+        assert_eq!(submit_report(&c, &json!({"title": "t".repeat(crate::report::SUBMIT_TITLE_MAX + 1)}), st).unwrap_err().0, 400);
+        assert_eq!(submit_report(&c, &json!({"note": "n".repeat(crate::report::SUBMIT_BODY_MAX + 1)}), st).unwrap_err().0, 400);
+        let big = "ghp_x ".repeat(crate::report::SUBMIT_BODY_MAX / 6 - 100);
+        assert_eq!(submit_report(&c, &json!({"note": big}), || json!({"state": "idle"})).unwrap_err().0, 400);
+        // multibyte body within the character limit is accepted
+        assert!(submit_report(&c, &json!({"body": "ж".repeat(crate::report::SUBMIT_BODY_MAX)}), no_status).is_ok());
+        // body given as a string, but the object also has legacy fields: body wins
+        assert!(submit_report(&c, &json!({"body": "b", "note": 5}), no_status).is_ok());
+        // legacy form without body: rebuilt on the server
+        let r = submit_report(&c, &json!({"note": "legacy note"}), || json!({"state": "idle", "passes": 0})).unwrap();
+        assert!(r.body.contains("legacy note"));
+    }
+
     #[test]
     fn reports_match_by_account_too() {
         let rs = vec![json!({"link": "Docs", "account": 1, "n": 1}), json!({"link": "Docs", "account": 2, "n": 2}), json!({"link": "Old", "n": 3})];
