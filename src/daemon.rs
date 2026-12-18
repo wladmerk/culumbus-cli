@@ -170,6 +170,10 @@ fn parse(req: &Value, reply: Sender<Value>) -> Result<Msg, String> {
                 only: req["path"].as_str().map(String::from),
                 dry_run: req["dry_run"].as_bool().unwrap_or(false),
                 allow_deletes: req["allow_deletes"].as_bool().unwrap_or(false),
+                account: match &req["account"] {
+                    Value::Null => None,
+                    v => Some(v.as_i64().ok_or("account must be an account id (number)")?),
+                },
             },
             reply,
         ),
@@ -538,6 +542,11 @@ mod tests {
             Ok(Msg::Sync(c, _)) => assert_eq!((c.only.as_deref(), c.dry_run, c.allow_deletes), (Some("a/b"), true, false)),
             _ => panic!("sync"),
         }
+        match parse(&json!({"cmd": "sync", "account": 2}), tx.clone()) {
+            Ok(Msg::Sync(c, _)) => assert_eq!(c.account, Some(2)),
+            _ => panic!("sync account"),
+        }
+        assert!(parse(&json!({"cmd": "sync", "account": "x"}), tx.clone()).is_err());
         assert!(matches!(parse(&json!({"cmd": "reload"}), tx.clone()), Ok(Msg::Reload(_))));
         assert!(matches!(parse(&json!({"cmd": "stop"}), tx.clone()), Ok(Msg::Stop(_))));
         // status, pause, resume отвечает поток соединения, до главного потока они не доходят

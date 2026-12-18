@@ -884,6 +884,21 @@ fn sync_api_queues_and_respects_pause() {
         _ => panic!("expected Msg::Sync"),
     }
 
+    // b2) `account` is passed through as an id; an unknown account is a 400 and queues nothing
+    config::ensure_account(&db(&c).unwrap(), "t@example.com").unwrap();
+    let (status, _) = call(&c, "POST", "/api/sync", r#"{"path":"A","allow_deletes":true,"account":1}"#);
+    assert_eq!(status, 200);
+    match rx.try_recv() {
+        Ok(Msg::Sync(opts, rtx)) => {
+            assert_eq!((opts.only.as_deref(), opts.account), (Some("A"), Some(1)));
+            drop(rtx);
+        }
+        _ => panic!("expected Msg::Sync"),
+    }
+    let (status, _) = call(&c, "POST", "/api/sync", r#"{"path":"A","account":99}"#);
+    assert_eq!(status, 400);
+    assert!(rx.try_recv().is_err());
+
     // c) paused: refused with 409 and nothing queued
     c.live.set_paused(true);
     let (status, v) = call(&c, "POST", "/api/sync", "{}");

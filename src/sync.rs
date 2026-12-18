@@ -965,6 +965,8 @@ pub struct CycleOpts {
     pub only: Option<String>,
     pub dry_run: bool,
     pub allow_deletes: bool,
+    /// Only links of this account (`accounts.id`); `None`: all accounts.
+    pub account: Option<i64>,
 }
 
 pub fn opts_from_settings(conn: &Connection, c: &CycleOpts) -> Result<Opts, String> {
@@ -995,19 +997,35 @@ fn cycle_inner(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<
     cycle_in(conn, c, live, &config::dir()?)
 }
 
-/// Same as `cycle_inner` but with an explicit config dir (lets tests avoid the process-wide env var).
-fn cycle_in(conn: &mut Connection, c: &CycleOpts, live: &Live, dir: &std::path::Path) -> Result<Vec<Report>, String> {
+/// Links a pass works on. `only` is a Drive path (`/` is the root-files link), `account` narrows to one account.
+fn select_links(conn: &Connection, c: &CycleOpts) -> Result<Vec<config::Link>, String> {
     let mut all = config::links(conn)?;
     all.extend(config::pick_links(conn)?); // отмеченные файлы папок идут после обычных связей
     if let Some(only) = &c.only {
-        let only = config::normalize_drive_path(only)?;
-        all.retain(|l| l.drive_path == only);
-        if all.is_empty() {
-            return Err(format!("no link for `{only}`"));
+        if only.trim() == config::ROOT_FILES {
+            all = config::root_files_links(conn)?; // the root-files link, one per account
+        } else {
+            let only = config::normalize_drive_path(only)?;
+            all.retain(|l| l.drive_path == only);
         }
     } else {
         all.extend(config::root_files_links(conn)?); // файлы корня идут последними
     }
+    if let Some(acc) = c.account {
+        all.retain(|l| l.account_id == acc);
+    }
+    if all.is_empty() && (c.only.is_some() || c.account.is_some()) {
+        return Err(match &c.only {
+            Some(only) => format!("no link for `{}`", only.trim()),
+            None => format!("no links for account {}", c.account.unwrap_or(0)),
+        });
+    }
+    Ok(all)
+}
+
+/// Same as `cycle_inner` but with an explicit config dir (lets tests avoid the process-wide env var).
+fn cycle_in(conn: &mut Connection, c: &CycleOpts, live: &Live, dir: &std::path::Path) -> Result<Vec<Report>, String> {
+    let all = select_links(conn, c)?;
     let mut out = vec![];
     let mut failed: Vec<(config::Account, String, Vec<config::Link>)> = vec![];
     let mut o: Option<Opts> = None;
@@ -1157,6 +1175,32 @@ mod tests {
         assert_eq!(st, "needs_reauth");
         let only = CycleOpts { only: Some("sub".into()), ..Default::default() };
         assert!(cycle_in(&mut conn, &only, &Live::default(), &cfg).unwrap_err().contains("paused"));
+    }
+
+    #[test]
+    fn select_links_by_account_and_root_files() {
+        let d = tmp("select-links");
+        let conn = state::open_db(&d.join("state.db").to_string_lossy()).unwrap();
+        config::ensure_account(&conn, "a@example.com").unwrap();
+        conn.execute("INSERT INTO accounts(id,email,root_dir,added_at) VALUES(2,'b@example.com','',0)", []).unwrap();
+        for (acc, dir) in [(1, "l1"), (2, "l2")] {
+            let loc = d.join(dir);
+            std::fs::create_dir_all(&loc).unwrap();
+            config::add_link(&conn, acc, "sub", &loc.to_string_lossy()).unwrap();
+        }
+        conn.execute("INSERT INTO links(drive_path,local_dir,pick,account_id,added_at) VALUES('/','/tmp/x1',0,1,0),('/','/tmp/x2',0,2,0)", []).unwrap();
+        let ids = |c: &CycleOpts| select_links(&conn, c).map(|v| v.iter().map(|l| (l.account_id, l.drive_path.clone())).collect::<Vec<_>>());
+        let sub = |a| CycleOpts { only: Some("sub".into()), account: a, ..Default::default() };
+        assert_eq!(ids(&sub(None)).unwrap(), vec![(1, "sub".into()), (2, "sub".into())]);
+        assert_eq!(ids(&sub(Some(2))).unwrap(), vec![(2, "sub".into())]);
+        assert!(ids(&sub(Some(3))).is_err());
+        let root = |a| CycleOpts { only: Some("/".into()), account: a, ..Default::default() };
+        assert_eq!(ids(&root(Some(1))).unwrap(), vec![(1, "/".into())]);
+        assert_eq!(ids(&root(None)).unwrap().len(), 2);
+        let acc_only = CycleOpts { account: Some(2), ..Default::default() };
+        assert_eq!(ids(&acc_only).unwrap(), vec![(2, "sub".into()), (2, "/".into())]);
+        assert!(ids(&CycleOpts { account: Some(9), ..Default::default() }).is_err());
+        assert_eq!(ids(&CycleOpts::default()).unwrap().len(), 4);
     }
 
     #[test]

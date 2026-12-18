@@ -116,7 +116,7 @@ pub(crate) fn do_sync(conn: &mut Connection, only: Option<String>, dry_run: bool
             .map(|a| a.iter().map(report_from_json).collect())
             .unwrap_or_default()
     } else {
-        let res = sync::cycle(conn, &CycleOpts { only, dry_run, allow_deletes }, &sync::Live::default());
+        let res = sync::cycle(conn, &CycleOpts { only, dry_run, allow_deletes, account: None }, &sync::Live::default());
         if !dry_run {
             sync::record_pass(conn, &res);
         }

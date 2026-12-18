@@ -85,12 +85,16 @@ fn body_json(req: &Req) -> Result<Value, (u16, String)> {
 
 /// Поставить проход в очередь (если не пауза); ответа не ждём, ход виден в `progress`.
 fn queue_sync(ctx: &Ctx, only: Option<String>, allow_deletes: bool) -> Result<bool, (u16, String)> {
+    queue_cycle(ctx, CycleOpts { only, dry_run: false, allow_deletes, account: None })
+}
+
+fn queue_cycle(ctx: &Ctx, opts: CycleOpts) -> Result<bool, (u16, String)> {
     if ctx.live.is_paused() {
         return Ok(false);
     }
     let (rtx, rrx) = mpsc::channel();
     ctx.tx
-        .send(Msg::Sync(CycleOpts { only, dry_run: false, allow_deletes }, rtx))
+        .send(Msg::Sync(opts, rtx))
         .map_err(|_| (500, "daemon is stopping".to_string()))?;
     std::thread::spawn(move || {
         let _ = rrx.recv_timeout(Duration::from_secs(3600));
@@ -239,7 +243,21 @@ fn route(ctx: &Arc<Ctx>, req: &Req) -> Resp {
                 return Err((409, "synchronization is paused".to_string()));
             }
             let b = body_json(req)?;
-            queue_sync(ctx, b["path"].as_str().map(String::from), b["allow_deletes"].as_bool().unwrap_or(false))?;
+            // Optional `account` narrows the pass to that account's links (one path may exist in several accounts).
+            let account = if b.get("account").map_or(false, |v| !v.is_null()) {
+                Some(acc_arg(&db(ctx)?, b.get("account"))?)
+            } else {
+                None
+            };
+            queue_cycle(
+                ctx,
+                CycleOpts {
+                    only: b["path"].as_str().map(String::from),
+                    dry_run: false,
+                    allow_deletes: b["allow_deletes"].as_bool().unwrap_or(false),
+                    account,
+                },
+            )?;
             Ok(json!({"ok": true, "queued": true}))
         })(),
         _ => return err(404, "no such endpoint"),
