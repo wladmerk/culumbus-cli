@@ -851,3 +851,55 @@ fn parallel_sign_in_starts_leave_the_newest_pending() {
     assert_eq!((seq, pending), (8, Some(8)), "the pending sign-in must be the newest attempt");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn sync_api_queues_and_respects_pause() {
+    let d = std::env::temp_dir().join(format!("culumbus-web-sync-{}", std::process::id()));
+    let (c, rx) = ctx(&d);
+
+    // a) plain request queues a full pass
+    let (status, v) = call(&c, "POST", "/api/sync", "{}");
+    assert_eq!(status, 200);
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["queued"], true);
+    match rx.try_recv() {
+        Ok(Msg::Sync(opts, rtx)) => {
+            assert!(opts.only.is_none());
+            assert!(!opts.dry_run);
+            assert!(!opts.allow_deletes);
+            drop(rtx);
+        }
+        _ => panic!("expected Msg::Sync"),
+    }
+
+    // b) path and allow_deletes are passed through
+    let (status, _) = call(&c, "POST", "/api/sync", r#"{"path":"A","allow_deletes":true}"#);
+    assert_eq!(status, 200);
+    match rx.try_recv() {
+        Ok(Msg::Sync(opts, rtx)) => {
+            assert_eq!(opts.only.as_deref(), Some("A"));
+            assert!(opts.allow_deletes);
+            drop(rtx);
+        }
+        _ => panic!("expected Msg::Sync"),
+    }
+
+    // c) paused: refused with 409 and nothing queued
+    c.live.set_paused(true);
+    let (status, v) = call(&c, "POST", "/api/sync", "{}");
+    assert_eq!(status, 409);
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error"], "synchronization is paused");
+    assert!(rx.try_recv().is_err());
+
+    // d) resumed: queued again
+    c.live.set_paused(false);
+    let (status, _) = call(&c, "POST", "/api/sync", "{}");
+    assert_eq!(status, 200);
+    match rx.try_recv() {
+        Ok(Msg::Sync(_, rtx)) => drop(rtx),
+        _ => panic!("expected Msg::Sync"),
+    }
+
+    let _ = std::fs::remove_dir_all(&d);
+}
