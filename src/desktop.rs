@@ -141,6 +141,11 @@ pub fn heal_units(tray_on: bool) {
     if tray_on && have_systemd() && home().map_or(false, |h| !h.join(".config/systemd/user/culumbus-tray.service").exists()) {
         crate::tray::apply(true);
     }
+    // the tray service is enabled but not running (it exits cleanly when the daemon is stopped, and a package upgrade
+    // restarts only the daemon): start it again so the icon comes back without a re-login
+    if tray_on && have_systemd() && home().map_or(false, |h| h.join(".config/systemd/user/culumbus-tray.service").exists()) && !systemctl(&["is-active", "--quiet", "culumbus-tray.service"]) {
+        systemctl(&["start", "culumbus-tray.service"]);
+    }
     let data_bin = crate::config::data_dir().map(|d| d.join("bin").display().to_string()).unwrap_or_default();
     let stale = |u: &std::path::Path| unit_exec(u).map_or(false, |p| is_stale_exec(&p, &exe, &data_bin));
     let mut changed = false;
