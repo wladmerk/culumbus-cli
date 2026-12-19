@@ -55,6 +55,8 @@ fn status_and_settings_api() {
     let r = handle_unix(&c, &req("GET", "/api/settings"));
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v["settings"]["conflict"]["value"], "cloud");
+    assert_eq!(v["settings"]["tray"]["set"], false);
+    assert_eq!(v["settings"]["conflict"]["set"], false);
     let mut set = req("POST", "/api/settings");
     set.body = br#"{"key":"conflict","value":"local"}"#.to_vec();
     assert_eq!(handle_unix(&c, &set).status, 200);
@@ -62,6 +64,9 @@ fn status_and_settings_api() {
     assert_eq!(handle_unix(&c, &set).status, 400);
     let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
     assert_eq!(config::get(&conn, "conflict").unwrap(), "local");
+    assert!(config::is_set(&conn, "conflict") && !config::is_set(&conn, "tray"));
+    let v: Value = serde_json::from_slice(&handle_unix(&c, &req("GET", "/api/settings")).body).unwrap();
+    assert_eq!((v["settings"]["conflict"]["set"].as_bool(), v["settings"]["tray"]["set"].as_bool()), (Some(true), Some(false)));
     let _ = std::fs::remove_dir_all(&d);
 }
 

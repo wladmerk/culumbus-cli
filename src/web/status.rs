@@ -175,7 +175,7 @@ pub(super) fn api_settings(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)>
             ("root", Some(a)) => config::root_for(&conn, a).map_err(|e| (500, e))?,
             _ => config::get(&conn, k).unwrap_or_default(),
         };
-        m.insert(k.to_string(), json!({"value": value, "help": help}));
+        m.insert(k.to_string(), json!({"value": value, "help": help, "set": config::is_set(&conn, k)}));
     }
     Ok(json!({"ok": true, "settings": m}))
 }

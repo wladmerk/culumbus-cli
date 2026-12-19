@@ -480,6 +480,11 @@ pub fn get(conn: &Connection, key: &str) -> Result<String, String> {
     Ok(v.unwrap_or_else(|| def.to_string()))
 }
 
+/// True when `key` has an explicit row in `settings` (as opposed to showing its default).
+pub fn is_set(conn: &Connection, key: &str) -> bool {
+    conn.query_row("SELECT 1 FROM settings WHERE key=?1", [key], |_| Ok(())).optional().ok().flatten().is_some()
+}
+
 pub fn set(conn: &Connection, key: &str, value: &str) -> Result<String, String> {
     let v = validate(key, value)?;
     if key == "root" && !value.is_empty() {
