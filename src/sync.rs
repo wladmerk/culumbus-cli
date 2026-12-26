@@ -22,7 +22,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Mutex,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Файл, изменённый на диске позже, чем N нс назад, ещё пишут: загрузку откладываем.
@@ -43,6 +43,31 @@ pub struct Live {
     guards: Mutex<std::collections::BTreeMap<(i64, String), GuardInfo>>,
     /// Symlink refusals already written to the journal: (account, link) -> the link row and the `path|kind` keys.
     symlinks: Mutex<std::collections::BTreeMap<(i64, String), SymState>>,
+    /// Links whose local and/or Drive folder is gone and wait for the user's answer: (account, link) -> what is missing.
+    missing: Mutex<std::collections::BTreeMap<(i64, String), MissInfo>>,
+    /// Held for the whole of a `cycle`; the "download again" answer takes it too, so it never changes a link's base mid-pass.
+    pass_lock: Mutex<()>,
+}
+
+/// One link that waits for an answer because a folder is gone (see `classify_missing`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MissInfo {
+    /// "both" | "local" | "cloud"
+    pub kind: String,
+    pub ts: i64,
+    /// The link row this question belongs to; a removed or re-created link must not inherit it.
+    link_id: i64,
+    local_dir: String,
+}
+
+/// Which folder of a link is gone: "both", "local" (the disk side) or "cloud"; `None` when both exist.
+pub fn classify_missing(local_exists: bool, cloud_exists: bool) -> Option<&'static str> {
+    match (local_exists, cloud_exists) {
+        (false, false) => Some("both"),
+        (false, true) => Some("local"),
+        (true, false) => Some("cloud"),
+        (true, true) => None,
+    }
 }
 
 /// Journalled symlink notices of one link (see `Live::symlink_is_new`).
@@ -78,7 +103,7 @@ struct Prog {
 
 impl Live {
     pub fn new(paused: bool) -> Live {
-        Live { paused: AtomicBool::new(paused), prog: Mutex::new(Prog::default()), guards: Default::default(), symlinks: Default::default() }
+        Live { paused: AtomicBool::new(paused), prog: Mutex::new(Prog::default()), guards: Default::default(), symlinks: Default::default(), missing: Default::default(), pass_lock: Default::default() }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -146,6 +171,35 @@ impl Live {
         self.symlinks.lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, p), i| {
             links.iter().any(|l| l.account_id == *a && l.drive_path == *p && l.id == i.link_id && l.local_dir == i.local_dir)
         });
+        self.missing.lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, p), i| {
+            links.iter().any(|l| l.account_id == *a && l.drive_path == *p && l.id == i.link_id && l.local_dir == i.local_dir)
+        });
+    }
+
+    /// True when this "folder is gone" question was not journalled yet (new, other kind, or another link row / folder).
+    /// Like `guard_is_new`: the caller writes the event first and calls `missing_commit` only when that worked.
+    pub fn missing_is_new(&self, link: &Link, kind: &str) -> bool {
+        let g = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(&(link.account_id, link.drive_path.clone())).map_or(true, |o| o.kind != kind || o.link_id != link.id || o.local_dir != link.local_dir)
+    }
+
+    pub fn missing_commit(&self, link: &Link, kind: &str) {
+        let mut g = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+        let k = (link.account_id, link.drive_path.clone());
+        // `ts` is the generation of the question: it stays the same while the same question is asked again on every pass
+        let ts = g.get(&k).filter(|o| o.kind == kind && o.link_id == link.id && o.local_dir == link.local_dir).map_or(now() as i64, |o| o.ts);
+        g.insert(k, MissInfo { kind: kind.to_string(), ts, link_id: link.id, local_dir: link.local_dir.clone() });
+    }
+
+    /// Both folders are back (or the user answered): the link is no longer waiting.
+    pub fn missing_clear(&self, account: i64, link: &str) {
+        self.missing.lock().unwrap_or_else(|e| e.into_inner()).remove(&(account, link.to_string()));
+    }
+
+    /// Current questions as JSON for `/api/status`: `[{link, account, missing, ts}]`.
+    pub fn missing_json(&self) -> Vec<Value> {
+        let g = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+        g.iter().map(|((a, l), i)| json!({"link": l, "account": a, "missing": i.kind, "ts": i.ts})).collect()
     }
 
     /// The link passed its guard check (or was allowed): it is no longer stopped.
@@ -161,6 +215,19 @@ impl Live {
 
     fn with(&self, f: impl FnOnce(&mut Prog)) {
         f(&mut self.prog.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// Waits up to `wait` for the running pass to end and returns the guard; `None` when it did not end in time.
+    pub fn lock_passes(&self, wait: Duration) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let end = Instant::now() + wait;
+        loop {
+            match self.pass_lock.try_lock() {
+                Ok(g) => return Some(g),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => return None,
+            }
+        }
     }
 
     pub fn begin(&self) {
@@ -247,8 +314,10 @@ pub struct Report {
     pub conflict_dir: Option<String>,
     /// Сработала защита: проход связи не выполнен.
     pub guard: Option<String>,
-    /// Связь не удалось обработать вообще (нет папки, сеть, ...).
+    /// Связь не удалось обработать вообще (сеть, ...).
     pub error: Option<String>,
+    /// A folder of the link is gone: "both" | "local" | "cloud". The pass did nothing; the user decides (see `classify_missing`).
+    pub missing: Option<String>,
 }
 
 impl Report {
@@ -257,12 +326,12 @@ impl Report {
             "link": self.link, "account": self.account, "counts": self.counts, "lines": self.lines, "moves": self.moves,
             "applied": self.applied, "recorded": self.recorded, "deleted": self.deleted,
             "skipped": self.skipped, "errors": self.errors, "conflicts": self.conflicts, "pending": self.pending,
-            "unsupported": self.unsupported, "hot": self.hot, "adopted": self.adopted, "ignored": self.ignored, "symlinks": self.symlinks, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error,
+            "unsupported": self.unsupported, "hot": self.hot, "adopted": self.adopted, "ignored": self.ignored, "symlinks": self.symlinks, "conflict_dir": self.conflict_dir, "guard": self.guard, "error": self.error, "missing": self.missing,
         })
     }
 
     pub fn ok(&self) -> bool {
-        self.error.is_none() && self.guard.is_none() && self.errors.is_empty()
+        self.error.is_none() && self.guard.is_none() && self.missing.is_none() && self.errors.is_empty()
     }
 
     /// Одна строка для людей.
@@ -272,6 +341,14 @@ impl Report {
         }
         if let Some(g) = &self.guard {
             return format!("{}: stopped: {g}", self.link);
+        }
+        if let Some(m) = &self.missing {
+            let what = match m.as_str() {
+                "both" => "the folder is gone both on this computer and in Drive",
+                "local" => "the folder is missing on this computer",
+                _ => "the folder is gone from Drive",
+            };
+            return format!("{}: waiting for your decision: {what}", self.link);
         }
         let mut parts: Vec<String> =
             self.counts.iter().filter(|(k, _)| k.as_str() != "Nothing").map(|(k, v)| format!("{k} {v}")).collect();
@@ -540,7 +617,26 @@ pub fn run_link(
     let mut evs: Vec<Ev> = vec![];
     let cx = Pass { p, link, o, live, t_now: now() as i64, mode: o.doc_mode.as_str() };
     live.phase("scanning", &link.drive_path);
-    let mut sides = gather(&cx, conn, items, root, &mut rep)?;
+    let Some(mut sides) = gather(&cx, conn, items, root, &mut rep)? else {
+        // a folder is gone: nothing is planned or deleted; the question is journalled once and the user answers it
+        if o.apply {
+            let kind = rep.missing.clone().unwrap_or_default();
+            if live.missing_is_new(link, &kind) {
+                let what = match kind.as_str() {
+                    "both" => format!("the folder is gone both on this computer ({}) and in Drive: nothing to sync, remove the link to stop this", link.local_dir),
+                    "local" => format!("local folder is missing: {} (is the disk connected?); nothing is synced until you decide", link.local_dir),
+                    _ => format!("the folder is gone from Drive: {}; nothing is synced until you decide", link.drive_path),
+                };
+                events::add_many(conn, &[Ev::new(cx.t_now, &rep.link, "missing", "", &what, "warn").for_account(link.account_id)])?;
+            }
+            live.missing_commit(link, &kind);
+            live.guard_clear(link.account_id, &rep.link); // a stale "allow deletions" stop must not sit beside the folder question
+        }
+        return Ok(rep);
+    };
+    if o.apply {
+        live.missing_clear(link.account_id, &rep.link); // both folders exist again
+    }
     replay_moves(&cx, conn, &mut sides, &mut rep, &mut evs)?;
     let (plan, adopt) = make_plan(&cx, &sides, &mut rep);
     let Jobs { jobs, mut skipped, ask_paths, chosen } = build_jobs(&cx, conn, &sides, &plan, &mut rep, &mut evs)?;
@@ -601,29 +697,27 @@ pub fn run_link(
 }
 
 /// Облако, диск и база связи, очищенные от неподдерживаемого, исключённого, неотмеченного и игнорируемого.
-fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: &mut Report) -> Result<Sides, String> {
+fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: &mut Report) -> Result<Option<Sides>, String> {
     let (link, o, mode) = (cx.link, cx.o, cx.mode);
     let (sub, local_dir) = (link.drive_path.as_str(), link.local_dir.as_str());
-    // нет папки на диске (отключённый диск, удалили вручную): всё выглядело бы удалением, не продолжаем
-    if !Path::new(local_dir).is_dir() {
-        return Err(format!("local folder is missing: {local_dir}"));
-    }
     let tr = tree::build(items, root, mode);
     let pre = format!("{sub}/");
     let is_root = link.drive_path == config::ROOT_FILES; // «файлы корня»: только файлы прямо в корне Drive
     let flat = is_root || link.pick; // без подпапок: на диске смотрим только файлы прямо в папке
+    let sub_id_cloud = if is_root { Some(root.to_string()) } else { tr.list.iter().find(|(i, p)| *p == sub && i.is_folder()).map(|(i, _)| i.id.clone()) };
+    // a folder is gone (unplugged disk, deleted by hand or in Drive): everything would look like a deletion, so the
+    // pass does not go on; the user is asked (`Report.missing`)
+    if let Some(kind) = classify_missing(Path::new(local_dir).is_dir(), sub_id_cloud.is_some()) {
+        rep.missing = Some(kind.to_string());
+        return Ok(None);
+    }
     let (sub_id, mut cloud): (String, HashMap<String, drive::Item>) = if is_root {
         (
             root.to_string(),
             tr.list.iter().filter(|(i, p)| !i.is_folder() && !p.contains('/')).map(|(i, p)| (p.clone(), (*i).clone())).collect(),
         )
     } else {
-        let sub_id = tr
-            .list
-            .iter()
-            .find(|(i, p)| *p == sub && i.is_folder())
-            .map(|(i, _)| i.id.clone())
-            .ok_or_else(|| format!("drive folder not found: {sub}"))?;
+        let sub_id = sub_id_cloud.unwrap_or_default();
         let inside = tr.list.iter().filter_map(|(i, p)| p.strip_prefix(pre.as_str()).map(|r| (r.to_string(), (*i).clone())));
         (sub_id, if link.pick { inside.filter(|(r, i)| !i.is_folder() && !r.contains('/')).collect() } else { inside.collect() })
     };
@@ -683,7 +777,7 @@ fn gather(cx: &Pass, conn: &Connection, items: &[drive::Item], root: &str, rep: 
             }
         }
     }
-    Ok(Sides { sub_id, cloud, local, base })
+    Ok(Some(Sides { sub_id, cloud, local, base }))
 }
 
 /// Drops every path equal to or below a local symlink from `base` and `cloud`, so the planner never sees
@@ -1197,6 +1291,7 @@ pub fn opts_from_settings(conn: &Connection, c: &CycleOpts) -> Result<Opts, Stri
 /// Один проход по всем связям (или по одной). Без связей в сеть не ходит. Ошибка одной связи не мешает остальным:
 /// она попадает в `Report.error`. Общая ошибка (вход, листинг Диска) возвращается как `Err`.
 pub fn cycle(conn: &mut Connection, c: &CycleOpts, live: &Live) -> Result<Vec<Report>, String> {
+    let _passes = live.pass_lock.lock().unwrap_or_else(|e| e.into_inner());
     live.begin();
     let r = cycle_inner(conn, c, live);
     live.end();
@@ -1591,16 +1686,125 @@ mod tests {
     fn dry_run_missing_local_folder_is_an_error() {
         let (mut conn, link, loc, items) = setup("missing");
         std::fs::remove_dir_all(&loc).unwrap();
-        let e = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap_err();
-        assert!(e.starts_with("local folder is missing"), "{e}");
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        assert_eq!(r.missing.as_deref(), Some("local"), "{r:?}");
+        assert!(r.counts.is_empty() && r.error.is_none() && !r.ok(), "{r:?}");
     }
 
     #[test]
     fn dry_run_unknown_drive_folder_is_an_error() {
         let (mut conn, mut link, _loc, items) = setup("nofolder");
         link.drive_path = "other".into();
-        let e = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap_err();
-        assert_eq!(e, "drive folder not found: other");
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        assert_eq!(r.missing.as_deref(), Some("cloud"), "{r:?}");
+        assert!(r.counts.is_empty() && r.error.is_none(), "{r:?}");
+    }
+
+    #[test]
+    fn classify_missing_covers_every_case() {
+        assert_eq!(classify_missing(false, false), Some("both"));
+        assert_eq!(classify_missing(false, true), Some("local"));
+        assert_eq!(classify_missing(true, false), Some("cloud"));
+        assert_eq!(classify_missing(true, true), None);
+    }
+
+    #[test]
+    fn folder_gone_on_both_sides_is_reported_as_both() {
+        let (mut conn, link, loc, _items) = setup("gone-both");
+        std::fs::remove_dir_all(&loc).unwrap();
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &[], "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        assert_eq!(r.missing.as_deref(), Some("both"), "{r:?}");
+        assert_eq!(r.to_json()["missing"], "both");
+        assert!(r.summary().contains("waiting for your decision"), "{}", r.summary());
+    }
+
+    /// A synced file, then a folder disappears: a real (applying) pass must delete nothing, journal the question once
+    /// and keep the base, so answering "restore" can download everything again.
+    #[test]
+    fn missing_folder_pass_deletes_nothing_and_journals_once() {
+        for case in ["local", "cloud", "both"] {
+            let (mut conn, link, loc, mut items) = setup(&format!("gone-{case}"));
+            put(&loc, "keep.txt", "one", 1_000_000);
+            let it = item("c1", "keep.txt", "F", 2_000, "f97c5d29941bfb1b2fdab0874906ab82", 3);
+            let (local, _) = scan::scan(&loc).unwrap();
+            state::record_in(&mut conn, 1, Some(link.id), &[("keep.txt".to_string(), &it, &local["keep.txt"])]).unwrap();
+            items.push(it);
+            let before = state::load_base_in(&conn, Some(link.id)).unwrap().len();
+            assert!(before > 0);
+            if case != "cloud" {
+                std::fs::remove_dir_all(&loc).unwrap();
+            }
+            if case != "local" {
+                items.clear(); // the Drive folder is gone
+            }
+            let mut o = opts(Policy::KeepCloud, &[]);
+            o.apply = true;
+            let live = Live::default();
+            let p = crate::provider::Google::new(String::new());
+            for _ in 0..3 {
+                let r = run_link(&p, &mut conn, &link, &items, "R", &o, &live).unwrap();
+                assert_eq!(r.missing.as_deref(), Some(case), "{r:?}");
+                assert!(r.counts.is_empty() && r.deleted == 0 && r.error.is_none(), "{r:?}");
+            }
+            assert_eq!(state::load_base_in(&conn, Some(link.id)).unwrap().len(), before, "{case}: base untouched");
+            if case == "cloud" {
+                assert!(loc.join("keep.txt").exists(), "local file untouched");
+            }
+            let evs = events::list(&conn, &events::Filter::default(), 50).unwrap();
+            let n = evs.iter().filter(|(_, e)| e.kind == "missing").count();
+            assert_eq!(n, 1, "{case}: one journal event for three passes: {evs:?}");
+            assert_eq!(live.missing_json().len(), 1);
+            assert_eq!(live.missing_json()[0]["missing"], case);
+            // the folders are back: the question goes away
+            if case != "cloud" {
+                std::fs::create_dir_all(&loc).unwrap();
+            }
+            if case == "local" {
+                // base is still there, local is empty: the planner would see deletions, so this is what `restore` must prevent
+            } else {
+                items = vec![item("F", "sub", "R", 1, "", 0)];
+                let r = run_link(&p, &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &live).unwrap();
+                assert!(r.missing.is_none(), "{r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stale_guard_is_dropped_when_the_link_turns_into_a_folder_question() {
+        let (mut conn, link, loc, items) = setup("guard-vs-missing");
+        let live = Live::default();
+        live.guard_commit(&link, "9 deletions planned against 20 synced items");
+        assert_eq!(live.guards_json().len(), 1);
+        std::fs::remove_dir_all(&loc).unwrap();
+        let mut o = opts(Policy::KeepCloud, &[]);
+        o.apply = true;
+        let r = run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &o, &live).unwrap();
+        assert_eq!(r.missing.as_deref(), Some("local"));
+        assert!(live.guards_json().is_empty(), "no \"allow deletions\" next to the folder question");
+        let ts = live.missing_json()[0]["ts"].clone();
+        run_link(&crate::provider::Google::new(String::new()), &mut conn, &link, &items, "R", &o, &live).unwrap();
+        assert_eq!(live.missing_json()[0]["ts"], ts, "the generation is stable while the question stays the same");
+    }
+
+    /// "Download again": with the base forgotten and the folder re-created the pass downloads and never trashes the cloud copy;
+    /// without forgetting, the same empty folder would plan a cloud deletion.
+    #[test]
+    fn restore_after_missing_local_downloads_instead_of_deleting() {
+        let (mut conn, link, loc, mut items) = setup("restore");
+        put(&loc, "keep.txt", "one", 1_000_000);
+        let it = item("c1", "keep.txt", "F", 2_000, "f97c5d29941bfb1b2fdab0874906ab82", 3);
+        let (local, _) = scan::scan(&loc).unwrap();
+        state::record_in(&mut conn, 1, Some(link.id), &[("keep.txt".to_string(), &it, &local["keep.txt"])]).unwrap();
+        items.push(it);
+        std::fs::remove_dir_all(&loc).unwrap();
+        std::fs::create_dir_all(&loc).unwrap();
+        let p = crate::provider::Google::new(String::new());
+        let r = run_link(&p, &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        assert!(r.counts.keys().any(|k| k.contains("Trash") || k.contains("Delete")), "the empty folder alone looks like a deletion: {r:?}");
+        assert!(state::forget_link(&mut conn, link.id).unwrap() > 0);
+        let r = run_link(&p, &mut conn, &link, &items, "R", &opts(Policy::KeepCloud, &[]), &Live::default()).unwrap();
+        assert_eq!(r.counts.get("Download"), Some(&1), "{r:?}");
+        assert!(!r.counts.keys().any(|k| k.contains("Trash") || k.contains("Delete")), "{r:?}");
     }
 
     /// Файл синхронизирован (в базе), затем правлен с обеих сторон.

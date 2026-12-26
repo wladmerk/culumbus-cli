@@ -531,6 +531,19 @@ pub fn forget_under(conn: &mut Connection, link: i64, rel: &str) -> Result<usize
     Ok(ids.len())
 }
 
+/// Forgets the whole base of a link (every node), leaving files on disk and in the cloud alone. Returns the number of nodes.
+pub fn forget_link(conn: &mut Connection, link: i64) -> Result<usize, String> {
+    let base = load_base_in(conn, Some(link))?;
+    let tx = conn.transaction().map_err(e)?;
+    tx.execute_batch("PRAGMA defer_foreign_keys=ON;").map_err(e)?;
+    let mut n = 0;
+    for b in base.values() {
+        n += tx.execute("DELETE FROM nodes WHERE id=?1", [b.node]).map_err(e)?;
+    }
+    tx.commit().map_err(e)?;
+    Ok(n)
+}
+
 /// Записи, сделанные до схемы 2, без inode: заполняем для тех, что на диске совпадают с базой.
 pub fn backfill_inodes(
     conn: &Connection,

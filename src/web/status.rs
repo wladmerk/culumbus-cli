@@ -62,6 +62,9 @@ pub(super) fn api_status(ctx: &Ctx) -> Result<Value, (u16, String)> {
     let usable: Vec<i64> = config::accounts(&conn).unwrap_or_default().iter().filter(|a| a.state != "needs_reauth" && config::has_token_in(&ctx.dir, a.id)).map(|a| a.id).collect();
     let guards: Vec<Value> = ctx.live.guards_json().into_iter().filter(|g| g["account"].as_i64().map_or(false, |a| usable.contains(&a))).collect();
     st["guards"] = json!(guards);
+    // links waiting for the user's answer because a folder is gone (both / local / cloud)
+    let missing: Vec<Value> = ctx.live.missing_json().into_iter().filter(|g| g["account"].as_i64().map_or(false, |a| usable.contains(&a))).collect();
+    st["missing"] = json!(missing);
     st["totals"] = json!({"links": links.len(), "items": items_total, "size": size_total, "disk_free": free});
     st["pending_conflicts"] = json!(crate::pending::count(&conn));
     st["root_files"] = json!({"enabled": config::root_files_links(&conn).ok().and_then(|v| v.into_iter().next()).map(|l| l.local_dir)});

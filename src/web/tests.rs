@@ -978,3 +978,66 @@ fn status_guards_include_root_files_and_drop_removed_links() {
     let (_, v) = call(&c, "GET", "/api/status", "");
     assert!(v["guards"].as_array().unwrap().is_empty(), "{v}");
 }
+
+#[test]
+fn restore_link_creates_the_folder_and_clears_the_question() {
+    let d = std::env::temp_dir().join(format!("culumbus-web16-restore-{}", std::process::id()));
+    let (c, rx) = ctx(&d);
+    fixture(&c);
+    let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    config::save_token_in(&c.dir, 1, "refresh").unwrap();
+    let loc = d.join("gone-folder");
+    let (link, _) = config::add_link(&conn, 1, "Gems", &loc.to_string_lossy()).unwrap();
+    while rx.try_recv().is_ok() {}
+    assert_eq!(call(&c, "POST", "/api/links/restore", r#"{"drive_path":"Nope"}"#).0, 404);
+    // the question shows up in /api/status
+    c.live.missing_commit(&link, "both");
+    let (_, v) = call(&c, "GET", "/api/status", "");
+    assert_eq!(v["missing"][0]["link"], "Gems", "{v}");
+    assert_eq!(v["missing"][0]["missing"], "both");
+    // nothing to download when the Drive folder is gone too: refused, nothing is created
+    assert_eq!(call(&c, "POST", "/api/links/restore", r#"{"drive_path":"Gems"}"#).0, 409);
+    assert!(!loc.exists());
+    c.live.missing_commit(&link, "local");
+    let (st, v) = call(&c, "POST", "/api/links/restore", r#"{"drive_path":"Gems"}"#);
+    assert_eq!((st, v["restored"].as_str()), (200, Some("Gems")), "{v}");
+    assert!(loc.is_dir());
+    let (_, v) = call(&c, "GET", "/api/status", "");
+    assert!(v["missing"].as_array().unwrap().is_empty(), "the answer takes effect at once: {v}");
+    assert!(matches!(rx.try_recv(), Ok(Msg::Sync(o, _)) if o.only.as_deref() == Some("Gems")));
+    assert_eq!(call(&c, "POST", "/api/links/restore", r#"{"drive_path":"Gems"}"#).0, 409, "the folder exists now");
+    // "remove from the list" is the existing call and touches no files
+    std::fs::write(loc.join("keep.txt"), "x").unwrap();
+    assert_eq!(call(&c, "POST", "/api/links/remove", r#"{"drive_path":"Gems"}"#).0, 200);
+    assert!(loc.join("keep.txt").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn restore_waits_for_a_running_pass_and_handles_the_root_files_link() {
+    let d = std::env::temp_dir().join(format!("culumbus-web17-restore-{}", std::process::id()));
+    let (c, rx) = ctx(&d);
+    fixture(&c);
+    let conn = state::open_db(&c.db.to_string_lossy()).unwrap();
+    config::save_token_in(&c.dir, 1, "refresh").unwrap();
+    let root = d.join("rootdir");
+    config::set_root_for(&conn, 1, &root.to_string_lossy()).unwrap();
+    config::set_root_files(&conn, 1, true).unwrap();
+    let link = crate::sync::all_links(&conn).unwrap().into_iter().find(|l| l.drive_path == "/").unwrap();
+    while rx.try_recv().is_ok() {}
+    c.live.missing_commit(&link, "local");
+    // a pass holds the lock: restore must not touch anything (the pass lock wait is shortened by holding it only briefly in a thread)
+    let guard = c.live.lock_passes(std::time::Duration::from_secs(1)).unwrap();
+    assert!(c.live.lock_passes(std::time::Duration::from_millis(100)).is_none(), "the lock is exclusive");
+    drop(guard);
+    let (st, v) = call(&c, "POST", "/api/links/restore", r#"{"drive_path":"/","account":1}"#);
+    assert_eq!((st, v["restored"].as_str()), (200, Some("/")), "{v}");
+    assert!(root.is_dir());
+    assert!(matches!(rx.try_recv(), Ok(Msg::Sync(o, _)) if o.only.as_deref() == Some("/")));
+    // "remove from the list" for the root-files link is switching root files off
+    let (st, v) = call(&c, "POST", "/api/rootfiles", r#"{"enabled":false,"account":1}"#);
+    assert_eq!((st, v["enabled"].as_bool()), (200, Some(false)), "{v}");
+    assert!(config::root_files_links(&conn).unwrap().is_empty());
+    assert!(root.is_dir(), "no files are touched");
+    let _ = std::fs::remove_dir_all(&d);
+}

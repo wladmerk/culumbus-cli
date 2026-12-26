@@ -155,6 +155,7 @@ pub(crate) fn report_from_json(v: &Value) -> Report {
         conflict_dir: v["conflict_dir"].as_str().map(String::from),
         guard: v["guard"].as_str().map(String::from),
         error: v["error"].as_str().map(String::from),
+        missing: v["missing"].as_str().map(String::from),
     }
 }
 

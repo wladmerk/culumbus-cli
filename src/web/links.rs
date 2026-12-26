@@ -65,6 +65,44 @@ pub(super) fn api_link_remove(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Strin
     }
 }
 
+/// "Download again" for a link whose local folder is gone while the Drive folder is there (an unplugged disk, a folder
+/// deleted by hand): creates the local folder and forgets the link's base, so the next pass sees an empty disk against
+/// the cloud and downloads everything. Without forgetting the base the empty folder would look like a mass deletion.
+/// Nothing is deleted on either side.
+pub(super) fn api_link_restore(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
+    let b = body_json(req)?;
+    // the root-files link is "/" (which `req_path` refuses as a folder path)
+    let dp = if b["drive_path"].as_str().map(str::trim) == Some(config::ROOT_FILES) { config::ROOT_FILES.to_string() } else { req_path(&b, "drive_path")? };
+    let mut conn = db(ctx)?;
+    let acc = if dp == config::ROOT_FILES { acc_arg(&conn, b.get("account"))? } else { acc_for_path(&conn, &b, &dp)? };
+    // no pass may run while the base is cleared and the folder appears: both happen under the pass lock
+    let _passes = ctx.live.lock_passes(Duration::from_secs(15)).ok_or((409, "a sync pass is running: try again in a moment".to_string()))?;
+    let link = crate::sync::all_links(&conn)
+        .map_err(|e| (500, e))?
+        .into_iter()
+        .find(|l| l.account_id == acc && l.drive_path == dp)
+        .ok_or((404, format!("no link for `{dp}`")))?;
+    if std::path::Path::new(&link.local_dir).is_dir() {
+        return Err((409, format!("the local folder `{}` exists: nothing to restore", link.local_dir)));
+    }
+    if ctx.live.missing_json().iter().any(|m| m["link"] == dp.as_str() && m["account"].as_i64() == Some(acc) && m["missing"] != "local") {
+        return Err((409, "the folder is gone from Drive too: there is nothing to download, remove the link instead".into()));
+    }
+    let n = restore_steps(|| state::forget_link(&mut conn, link.id), || config::create_checked_dir(&link.local_dir))?;
+    ctx.live.missing_clear(acc, &dp);
+    drop(_passes);
+    let queued = queue_sync(ctx, Some(dp.clone()), false)?;
+    Ok(json!({"ok": true, "restored": link.drive_path, "local_dir": link.local_dir, "forgotten": n, "queued": queued}))
+}
+
+/// The base is forgotten first and the folder created only after that worked: a failed clean-up leaves no folder behind
+/// (an empty folder against a non-empty base would look like a mass deletion).
+fn restore_steps(forget: impl FnOnce() -> Result<usize, String>, make_dir: impl FnOnce() -> Result<(), String>) -> Result<usize, (u16, String)> {
+    let n = forget().map_err(|e| (500, e))?;
+    make_dir().map_err(|e| (400, e))?;
+    Ok(n)
+}
+
 pub(super) fn api_exclude(ctx: &Ctx, req: &Req) -> Result<Value, (u16, String)> {
     let b = body_json(req)?;
     let dp = req_path(&b, "drive_path")?;
@@ -189,3 +227,20 @@ pub(super) fn api_ignore_check(ctx: &Ctx, req: &Req) -> Result<Value, (u16, Stri
     Ok(json!({"ok": true, "path": rel, "ignored": hit.is_some(), "rule": hit}))
 }
 
+
+#[cfg(test)]
+mod restore_tests {
+    use super::restore_steps;
+    use std::cell::RefCell;
+
+    #[test]
+    fn forgetting_comes_first_and_a_failure_creates_no_folder() {
+        let log = RefCell::new(vec![]);
+        let n = restore_steps(|| { log.borrow_mut().push("forget"); Ok(3) }, || { log.borrow_mut().push("mkdir"); Ok(()) }).unwrap();
+        assert_eq!((n, log.borrow().clone()), (3, vec!["forget", "mkdir"]));
+        let log = RefCell::new(vec![]);
+        let e = restore_steps(|| { log.borrow_mut().push("forget"); Err("db busy".into()) }, || { log.borrow_mut().push("mkdir"); Ok(()) }).unwrap_err();
+        assert_eq!(e.0, 500);
+        assert_eq!(log.borrow().clone(), vec!["forget"], "no folder after a failed clean-up");
+    }
+}

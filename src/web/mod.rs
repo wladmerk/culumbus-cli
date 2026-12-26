@@ -186,6 +186,7 @@ fn route(ctx: &Arc<Ctx>, req: &Req) -> Resp {
         ("POST", "/api/rootfiles") => api_root_files(ctx, req),
         ("POST", "/api/links") => api_link_add(ctx, req),
         ("POST", "/api/links/remove") => api_link_remove(ctx, req),
+        ("POST", "/api/links/restore") => api_link_restore(ctx, req),
         ("POST", "/api/files/select") => api_file_select(ctx, req),
         ("POST", "/api/files/select-all") => api_files_select_all(ctx, req),
         ("POST", "/api/exclude") => api_exclude(ctx, req),
