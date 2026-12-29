@@ -1019,12 +1019,17 @@ fn apply_jobs(
         }
         for s in steps {
             let sk0 = skipped.len();
+            // why an upload happens: what the disk and the cloud looked like against the base (read before the step changes them)
+            let why = if matches!(s, Step::Upload) { upload_reason(sd, p) } else { String::new() };
             let r = exec_step(cx, sd, &mut ap, skipped, steps, p, s, &dest);
             match r {
                 Ok(()) => {
                     // шаг, который сам себя пропустил (папка не пуста и т. п.), событием не считаем
                     if skipped.len() == sk0 {
-                        if let Some((kind, detail)) = step_event(s, &dest) {
+                        if let Some((kind, mut detail)) = step_event(s, &dest) {
+                            if !why.is_empty() {
+                                detail = format!("{detail} ({why})");
+                            }
                             evs.push(Ev::new(t_now, &rep.link, kind, p, &detail, "ok"));
                         }
                     }
@@ -1044,6 +1049,22 @@ fn apply_jobs(
         live.inc();
     }
     Ok(ap)
+}
+
+/// Short text for the journal: how the file on disk and in the cloud differ from the base that made it an upload.
+fn upload_reason(sd: &Sides, p: &str) -> String {
+    let (Some(l), b) = (sd.local.get(p), sd.base.get(p)) else { return String::new() };
+    let local = format!("disk mtime {} ms size {}", l.mtime_ns / 1_000_000, l.size);
+    match b {
+        None => format!("{local}; no base"),
+        Some(b) => format!(
+            "{local}; base mtime {} ms size {}; cloud hash base {} now {}",
+            b.fs.0 / 1_000_000,
+            b.fs.1,
+            b.cl.hash.as_deref().map_or("-", |h| &h[..h.len().min(8)]),
+            sd.cloud.get(p).and_then(|c| c.hash.as_deref()).map_or("-", |h| &h[..h.len().min(8)]),
+        ),
+    }
 }
 
 /// Один шаг над одним путём.
@@ -1633,6 +1654,118 @@ mod tests {
 
     fn lines(r: &Report) -> String {
         r.lines.join("\n")
+    }
+
+    /// Drive stand-in: uploads succeed and come back like the real API answers (md5 of the body, a fresh modifiedTime).
+    struct FakeDrive {
+        next: std::cell::Cell<u32>,
+        uploaded: std::cell::RefCell<Vec<drive::Item>>,
+    }
+    impl FakeDrive {
+        fn answer(&self, id: String, name: &str, parent: &str, path: &Path) -> drive::Item {
+            let body = std::fs::read(path).unwrap();
+            let mut it = item(&id, name, parent, 50_000_000 + self.next.get() as i64 * 1000, "0123456789abcdef0123456789abcdef", body.len() as i64);
+            it.mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document".into();
+            it.version = Some(self.next.get() as i64);
+            self.next.set(self.next.get() + 1);
+            self.uploaded.borrow_mut().retain(|x| x.id != it.id);
+            self.uploaded.borrow_mut().push(it.clone());
+            it
+        }
+    }
+    impl Provider for FakeDrive {
+        fn kind(&self) -> &'static str { "google" }
+        fn hash_kind(&self) -> crate::hash::HashKind { crate::hash::HashKind::Md5 }
+        fn whoami(&self) -> Result<(String, String), String> { unimplemented!() }
+        fn root_id(&self) -> Result<String, String> { unimplemented!() }
+        fn start_token(&self) -> Result<String, String> { unimplemented!() }
+        fn list_page(&self, _: Option<&str>) -> Result<(Vec<drive::Item>, Option<String>), String> { unimplemented!() }
+        fn changes_page(&self, _: &str) -> Result<drive::Changes, String> { unimplemented!() }
+        fn download(&self, _: &str, _: &mut dyn std::io::Write) -> Result<u64, String> { Err("download".into()) }
+        fn export_mime(&self, _: &str, _: &str) -> Option<&'static str> { None }
+        fn export(&self, _: &str, _: &str, _: &mut dyn std::io::Write) -> Result<u64, String> { unimplemented!() }
+        fn head_revision_ms(&self, _: &str) -> Result<Option<i64>, String> { Ok(None) }
+        fn create_folder(&self, _: &str, _: &str) -> Result<drive::Item, String> { unimplemented!() }
+        fn create_file(&self, name: &str, parent: &str, path: &Path) -> Result<drive::Item, String> {
+            Ok(self.answer(format!("new{}", self.next.get()), name, parent, path))
+        }
+        fn update_content(&self, id: &str, path: &Path) -> Result<drive::Item, String> {
+            let cur = self.uploaded.borrow().iter().find(|x| x.id == id).cloned().ok_or("no such item")?;
+            Ok(self.answer(id.to_string(), &cur.name, "F", path))
+        }
+        fn rename_move(&self, _: &str, _: &str, _: Option<&str>, _: Option<&str>) -> Result<drive::Item, String> { unimplemented!() }
+        fn get_item(&self, id: &str) -> Result<drive::Item, String> {
+            self.uploaded.borrow().iter().find(|x| x.id == id).cloned().ok_or("no such item".into())
+        }
+        fn trash(&self, _: &str) -> Result<(), String> { unimplemented!() }
+    }
+
+    /// After an upload the next passes must see the file as synced, not upload it again.
+    #[test]
+    fn an_uploaded_docx_is_not_uploaded_again() {
+        let (mut conn, link, loc, mut items) = setup("reupload");
+        put(&loc, "06_Learning/German/Victor AI Methodology.docx", "body body body", 1_000_000);
+        items.push(item("D1", "06_Learning", "F", 1, "", 0));
+        items.push(item("D2", "German", "D1", 1, "", 0));
+        let fake = FakeDrive { next: std::cell::Cell::new(1), uploaded: Default::default() };
+        let mut o = opts(Policy::KeepCloud, &[]);
+        o.apply = true;
+        let live = Live::default();
+        for pass in 0..4 {
+            let mut now_items = items.clone();
+            now_items.extend(fake.uploaded.borrow().iter().cloned().map(|mut i| {
+                i.parent = Some("D2".into());
+                i
+            }));
+            let r = run_link(&fake, &mut conn, &link, &now_items, "R", &o, &live).unwrap();
+            let up = r.counts.get("Upload").copied().unwrap_or(0);
+            eprintln!("pass {pass}: {:?} errors={:?} lines={:?}", r.counts, r.errors, r.lines);
+            assert_eq!(up, usize::from(pass == 0), "pass {pass}: {r:?}");
+        }
+    }
+
+    fn passes(conn: &mut Connection, link: &Link, items: &[drive::Item], fake: &FakeDrive, n: usize) -> Vec<usize> {
+        let mut o = opts(Policy::KeepCloud, &[]);
+        o.apply = true;
+        let live = Live::default();
+        let mut out = vec![];
+        for _ in 0..n {
+            let mut now_items = items.to_vec();
+            now_items.extend(fake.uploaded.borrow().iter().cloned().map(|mut i| {
+                i.parent = Some("D2".into());
+                i
+            }));
+            let r = run_link(fake, conn, link, &now_items, "R", &o, &live).unwrap();
+            eprintln!("{:?} errors={:?} lines={:?}", r.counts, r.errors, r.lines);
+            out.push(r.counts.get("Upload").copied().unwrap_or(0));
+        }
+        out
+    }
+
+    #[test]
+    fn a_picked_docx_is_not_uploaded_again() {
+        let (mut conn, _l, _loc, mut items) = setup("reupload-pick");
+        conn.execute("DELETE FROM links", []).unwrap();
+        items.push(item("D1", "06_Learning", "F", 1, "", 0));
+        items.push(item("D2", "German", "D1", 1, "", 0));
+        let d = tmp("reupload-pick-dir");
+        let pdir = d.join("german");
+        put(&pdir, "Victor AI Methodology.docx", "body body body", 1_000_000);
+        let link = config::add_pick(&conn, 1, "sub/06_Learning/German", &pdir.to_string_lossy(), "Victor AI Methodology.docx").unwrap();
+        let fake = FakeDrive { next: std::cell::Cell::new(1), uploaded: Default::default() };
+        assert_eq!(passes(&mut conn, &link, &items, &fake, 4), [1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn an_edited_synced_docx_is_uploaded_once() {
+        let (mut conn, link, loc, mut items) = setup("reupload-edit");
+        items.push(item("D1", "06_Learning", "F", 1, "", 0));
+        items.push(item("D2", "German", "D1", 1, "", 0));
+        put(&loc, "06_Learning/German/V.docx", "v1", 1_000_000);
+        let fake = FakeDrive { next: std::cell::Cell::new(1), uploaded: Default::default() };
+        assert_eq!(passes(&mut conn, &link, &items, &fake, 2), [1, 0]);
+        put(&loc, "06_Learning/German/V.docx", "version two", 1_000_100);
+        assert_eq!(passes(&mut conn, &link, &items, &fake, 3), [1, 0, 0]);
     }
 
     #[test]
