@@ -450,6 +450,7 @@ SETTINGS
                                             panel, black on a light one); light = for dark panels, dark = for light panels
   lang            auto (default) | ru | en | de
                                             language of the window and tray menu (auto follows the system)
+  copies-keep-days  5 | 10 | 20 | 30 (default): days to keep saved copies of the losing side of conflicts; older ones go to the trash
 
 Examples:
   culumbus config get

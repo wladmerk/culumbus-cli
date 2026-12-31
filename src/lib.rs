@@ -2,6 +2,7 @@ pub mod apply;
 pub mod auth;
 pub mod cache;
 pub mod config;
+pub mod copies;
 pub mod conflict;
 pub mod crash;
 pub mod daemon;

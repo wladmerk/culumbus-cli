@@ -296,6 +296,16 @@ fn web_ctx(shared: &Shared, live: &Arc<Live>, tx: &Sender<Msg>) -> Result<Arc<we
     }))
 }
 
+/// Moves saved conflict copies older than `copies-keep-days` (at most 30) to the trash; errors go to the log only.
+fn prune_copies(conn: &rusqlite::Connection) {
+    let keep = crate::copies::effective_keep_days(config::get(conn, "copies-keep-days").ok().as_deref());
+    match config::data_dir().and_then(|d| crate::copies::prune_old_copies(&d, keep, now() as i64)) {
+        Ok(0) => {}
+        Ok(n) => log(&format!("removed {n} saved copies older than {keep} days")),
+        Err(e) => log(&format!("saved copies cleanup: {e}")),
+    }
+}
+
 /// Занять сокет: если по нему уже отвечают, демон работает; устаревший файл убирается.
 fn bind() -> Result<UnixListener, String> {
     let path = config::socket_path()?;
@@ -408,7 +418,12 @@ pub fn run() -> Result<(), String> {
     let mut next_poll = Instant::now(); // первый проход сразу
     let mut dirty: Option<(Instant, Instant)> = None; // (первое, последнее) событие на диске
     let mut retry_at: Option<Instant> = None;
+    let mut next_prune = Instant::now(); // saved conflict copies: at start, then once per 24 h
     loop {
+        if Instant::now() >= next_prune {
+            next_prune = Instant::now() + Duration::from_secs(24 * 3600);
+            prune_copies(&conn);
+        }
         refresh_filter(&conn, &filter, &mut filter_fp);
         {
             let mut st = lock(&shared);

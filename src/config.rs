@@ -421,6 +421,7 @@ pub const KEYS: &[(&str, &str, &str)] = &[
     ("tray", "off", "icon in the system tray (needs a desktop session): on | off"),
     ("tray-style", "auto", "tray icon colours: auto (black or white following the desktop theme) | light | dark | color"),
     ("update-check", "on", "daily check of GitHub for a new version, shown in `status` (nothing is installed by itself): on | off"),
+    ("copies-keep-days", "30", "days to keep saved copies of the losing side of conflicts: 5 | 10 | 20 | 30 (older ones go to the trash)"),
     ("lang", "auto", "interface language: auto (follow the system) | ru | en | de"),
 ];
 
@@ -450,6 +451,8 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
         "lang" => Err("lang must be `auto`, `ru`, `en` or `de`".into()),
         "update-check" if matches!(value, "on" | "off") => Ok(value.into()),
         "update-check" => Err("update-check must be `on` or `off`".into()),
+        "copies-keep-days" if matches!(value, "5" | "10" | "20" | "30") => Ok(value.into()),
+        "copies-keep-days" => Err("copies-keep-days must be 5, 10, 20 or 30".into()),
         "tray" if matches!(value, "on" | "off") => Ok(value.into()),
         "tray" => Err("tray must be `on` or `off`".into()),
         "root" => {
@@ -1145,6 +1148,16 @@ pub fn default_root_name(label: &str, email: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copies_keep_days_validation() {
+        for v in ["5", "10", "20", "30"] {
+            assert_eq!(super::validate("copies-keep-days", v).unwrap(), v);
+        }
+        for v in ["7", "0", "x", "", "-5", "31"] {
+            assert!(super::validate("copies-keep-days", v).is_err(), "{v}");
+        }
+    }
+
     #[test]
     fn dev_binaries_are_detected() {
         use super::{is_dev_exe, refuse_dev_exe};
